@@ -424,3 +424,26 @@ TEST(ProcessLaunchPlan, ReportsTheSameDecisionsALaunchMakes) {
   EXPECT_EQ(plan.scale.percent, scale.percent);
   EXPECT_EQ(plan.scale.percent, 50);
 }
+
+TEST(ProcessLaunchPlan, WarnsWhenAnSdrClientMayGetAnHdrGamescopeDisplay) {
+  proc::ctx_t app {};
+  app.isolation_method = "gamescope";
+  app.cmd = "hermes-gamescope-launch";
+  rtsp_stream::launch_session_t request {};
+  request.client_virtual_display = true;
+  request.enable_hdr = false;
+
+  auto host = haven_like_host();
+  host.gamescope_own_display = true;
+  host.sdr_only_display = false;  // Hermes-KMS before uapi 15.
+  auto plan = proc::plan_launch(app, request, host);
+  ASSERT_EQ(plan.issues.size(), 1u);
+  EXPECT_FALSE(plan.issues.front().blocks);
+
+  request.enable_hdr = true;  // An HDR client is fine either way.
+  EXPECT_TRUE(proc::plan_launch(app, request, host).issues.empty());
+
+  request.enable_hdr = false;
+  host.sdr_only_display = true;  // The driver keeps the display SDR.
+  EXPECT_TRUE(proc::plan_launch(app, request, host).issues.empty());
+}

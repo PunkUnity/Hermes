@@ -244,6 +244,14 @@ namespace proc {
           plan.issues.push_back({true, "Gamescope runs this app's command, and it has none. Give it a command, "
                                        "or choose KWin virtual as its isolation method."});
         }
+        // Gamescope, and Steam inside it, turn HDR on when the monitor offers
+        // it; capture then refuses an HDR picture for an SDR client and the
+        // stream ends. A driver that connects the output as SDR only prevents it.
+        if (!request.enable_hdr && host.sdr_only_display.has_value() && !*host.sdr_only_display) {
+          plan.issues.push_back({false, "Hestia asked for SDR, but this Hermes-KMS can't make an SDR-only display. "
+                                        "If Gamescope or Steam switches the display to HDR, the stream stops. Turn "
+                                        "on HDR in Hestia, or update Hermes-KMS."});
+        }
         if (host.gamescope_own_display.has_value() && !*host.gamescope_own_display) {
           plan.issues.push_back({true, "This app runs Gamescope on a display of its own, which needs Hermes' "
                                        "Gamescope build. Install it, or choose KWin virtual as the app's "

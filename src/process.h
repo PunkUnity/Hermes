@@ -253,6 +253,7 @@ namespace proc {
     int default_scale_factor = 100;
     std::optional<bool> desktop_login;  ///< Someone is logged into a desktop; empty when unknown.
     std::optional<bool> gamescope_own_display;  ///< Hermes' Gamescope can scan out on another card; empty when unknown.
+    std::optional<bool> sdr_only_display;  ///< Hermes-KMS can connect an output as SDR only (uapi 15); empty when unknown.
   };
 
   /** Something a person should know before a launch. */

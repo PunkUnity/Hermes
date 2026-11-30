@@ -126,6 +126,9 @@ namespace nvhttp {
     auto plan = proc::plan_launch(*app, request, host);
     if (plan.route == proc::launch_route_e::gamescope) {
       host.gamescope_own_display = proc::gamescope_has_own_display();
+      if (const auto kms = VDISPLAY::getHermesKmsStatus(); kms.device_present) {
+        host.sdr_only_display = kms.uapi_version >= 15;
+      }
       plan = proc::plan_launch(*app, request, host);
     }
 
