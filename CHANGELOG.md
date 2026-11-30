@@ -116,6 +116,15 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 - Hestia's `session/prepare` response reports `settings`: for the virtual
   display and the resolution scale, what was requested, what the launch will
   apply, and who decided, so Hestia can say when a host app overrides it.
+- Hestia's experimental HDT receiver feedback (v1) and bitrate advice
+  (hestia-rs `docs/hdt-feedback.md`). Hermes offers
+  `a=x-hermes-hdt.feedback:1` and `a=x-hermes-hdt.rateAdvice:1`; a client that
+  echoes them and uses the encrypted control stream can send a per-second
+  `HDT1` report (datagrams and bytes received, frames forwarded, lost and
+  repaired, late packets, RTT) and `HDA1` advice. Hermes keeps the receiver
+  contract (baseline, stale and regressed reports ignored), logs a ten-second
+  summary next to its own send rate, the advice when it changes, and a line at
+  session end. It does not act on them yet.
 
 ### Changed
 - Record the modularization dependency/lifecycle baseline and enable existing

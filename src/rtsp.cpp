@@ -992,6 +992,12 @@ namespace rtsp_stream {
       ss << "a=x-nv-video[0].refPicInvalidation:1"sv << std::endl;
     }
 
+    // Hestia's experimental receiver feedback and bitrate advice (hestia-rs
+    // docs/hdt-feedback.md). Other clients ignore the attributes; Hestia
+    // echoes them in ANNOUNCE when it will send the reports.
+    ss << "a=x-hermes-hdt.feedback:1"sv << std::endl;
+    ss << "a=x-hermes-hdt.rateAdvice:1"sv << std::endl;
+
     if (video::active_hevc_mode != 1) {
       ss << "sprop-parameter-sets=AAAAAU"sv << std::endl;
     }
@@ -1188,6 +1194,20 @@ namespace rtsp_stream {
       config.audioQosType = util::from_view(args.at("x-nv-aqos.qosTrafficType"sv));
       config.videoQosType = util::from_view(args.at("x-nv-vqos[0].qosTrafficType"sv));
       config.encryptionFlagsEnabled = util::from_view(args.at("x-ss-general.encryptionEnabled"sv));
+
+      // HDT feedback travels inside the encrypted control stream, so it only
+      // counts when the client both echoed it and negotiated control V2.
+      const auto echoed = [&](std::string_view name) {
+        const auto it = args.find(name);
+        return it != args.end() && it->second == "1"sv;
+      };
+      config.hdt_feedback = (config.encryptionFlagsEnabled & SS_ENC_CONTROL_V2) &&
+                            echoed("x-hermes-hdt.feedback"sv);
+      config.hdt_rate_advice = config.hdt_feedback && echoed("x-hermes-hdt.rateAdvice"sv);
+      if (config.hdt_feedback) {
+        BOOST_LOG(info) << "[HDT] Receiver feedback v1 negotiated"sv
+                        << (config.hdt_rate_advice ? ", with bitrate advice"sv : ""sv);
+      }
 
       // Legacy clients use nvFeatureFlags to indicate support for audio encryption
       if (util::from_view(args.at("x-nv-general.featureFlags"sv)) & 0x20) {
