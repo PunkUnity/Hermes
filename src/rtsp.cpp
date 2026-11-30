@@ -503,7 +503,25 @@ namespace rtsp_stream {
       auto socket = std::move(next_socket);
 
       auto launch_session {launch_event.view(0s)};
-      if (launch_session) {
+      if (launch_session && !launch_session->client_address.empty()) {
+        // A pending launch belongs to the client that asked for it. Without
+        // this, the first connection from anywhere took it over, which over
+        // plaintext RTSP is the whole session setup.
+        boost::system::error_code peer_ec;
+        const auto peer = socket->sock.remote_endpoint(peer_ec);
+        const auto address = peer_ec ? std::string {} : net::addr_to_normalized_string(peer.address());
+        if (address != launch_session->client_address) {
+          BOOST_LOG(warning) << "RTSP: refusing a connection from ["sv << address
+                             << "] for the launch pending for ["sv << launch_session->client_address << ']';
+          boost::system::error_code close_ec;
+          socket->sock.close(close_ec);
+          launch_session.reset();
+          socket.reset();
+        }
+      }
+      if (!socket) {
+        // Refused above.
+      } else if (launch_session) {
         // Associate the current RTSP session with this socket and start reading
         socket->session = launch_session;
         socket->read();
