@@ -990,6 +990,9 @@ namespace confighttp {
    * @param request The HTTP request object.
    */
   void getWelcomePage(resp_https_t response, req_https_t request) {
+    if (!checkIPOrigin(response, request)) {
+      return;
+    }
     print_req(request);
 
     if (!config::sunshine.username.empty()) {
@@ -3795,7 +3798,12 @@ fi')CLIP";
    * @api_examples{/api/password| POST| {"currentUsername":"admin","currentPassword":"admin","newUsername":"admin","newPassword":"admin","confirmNewPassword":"admin"}}
    */
   void savePassword(resp_https_t response, req_https_t request) {
-    if ((!config::sunshine.username.empty() && !authenticate(response, request)) || !validateContentType(response, request, "application/json"))
+    // Before the first credentials exist this is the only check standing
+    // between the network and the admin account, so the origin restriction
+    // applies here too, not only once a login is possible.
+    if (!checkIPOrigin(response, request) ||
+        (!config::sunshine.username.empty() && !authenticate(response, request)) ||
+        !validateContentType(response, request, "application/json"))
       return;
     print_req(request);
     std::vector<std::string> errors;
