@@ -426,8 +426,10 @@ namespace stream {
       hdt::interval_t window {};  ///< Client-side change since window_start.
       std::chrono::steady_clock::time_point window_start;
       std::uint64_t window_bytes_sent = 0;  ///< video.bytes_sent at window_start.
-      std::uint64_t reports = 0;
-      std::uint64_t ignored = 0;  ///< Malformed, stale or regressed reports.
+      // Read at session end, which can run on another thread.
+      std::atomic<std::uint64_t> reports {0};
+      std::atomic<std::uint64_t> ignored {0};  ///< Malformed, stale or regressed reports.
+      std::atomic<std::uint32_t> advice_kbps {0};  ///< Last accepted advice; 0 for none.
     } hdt;
 
     struct {
@@ -533,12 +535,12 @@ namespace stream {
     const auto now = std::chrono::steady_clock::now();
     using verdict = hdt::receiver_t::verdict_e;
     if (result.verdict == verdict::stale || result.verdict == verdict::regressed) {
-      ++state.ignored;
+      state.ignored.fetch_add(1, std::memory_order_relaxed);
       BOOST_LOG(debug) << "[HDT] Ignored a "sv << (result.verdict == verdict::stale ? "stale"sv : "regressed"sv)
                        << " report from ["sv << session.device_name << ']';
       return;
     }
-    ++state.reports;
+    state.reports.fetch_add(1, std::memory_order_relaxed);
     if (result.verdict == verdict::baseline || !result.interval) {
       state.window = {};
       state.window_start = now;
@@ -1170,7 +1172,7 @@ namespace stream {
       if (const auto report = hdt::parse_report(payload)) {
         on_hdt_report(*session, *report);
       } else {
-        ++session->hdt.ignored;
+        session->hdt.ignored.fetch_add(1, std::memory_order_relaxed);
         BOOST_LOG(debug) << "[HDT] Ignored a malformed report ("sv << payload.size() << " bytes)"sv;
       }
     });
@@ -1185,7 +1187,11 @@ namespace stream {
         return;
       }
       const auto previous = session->hdt.receiver.last_advice();
-      if (session->hdt.receiver.accept(*advice) && (!previous || previous->kbps != advice->kbps)) {
+      if (!session->hdt.receiver.accept(*advice)) {
+        return;
+      }
+      session->hdt.advice_kbps.store(advice->kbps, std::memory_order_relaxed);
+      if (!previous || previous->kbps != advice->kbps) {
         BOOST_LOG(info) << "[HDT] ["sv << session->device_name << "] advises "sv << advice->kbps
                         << " kbps (configured "sv << session->config.monitor.bitrate << ", not applied)"sv;
       }
@@ -2477,11 +2483,12 @@ namespace stream {
       }
 
       if (session.config.hdt_feedback) {
-        const auto &advice = session.hdt.receiver.last_advice();
-        BOOST_LOG(info) << "[HDT] ["sv << session.device_name << "] sent "sv << session.hdt.reports
-                        << " reports ("sv << session.hdt.ignored << " ignored); Hermes sent "sv
+        const auto advice = session.hdt.advice_kbps.load(std::memory_order_relaxed);
+        BOOST_LOG(info) << "[HDT] ["sv << session.device_name << "] sent "sv
+                        << session.hdt.reports.load(std::memory_order_relaxed) << " reports ("sv
+                        << session.hdt.ignored.load(std::memory_order_relaxed) << " ignored); Hermes sent "sv
                         << session.video.datagrams_sent.load(std::memory_order_relaxed) << " video datagrams"sv
-                        << (advice ? ", last advice "s + std::to_string(advice->kbps) + " kbps"s : ""s);
+                        << (advice ? ", last advice "s + std::to_string(advice) + " kbps"s : ""s);
       }
 
       if (const auto silences = session.client_link.silence_count()) {
