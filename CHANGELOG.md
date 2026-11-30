@@ -141,6 +141,10 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   allowed networks (a forwarded port, or a public IPv6 address with no
   firewall) could have its admin account claimed by anyone. The welcome page
   checks it too.
+- A pending launch's RTSP setup is only accepted from the client that asked
+  for the launch. The first connection to the RTSP port from anywhere took the
+  pending session, which for a client using plaintext RTSP was the whole
+  session setup. Others are refused with a log line.
 - The Gamescope Steam Session app starts in an isolated session (from
   PunkUnity). It failed with error 503 ("Compositor exited before scanout
   became ready") for two reasons. Hermes stops the desktop's Steam before an

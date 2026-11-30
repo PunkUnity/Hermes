@@ -1478,6 +1478,7 @@ namespace nvhttp {
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, is_input_only, args, named_cert_p);
+    launch_session->client_address = net::addr_to_normalized_string(request->remote_endpoint().address());
     if (!is_input_only) {
       if (const auto hestia_prepare = take_hestia_session_prepare(named_cert_p->uuid)) {
         launch_session->width = hestia_prepare->width;
@@ -1823,6 +1824,7 @@ namespace nvhttp {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     auto launch_session = make_launch_session(host_audio, false, args, named_cert_p);
+    launch_session->client_address = net::addr_to_normalized_string(request->remote_endpoint().address());
 
     if ((!isolated_resume && !proc::proc.allow_client_commands) ||
         !named_cert_p->allow_client_commands) {
