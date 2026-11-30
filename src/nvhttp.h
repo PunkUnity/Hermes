@@ -132,6 +132,24 @@ namespace nvhttp {
    */
   nlohmann::json describe_app_settings();
 
+  /**
+   * How launching one app would go for this client, without starting
+   * anything: the route ("physical_display", "host_virtual_display",
+   * "kwin_virtual" or "gamescope") with a sentence for it, the virtual
+   * display and scale decisions with who made them, the layout and display
+   * backend, HDR as asked, whether it needs someone logged into the host's
+   * desktop and whether someone is, the programs it runs, and `issues` that
+   * would stop it ({"blocks", "message"}). `ok` is false when any issue
+   * blocks. Null when there is no such app. The client's choices are optional;
+   * an absent one is left to the app and host, as in a launch.
+   */
+  nlohmann::json describe_launch_plan(
+    const std::string &app_id,
+    std::optional<bool> virtual_display,
+    std::optional<int> scale_factor,
+    bool hdr
+  );
+
   /** Remove any unconsumed preparation hints for a paired client. */
   void clear_hestia_session_prepare(const std::string &client_uuid);
 

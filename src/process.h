@@ -245,6 +245,63 @@ namespace proc {
   /** Whether the app's command starts Gamescope, or the client asked for its Gamescope launch mode. */
   bool app_opens_gamescope(const ctx_t &app, std::string_view launch_mode);
 
+  /** Where a launch puts the app, as a client would describe it to a person. */
+  enum class launch_route_e {
+    physical_display,  ///< The host's own desktop, captured from its monitor.
+    host_virtual_display,  ///< The host's own desktop, with a virtual display added to it.
+    kwin_virtual,  ///< A KWin desktop of its own on a virtual output ("Detached").
+    gamescope,  ///< Gamescope alone on its own Hermes-KMS display and seat.
+  };
+
+  /** "your desktop, with a virtual display added", ... */
+  std::string_view describe(launch_route_e route);
+
+  /** What a launch plan needs to know about the host. */
+  struct launch_host_t {
+    bool isolated_sessions_enabled = false;
+    std::string isolation_method = "gamescope";
+    bool headless_mode = false;
+    int default_scale_factor = 100;
+    std::optional<bool> desktop_login;  ///< Someone is logged into a desktop; empty when unknown.
+    std::optional<bool> gamescope_own_display;  ///< Hermes' Gamescope can scan out on another card; empty when unknown.
+  };
+
+  /** Something a person should know before a launch. */
+  struct launch_issue_t {
+    bool blocks;  ///< The launch is expected not to work as asked.
+    std::string message;
+  };
+
+  /** How a launch would go, decided without starting anything. */
+  struct launch_plan_t {
+    launch_route_e route;
+    virtual_display_decision_t display;
+    scale_factor_decision_t scale;
+    bool needs_desktop_login;  ///< Only works with someone logged into the host's desktop.
+    std::vector<launch_issue_t> issues;
+  };
+
+  /**
+   * Plan a launch the way execute() and execute_isolated() would carry it
+   * out: the same virtual display, scale and route decisions, plus what is
+   * known to stop it - nobody logged into a desktop an app runs on, an app
+   * without a command on Gamescope, a Gamescope that cannot use a display of
+   * its own. Starts and changes nothing, so a client can show it and ask
+   * before launching.
+   */
+  launch_plan_t plan_launch(
+    const ctx_t &app,
+    const rtsp_stream::launch_session_t &request,
+    const launch_host_t &host
+  );
+
+  /**
+   * Whether the Gamescope isolated application sessions run can scan out on
+   * a card other than the GPU it renders with; empty when it could not be
+   * asked. Reads the same build and override execute_isolated() uses.
+   */
+  std::optional<bool> gamescope_has_own_display();
+
   /** Rename session-type to isolation-method in a parsed apps.json. */
   void migration_v7(nlohmann::json &fileTree);
 

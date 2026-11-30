@@ -202,6 +202,21 @@ app, `virtual_display` and `scale_factor` as `{"value", "forced"}`,
 or `never`), plus the host's `headless` and `default_scale_factor`. Requires
 the `list` permission. Advertised as the `app_settings` feature.
 
+### POST /api/hestia/v1/apps/plan
+Describe how launching one app would go, without launching it, so the client
+can show every setting that will apply and ask before starting. Body:
+`{"app_id": "...", "virtual_display": bool, "scale_factor": 1-500, "hdr": bool}`;
+all but `app_id` are optional, and an absent one is left to the app and host
+as in a launch. The response has `route` (`physical_display`,
+`host_virtual_display`, `kwin_virtual` or `gamescope`) with `route_text`;
+`virtual_display` and `scale_factor` as `requested`, `effective`, `source`
+and `source_text`; `virtual_display_layout` (for `host_virtual_display`);
+`display_backend`; `hdr`; `needs_desktop_login` and `desktop_login` (null when
+unknown); `programs` (`command`, `detached`); and `issues`, each
+`{"blocks", "message"}`. `ok` is false when an issue blocks, for example an
+app on the host's desktop while nobody is logged in. Requires the `list`
+permission. Advertised as the `launch_plan` feature.
+
 ### POST /api/hestia/v1/session/stop
 Clear this client's prepared session and stop the stream it owns, if one is
 running. Requires the `launch` permission.

@@ -136,6 +136,11 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   contract (baseline, stale and regressed reports ignored), logs a ten-second
   summary next to its own send rate, the advice when it changes, and a line at
   session end. It does not act on them yet.
+- `POST /api/hestia/v1/apps/plan` (feature `launch_plan`, `list` permission):
+  how launching an app would go for the client's choices - route, virtual
+  display and scale with who decided them, layout, backend, whether it needs
+  a desktop login and whether one exists, the programs it runs, and the
+  issues that would stop it - without launching, so the client can ask first.
 
 ### Changed
 - Record the modularization dependency/lifecycle baseline and enable existing

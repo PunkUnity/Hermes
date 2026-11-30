@@ -91,6 +91,99 @@ namespace nvhttp {
     }
   }  // namespace
 
+  nlohmann::json describe_launch_plan(
+    const std::string &app_id,
+    std::optional<bool> virtual_display,
+    std::optional<int> scale_factor,
+    bool hdr
+  ) {
+    const auto apps = proc::proc.get_apps();
+    const auto app = std::find_if(apps.begin(), apps.end(), [&](const proc::ctx_t &candidate) {
+      return candidate.id == app_id;
+    });
+    if (app == apps.end()) {
+      return nullptr;
+    }
+
+    rtsp_stream::launch_session_t request {};
+    request.virtual_display = virtual_display.value_or(false);
+    request.client_virtual_display = virtual_display;
+    request.client_scale_factor = scale_factor;
+    if (scale_factor) {
+      request.scale_factor = *scale_factor;
+    }
+    request.enable_hdr = hdr;
+
+    proc::launch_host_t host;
+    host.isolated_sessions_enabled = experimental_isolated_sessions_enabled();
+    host.isolation_method = config::video.isolation_method;
+    host.headless_mode = config::video.headless_mode;
+    host.default_scale_factor = config::video.default_scale_factor;
+    host.desktop_login = VDISPLAY::graphicalSessionPresent();
+
+    // Only a route that runs Gamescope on its own display needs the build
+    // asked; that costs a gamescope --help.
+    auto plan = proc::plan_launch(*app, request, host);
+    if (plan.route == proc::launch_route_e::gamescope) {
+      host.gamescope_own_display = proc::gamescope_has_own_display();
+      plan = proc::plan_launch(*app, request, host);
+    }
+
+    const char *route = "physical_display";
+    std::string backend = "none";
+    switch (plan.route) {
+      case proc::launch_route_e::physical_display:
+        break;
+      case proc::launch_route_e::host_virtual_display:
+        route = "host_virtual_display";
+        backend = config::video.virtual_display_backend;
+        break;
+      case proc::launch_route_e::kwin_virtual:
+        route = "kwin_virtual";
+        backend = "kwin_virtual";
+        break;
+      case proc::launch_route_e::gamescope:
+        route = "gamescope";
+        backend = "hermes_kms";
+        break;
+    }
+
+    nlohmann::json issues = nlohmann::json::array();
+    bool blocked = false;
+    for (const auto &issue : plan.issues) {
+      blocked = blocked || issue.blocks;
+      issues.push_back({{"blocks", issue.blocks}, {"message", issue.message}});
+    }
+
+    return {
+      {"ok", !blocked},
+      {"app", {{"id", app->id}, {"name", app->name}}},
+      {"route", route},
+      {"route_text", std::string {proc::describe(plan.route)}},
+      {"virtual_display", {
+        {"requested", virtual_display ? nlohmann::json(*virtual_display) : nlohmann::json(nullptr)},
+        {"effective", plan.display.use},
+        {"source", source_name(plan.display.source)},
+        {"source_text", std::string {proc::describe(plan.display.source)}},
+      }},
+      {"scale_factor", {
+        {"requested", scale_factor ? nlohmann::json(*scale_factor) : nlohmann::json(nullptr)},
+        {"effective", plan.scale.percent},
+        {"source", source_name(plan.scale.source)},
+        {"source_text", std::string {proc::describe(plan.scale.source)}},
+      }},
+      {"virtual_display_layout", plan.route == proc::launch_route_e::host_virtual_display ?
+                                   nlohmann::json(app->virtual_display_layout) :
+                                   nlohmann::json(nullptr)},
+      {"display_backend", backend},
+      {"hdr", hdr},
+      {"needs_desktop_login", plan.needs_desktop_login},
+      {"desktop_login", host.desktop_login ? nlohmann::json(*host.desktop_login) : nlohmann::json(nullptr)},
+      {"programs", {{"command", app->cmd}, {"detached", app->detached}}},
+      {"issues", std::move(issues)},
+    };
+  }
+
   nlohmann::json describe_app_settings() {
     const bool isolated = experimental_isolated_sessions_enabled();
     nlohmann::json apps = nlohmann::json::array();

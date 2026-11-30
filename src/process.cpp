@@ -227,6 +227,67 @@ namespace proc {
     }
   }
 
+  std::string_view describe(launch_route_e route) {
+    switch (route) {
+      case launch_route_e::physical_display:
+        return "your desktop, as shown on its monitor";
+      case launch_route_e::host_virtual_display:
+        return "your desktop, with a virtual display added to it";
+      case launch_route_e::kwin_virtual:
+        return "a KWin virtual desktop of its own";
+      case launch_route_e::gamescope:
+        return "Gamescope on a Hermes-KMS display of its own";
+    }
+    return "an unknown route";
+  }
+
+  launch_plan_t plan_launch(
+    const ctx_t &app,
+    const rtsp_stream::launch_session_t &request,
+    const launch_host_t &host
+  ) {
+    const auto display = decide_virtual_display(app, request, host.headless_mode);
+    const auto scale = decide_scale_factor(app, request, host.default_scale_factor);
+    launch_plan_t plan {launch_route_e::physical_display, display, scale, false, {}};
+    const bool runs_programs = !app.cmd.empty() || !app.detached.empty();
+    const bool nobody_logged_in = host.desktop_login.has_value() && !*host.desktop_login;
+
+    switch (resolve_session_route(app, host.isolated_sessions_enabled, display.use, host.isolation_method)) {
+      case session_route_e::isolated_desktop:
+        plan.route = launch_route_e::kwin_virtual;
+        break;
+      case session_route_e::isolated_application:
+        plan.route = launch_route_e::gamescope;
+        if (app.cmd.empty()) {
+          plan.issues.push_back({true, "Gamescope runs this app's command, and it has none. Give it a command, "
+                                       "or choose KWin virtual as its isolation method."});
+        }
+        if (host.gamescope_own_display.has_value() && !*host.gamescope_own_display) {
+          plan.issues.push_back({true, "This app runs Gamescope on a display of its own, which needs Hermes' "
+                                       "Gamescope build. Install it, or choose KWin virtual as the app's "
+                                       "isolation method."});
+        }
+        break;
+      case session_route_e::shared:
+        plan.route = display.use ? launch_route_e::host_virtual_display : launch_route_e::physical_display;
+        plan.needs_desktop_login = display.use || runs_programs;
+        if (nobody_logged_in) {
+          if (display.use) {
+            plan.issues.push_back({true, "Nobody is logged into the host's desktop, which this app runs on. "
+                                         "Log in first, or use a Detached app."});
+          } else if (runs_programs) {
+            plan.issues.push_back({true, "Nobody is logged into the host's desktop, so this app's programs have "
+                                         "nowhere to run; the stream would show the login screen."});
+          } else {
+            plan.issues.push_back({false, "Nobody is logged in: the stream shows the login screen, where you can "
+                                          "log in."});
+          }
+        }
+        break;
+    }
+    return plan;
+  }
+
   namespace {
     /** The app's layout for this launch, under effective_virtual_display_layout(). */
     std::string launch_virtual_display_layout(const ctx_t &app, const rtsp_stream::launch_session_t &launch_session) {
@@ -5461,6 +5522,23 @@ exec "$@"
     return true;
   }
 #endif
+
+  std::optional<bool> gamescope_has_own_display() {
+    if (const char *forced = std::getenv("HERMES_ISOLATED_GAMESCOPE_DRM_FLAG"); forced && *forced) {
+      if (platf::gamescope::drm_selector_from_override(forced)) {
+        return true;
+      }
+    }
+    const auto gamescope = find_gamescope();
+    if (gamescope.binary.empty()) {
+      return false;
+    }
+    const auto help = gamescope_help_text(gamescope.binary);
+    if (!help) {
+      return std::nullopt;
+    }
+    return platf::gamescope::drm_selector_from_help(*help).has_value();
+  }
 
 }  // namespace proc
 
