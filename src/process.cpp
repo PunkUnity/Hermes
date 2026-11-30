@@ -1844,7 +1844,10 @@ namespace proc {
       target_fps,
       launch_session->display_guid,
       session_owner_uid,
-      linux_virtual_display_layout(launch_virtual_display_layout(app, *launch_session)),
+      // An isolated session's compositor owns its card; the host's layout
+      // rules, and the Gamescope fallback with its log line, don't apply.
+      linux_virtual_display_layout(isolated_session ? app.virtual_display_layout :
+                                                      launch_virtual_display_layout(app, *launch_session)),
       isolated_session
     );
     if (display_name.empty()) {
