@@ -27,6 +27,9 @@ namespace rtsp_stream {
 
   struct launch_session_t {
     uint32_t id;
+    /// The address the launch came from (normalized). The RTSP connection
+    /// that takes this session must come from it too; empty accepts any.
+    std::string client_address;
     // Serialize the final RTSP handoff against an HTTPS cancellation. A
     // socket may retain this object after the pending event is removed.
     std::mutex lifecycle_mutex;
