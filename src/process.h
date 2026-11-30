@@ -110,7 +110,6 @@ namespace proc {
     /// scale_factor applies to every client, overriding the client's own
     /// resolution scale. Unset, it is the default for clients that send none.
     bool force_scale_factor {false};
-    bool virtual_display_primary;
     bool use_app_identity;
     bool per_client_app_identity;
     bool allow_client_commands;
