@@ -1149,6 +1149,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
+      // Four 32-bit fields are read below; a shorter message would be read past.
+      if (payload.size() < 4 * sizeof(int32_t)) {
+        BOOST_LOG(warning) << "Control: loss stats shorter than their fields ("sv << payload.size() << " bytes)"sv;
+        return;
+      }
       int32_t *stats = (int32_t *) payload.data();
       auto count = stats[0];
       std::chrono::milliseconds t {stats[1]};
@@ -1172,6 +1177,11 @@ namespace stream {
     });
 
     server->map(packetTypes[IDX_INVALIDATE_REF_FRAMES], [&](session_t *session, const std::string_view &payload) {
+      if (payload.size() < 2 * sizeof(std::int64_t)) {
+        BOOST_LOG(warning) << "Control: reference frame invalidation shorter than its range ("sv << payload.size()
+                           << " bytes)"sv;
+        return;
+      }
       auto frames = (std::int64_t *) payload.data();
       auto firstFrame = frames[0];
       auto lastFrame = frames[1];
@@ -1225,6 +1235,10 @@ namespace stream {
         return;
       }
 
+      if (payload.empty()) {
+        BOOST_LOG(warning) << "Control: server command request without a command index"sv;
+        return;
+      }
       uint8_t cmdIndex = *(uint8_t*)payload.data();
 
       if (cmdIndex < config::sunshine.server_cmds.size()) {

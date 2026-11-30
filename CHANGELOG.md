@@ -131,6 +131,10 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   calls `localhost`.
 
 ### Fixed
+- The control stream's loss statistics, reference frame invalidation and
+  server command messages are checked for length before their fields are read.
+  A client could send them shorter than their fields and have Hermes read past
+  the end of the message.
 - `POST /api/quit` requires `Content-Type: application/json`, like every other
   state-changing web API call, so a form posted from another page on the host
   (another port is the same site, which the SameSite cookie allows) cannot
