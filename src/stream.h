@@ -42,6 +42,11 @@ namespace stream {
 
     uint32_t encryptionFlagsEnabled;
 
+    /// The client echoed Hestia's HDT receiver feedback v1 (encrypted control only).
+    bool hdt_feedback = false;
+    /// ...and its bitrate advice, which needs feedback v1.
+    bool hdt_rate_advice = false;
+
     std::optional<int> gcmap;
 
     /// The session mic the client's microphone plays into; empty for none.

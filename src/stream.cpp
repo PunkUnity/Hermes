@@ -9,6 +9,8 @@
 #include <future>
 #include <iomanip>
 #include <queue>
+#include <sstream>
+#include <string>
 #include <system_error>
 
 // lib includes
@@ -41,6 +43,7 @@ extern "C" {
 #include "thread_safe.h"
 #include "utility.h"
 #include "video_fec_budget.h"
+#include "hdt_feedback.h"
 #include "video_loss_monitor.h"
 
 import hermes.client_link_monitor;
@@ -410,7 +413,24 @@ namespace stream {
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;
 
       std::unique_ptr<platf::deinit_t> qos;
+
+      /// Video datagrams and their UDP payload bytes (FEC included) handed to
+      /// the socket, for comparing with what an HDT client reports receiving.
+      std::atomic<std::uint64_t> datagrams_sent {0};
+      std::atomic<std::uint64_t> bytes_sent {0};
     } video;
+
+    /// Hestia's HDT receiver feedback, read on the control thread only.
+    struct {
+      hdt::receiver_t receiver;
+      hdt::interval_t window {};  ///< Client-side change since window_start.
+      std::chrono::steady_clock::time_point window_start;
+      std::uint64_t window_bytes_sent = 0;  ///< video.bytes_sent at window_start.
+      // Read at session end, which can run on another thread.
+      std::atomic<std::uint64_t> reports {0};
+      std::atomic<std::uint64_t> ignored {0};  ///< Malformed, stale or regressed reports.
+      std::atomic<std::uint32_t> advice_kbps {0};  ///< Last accepted advice; 0 for none.
+    } hdt;
 
     struct {
       crypto::cipher::cbc_t cipher;
@@ -504,6 +524,65 @@ namespace stream {
    * Say so when a recovery request follows a silence: the frames sent while
    * the client was unreachable are the ones it is asking to replace.
    */
+  /**
+   * One HDT receiver report: the first is the baseline, later ones add their
+   * change to a window that is logged every ten seconds next to what Hermes
+   * sent in the same time. Nothing is adapted from it yet.
+   */
+  void on_hdt_report(session_t &session, const hdt::report_t &report) {
+    auto &state = session.hdt;
+    const auto result = state.receiver.accept(report);
+    const auto now = std::chrono::steady_clock::now();
+    using verdict = hdt::receiver_t::verdict_e;
+    if (result.verdict == verdict::stale || result.verdict == verdict::regressed) {
+      state.ignored.fetch_add(1, std::memory_order_relaxed);
+      BOOST_LOG(debug) << "[HDT] Ignored a "sv << (result.verdict == verdict::stale ? "stale"sv : "regressed"sv)
+                       << " report from ["sv << session.device_name << ']';
+      return;
+    }
+    state.reports.fetch_add(1, std::memory_order_relaxed);
+    if (result.verdict == verdict::baseline || !result.interval) {
+      state.window = {};
+      state.window_start = now;
+      state.window_bytes_sent = session.video.bytes_sent.load(std::memory_order_relaxed);
+      return;
+    }
+
+    const auto &d = *result.interval;
+    auto &w = state.window;
+    w.ms += d.ms;
+    w.datagrams += d.datagrams;
+    w.bytes += d.bytes;
+    w.frames_forwarded += d.frames_forwarded;
+    w.fec_repaired += d.fec_repaired;
+    w.frames_lost += d.frames_lost;
+    w.late_packets += d.late_packets;
+    if (w.ms < 10000) {
+      return;
+    }
+
+    const auto host_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - state.window_start).count();
+    const auto sent = session.video.bytes_sent.load(std::memory_order_relaxed) - state.window_bytes_sent;
+    const auto rtt = [](std::uint16_t value) {
+      return value == hdt::rtt_unknown ? std::string {"?"} : std::to_string(value);
+    };
+    std::ostringstream line;
+    line << "[HDT] ["sv << session.device_name << "] "sv << w.ms << " ms: received "sv << w.datagrams
+         << " datagrams, "sv << (w.bytes * 8 / w.ms) << " kbps (Hermes sent "sv
+         << (host_ms > 0 ? sent * 8 / static_cast<std::uint64_t>(host_ms) : 0) << " kbps); "sv
+         << w.frames_forwarded << " frames, "sv << w.frames_lost << " lost, "sv << w.fec_repaired
+         << " packets repaired by FEC, "sv << w.late_packets << " late; RTT "sv << rtt(report.rtt_ms) << " ± "sv
+         << rtt(report.rtt_var_ms) << " ms"sv;
+    if (const auto &advice = state.receiver.last_advice()) {
+      line << "; advises "sv << advice->kbps << " kbps (configured "sv << session.config.monitor.bitrate << ')';
+    }
+    BOOST_LOG(info) << line.str();
+
+    state.window = {};
+    state.window_start = now;
+    state.window_bytes_sent = session.video.bytes_sent.load(std::memory_order_relaxed);
+  }
+
   void note_recovery_after_silence(session_t &session, std::string_view request) {
     const auto now = std::chrono::steady_clock::now();
     if (const auto silence = session.client_link.silence_before(now)) {
@@ -1082,6 +1161,40 @@ namespace stream {
         << "time in milli since last report [" << t.count() << ']' << std::endl
         << "last good frame [" << lastGoodFrame << ']' << std::endl
         << "---end stats---";
+    });
+
+    // Hestia's HDT feedback and advice. Only a session that negotiated them
+    // (which requires the encrypted control stream) is listened to.
+    server->map(hdt::feedback_type, [](session_t *session, const std::string_view &payload) {
+      if (!session->config.hdt_feedback) {
+        return;
+      }
+      if (const auto report = hdt::parse_report(payload)) {
+        on_hdt_report(*session, *report);
+      } else {
+        session->hdt.ignored.fetch_add(1, std::memory_order_relaxed);
+        BOOST_LOG(debug) << "[HDT] Ignored a malformed report ("sv << payload.size() << " bytes)"sv;
+      }
+    });
+
+    server->map(hdt::advice_type, [](session_t *session, const std::string_view &payload) {
+      if (!session->config.hdt_rate_advice) {
+        return;
+      }
+      const auto advice = hdt::parse_advice(payload);
+      if (!advice) {
+        BOOST_LOG(debug) << "[HDT] Ignored malformed advice ("sv << payload.size() << " bytes)"sv;
+        return;
+      }
+      const auto previous = session->hdt.receiver.last_advice();
+      if (!session->hdt.receiver.accept(*advice)) {
+        return;
+      }
+      session->hdt.advice_kbps.store(advice->kbps, std::memory_order_relaxed);
+      if (!previous || previous->kbps != advice->kbps) {
+        BOOST_LOG(info) << "[HDT] ["sv << session->device_name << "] advises "sv << advice->kbps
+                        << " kbps (configured "sv << session->config.monitor.bitrate << ", not applied)"sv;
+      }
     });
 
     server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
@@ -1822,6 +1935,12 @@ namespace stream {
               }
               frame_send_batch_latency_logger.second_point_now_and_log();
 
+              session->video.datagrams_sent.fetch_add(current_batch_size, std::memory_order_relaxed);
+              session->video.bytes_sent.fetch_add(
+                static_cast<std::uint64_t>(current_batch_size) * (shards.prefixsize + shards.blocksize),
+                std::memory_order_relaxed
+              );
+
               ratecontrol_group_packets_sent += current_batch_size;
               ratecontrol_frame_packets_sent += current_batch_size;
               next_shard_to_send = x + 1;
@@ -2361,6 +2480,15 @@ namespace stream {
         if (reason == termination_reason_e::CLIENT_LOST) {
           ++client_lost_count_v;
         }
+      }
+
+      if (session.config.hdt_feedback) {
+        const auto advice = session.hdt.advice_kbps.load(std::memory_order_relaxed);
+        BOOST_LOG(info) << "[HDT] ["sv << session.device_name << "] sent "sv
+                        << session.hdt.reports.load(std::memory_order_relaxed) << " reports ("sv
+                        << session.hdt.ignored.load(std::memory_order_relaxed) << " ignored); Hermes sent "sv
+                        << session.video.datagrams_sent.load(std::memory_order_relaxed) << " video datagrams"sv
+                        << (advice ? ", last advice "s + std::to_string(advice) + " kbps"s : ""s);
       }
 
       if (const auto silences = session.client_link.silence_count()) {
