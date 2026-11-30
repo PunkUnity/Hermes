@@ -293,3 +293,134 @@ TEST(ProcessSessionRoute, MigrationRenamesSessionType) {
   }
   EXPECT_EQ(tree["version"], 7);
 }
+
+namespace {
+  proc::launch_host_t haven_like_host() {
+    proc::launch_host_t host;
+    host.isolated_sessions_enabled = true;
+    host.isolation_method = "gamescope";
+    host.desktop_login = false;
+    return host;
+  }
+
+  bool blocks(const proc::launch_plan_t &plan) {
+    for (const auto &issue : plan.issues) {
+      if (issue.blocks) {
+        return true;
+      }
+    }
+    return false;
+  }
+}  // namespace
+
+TEST(ProcessLaunchPlan, ADesktopWithTheClientsVirtualDisplayGetsKWinOfItsOwn) {
+  proc::ctx_t app {};  // "Desktop": no command, no fixed layout.
+  app.virtual_display_layout = "auto";
+  rtsp_stream::launch_session_t request {};
+  request.client_virtual_display = true;
+
+  const auto plan = proc::plan_launch(app, request, haven_like_host());
+  EXPECT_EQ(plan.route, proc::launch_route_e::kwin_virtual);
+  EXPECT_FALSE(plan.needs_desktop_login);
+  EXPECT_TRUE(plan.issues.empty());
+}
+
+TEST(ProcessLaunchPlan, AHostLayoutNeedsSomeoneLoggedIn) {
+  proc::ctx_t app {};  // "Lutris": exclusive layout, programs to run.
+  app.virtual_display = true;
+  app.virtual_display_layout = "exclusive";
+  app.detached = {"lutris"};
+  rtsp_stream::launch_session_t request {};
+  request.client_virtual_display = true;
+
+  auto host = haven_like_host();
+  auto plan = proc::plan_launch(app, request, host);
+  EXPECT_EQ(plan.route, proc::launch_route_e::host_virtual_display);
+  EXPECT_TRUE(plan.needs_desktop_login);
+  ASSERT_EQ(plan.issues.size(), 1u);
+  EXPECT_TRUE(plan.issues.front().blocks);
+
+  host.desktop_login = true;
+  plan = proc::plan_launch(app, request, host);
+  EXPECT_TRUE(plan.issues.empty());
+
+  // Unknown login state: no claim either way.
+  host.desktop_login.reset();
+  plan = proc::plan_launch(app, request, host);
+  EXPECT_TRUE(plan.issues.empty());
+}
+
+TEST(ProcessLaunchPlan, WithoutAVirtualDisplayTheMonitorIsStreamed) {
+  proc::ctx_t app {};
+  rtsp_stream::launch_session_t request {};
+  request.client_virtual_display = false;
+
+  // Nothing to run: the login screen is streamed, which is how one logs in.
+  auto plan = proc::plan_launch(app, request, haven_like_host());
+  EXPECT_EQ(plan.route, proc::launch_route_e::physical_display);
+  ASSERT_EQ(plan.issues.size(), 1u);
+  EXPECT_FALSE(plan.issues.front().blocks);
+
+  // Programs to run have no desktop to run in.
+  app.detached = {"setsid steam steam://open/bigpicture"};
+  plan = proc::plan_launch(app, request, haven_like_host());
+  EXPECT_TRUE(plan.needs_desktop_login);
+  EXPECT_TRUE(blocks(plan));
+}
+
+TEST(ProcessLaunchPlan, KWinVirtualAppsNeedNoLoginWhateverTheClientAsks) {
+  proc::ctx_t app {};
+  app.isolation_method = "kwin_virtual";
+  app.cmd = "hermes-gamescope-launch";
+  app.virtual_display_layout = "extend";
+  for (const bool asked : {false, true}) {
+    rtsp_stream::launch_session_t request {};
+    request.client_virtual_display = asked;
+    const auto plan = proc::plan_launch(app, request, haven_like_host());
+    EXPECT_EQ(plan.route, proc::launch_route_e::kwin_virtual);
+    EXPECT_FALSE(plan.needs_desktop_login);
+    EXPECT_TRUE(plan.issues.empty());
+  }
+}
+
+TEST(ProcessLaunchPlan, GamescopeOnItsOwnDisplayNeedsACommandAndHermesBuild) {
+  proc::ctx_t app {};
+  app.isolation_method = "gamescope";
+  rtsp_stream::launch_session_t request {};
+  request.client_virtual_display = true;
+
+  auto host = haven_like_host();
+  host.gamescope_own_display = true;
+  auto plan = proc::plan_launch(app, request, host);
+  EXPECT_EQ(plan.route, proc::launch_route_e::gamescope);
+  EXPECT_TRUE(blocks(plan));  // No command.
+
+  app.cmd = "steam -gamepadui";
+  plan = proc::plan_launch(app, request, host);
+  EXPECT_TRUE(plan.issues.empty());
+  EXPECT_FALSE(plan.needs_desktop_login);
+
+  host.gamescope_own_display = false;  // Stock Gamescope.
+  plan = proc::plan_launch(app, request, host);
+  EXPECT_TRUE(blocks(plan));
+}
+
+TEST(ProcessLaunchPlan, ReportsTheSameDecisionsALaunchMakes) {
+  proc::ctx_t app {};
+  app.force_virtual_display = true;
+  app.virtual_display = true;
+  app.force_scale_factor = true;
+  app.scale_factor = 50;
+  rtsp_stream::launch_session_t request {};
+  request.client_virtual_display = false;
+  request.client_scale_factor = 100;
+  request.scale_factor = 100;
+
+  const auto plan = proc::plan_launch(app, request, haven_like_host());
+  const auto display = proc::decide_virtual_display(app, request, false);
+  const auto scale = proc::decide_scale_factor(app, request, 100);
+  EXPECT_EQ(plan.display.use, display.use);
+  EXPECT_EQ(plan.display.source, proc::virtual_display_source_e::app_forced);
+  EXPECT_EQ(plan.scale.percent, scale.percent);
+  EXPECT_EQ(plan.scale.percent, 50);
+}

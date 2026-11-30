@@ -120,6 +120,11 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   permission): each app's virtual display and resolution scale, whether they
   are forced, its layout and whether it runs on a display of its own, so
   Hestia can show before a launch what its own settings will change.
+- `POST /api/hestia/v1/apps/plan` (feature `launch_plan`, `list` permission):
+  how launching an app would go for the client's choices - route, virtual
+  display and scale with who decided them, layout, backend, whether it needs
+  a desktop login and whether one exists, the programs it runs, and the
+  issues that would stop it - without launching, so the client can ask first.
 
 ### Changed
 - Record the modularization dependency/lifecycle baseline and enable existing

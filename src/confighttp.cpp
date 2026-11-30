@@ -1727,6 +1727,7 @@ namespace confighttp {
         {"clipboard_sync", platf::clipboard_available()},
         {"permission_system", true},
         {"app_settings", true},
+        {"launch_plan", true},
       }},
       {"limits", {
         {"max_width", 7680},
@@ -1990,6 +1991,57 @@ namespace confighttp {
     auto output = nvhttp::describe_app_settings();
     output["ok"] = true;
     send_response(response, output);
+  }
+
+  /**
+   * @brief Describe how launching an app would go, without launching it.
+   *
+   * Body: {"app_id": string, and optionally "virtual_display": bool,
+   * "scale_factor": 1..500, "hdr": bool} - the choices the client would
+   * launch with. Returns nvhttp::describe_launch_plan() for them, so the
+   * client can show every setting that will apply, and what would stop the
+   * launch, and ask before starting it. Requires the `list` permission.
+   */
+  void plan_hestia_launch(resp_https_t response, req_https_t request) {
+    if (!authenticate_hestia_client(response, request, crypto::PERM::list, "launch plan")) {
+      return;
+    }
+    auto content_type = request->header.find("content-type");
+    if (content_type == request->header.end() || !boost::istarts_with(content_type->second, "application/json")) {
+      send_hestia_error(response, SimpleWeb::StatusCode::client_error_bad_request, "invalid_request", "Content-Type must be application/json");
+      return;
+    }
+    try {
+      const nlohmann::json input = nlohmann::json::parse(request->content.string());
+      const std::set<std::string> known {"app_id", "virtual_display", "scale_factor", "hdr"};
+      bool valid = input.is_object() && input.contains("app_id") && input["app_id"].is_string();
+      for (auto it = valid ? input.begin() : input.end(); valid && it != input.end(); ++it) {
+        valid = known.contains(it.key());
+      }
+      valid = valid && (!input.contains("virtual_display") || input["virtual_display"].is_boolean()) &&
+              (!input.contains("hdr") || input["hdr"].is_boolean()) &&
+              (!input.contains("scale_factor") ||
+               (input["scale_factor"].is_number_integer() && input["scale_factor"].get<int>() >= 1 &&
+                input["scale_factor"].get<int>() <= 500));
+      if (!valid) {
+        send_hestia_error(response, SimpleWeb::StatusCode::client_error_bad_request, "invalid_request",
+                          "Request must contain app_id, and optionally virtual_display, scale_factor (1-500) and hdr");
+        return;
+      }
+      auto output = nvhttp::describe_launch_plan(
+        input["app_id"].get<std::string>(),
+        input.contains("virtual_display") ? std::optional<bool> {input["virtual_display"].get<bool>()} : std::nullopt,
+        input.contains("scale_factor") ? std::optional<int> {input["scale_factor"].get<int>()} : std::nullopt,
+        input.value("hdr", false)
+      );
+      if (output.is_null()) {
+        send_hestia_error(response, SimpleWeb::StatusCode::client_error_not_found, "not_found", "No app with that id");
+        return;
+      }
+      send_response(response, output);
+    } catch (const nlohmann::json::exception &) {
+      send_hestia_error(response, SimpleWeb::StatusCode::client_error_bad_request, "invalid_request", "Body must be JSON");
+    }
   }
 
   void stop_hestia_session(resp_https_t response, req_https_t request) {
@@ -4254,6 +4306,7 @@ fi')CLIP";
     server.resource["^/api/hestia/v1/?$"]["GET"] = getHestiaCapabilities;
     server.resource["^/api/hestia/v1/capabilities$"]["GET"] = getHestiaCapabilities;
     server.resource["^/api/hestia/v1/apps/settings$"]["GET"] = get_hestia_app_settings;
+    server.resource["^/api/hestia/v1/apps/plan$"]["POST"] = plan_hestia_launch;
     server.resource["^/api/hestia/v1/session/prepare$"]["POST"] = prepare_hestia_session;
     server.resource["^/api/hestia/v1/session/stop$"]["POST"] = stop_hestia_session;
     server.resource["^/api/hestia/v1/display/status$"]["GET"] = get_hestia_display_status;
