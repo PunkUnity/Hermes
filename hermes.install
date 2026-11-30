@@ -18,7 +18,13 @@ fix_asset_permissions() {
     find /usr/share/hermes -type f -exec chmod 644 {} +
 }
 
+# Returns 0 when EVDI is loaded, 1 when it should be and isn't, and 2 when
+# this kernel has no EVDI module but has Hermes-KMS, which needs none.
 load_evdi() {
+    if ! modinfo -k "$(uname -r)" evdi >/dev/null 2>&1 &&
+       modinfo -k "$(uname -r)" hermes_kms >/dev/null 2>&1; then
+        return 2
+    fi
     # Load the EVDI module for virtual displays
     echo "options evdi initial_device_count=1" > /etc/modprobe.d/hermes-evdi.conf
     modprobe -r evdi 2>/dev/null || true
@@ -42,17 +48,22 @@ post_install() {
     do_setcap
     do_udev_reload
     fix_asset_permissions
-    if ! load_evdi; then
-        echo "==> Hermes is installed, but the EVDI virtual display is not ready." >&2
-        echo "==> Open Audio/Video in Hermes for the diagnosis and next steps." >&2
-        return 0
-    fi
+    load_evdi
+    case $? in
+        1)
+            echo "==> Hermes is installed, but the EVDI virtual display is not ready." >&2
+            echo "==> Open Audio/Video in Hermes for the diagnosis and next steps." >&2
+            return 0
+            ;;
+        2) display_line="║  • Virtual display: Hermes-KMS (EVDI not needed)         ║" ;;
+        *) display_line="║  • Virtual display (EVDI) set up automatically           ║" ;;
+    esac
 
     echo ""
     echo "╔══════════════════════════════════════════════════════════╗"
     echo "║          Hermes installed successfully!                  ║"
     echo "╠══════════════════════════════════════════════════════════╣"
-    echo "║  • Virtual display (EVDI) set up automatically           ║"
+    echo "$display_line"
     echo "║  • Capabilities for KMS capture set                      ║"
     echo "║                                                          ║"
     echo "║  Run 'hermes' to start the server                        ║"
@@ -65,7 +76,8 @@ post_upgrade() {
     do_setcap
     do_udev_reload
     fix_asset_permissions
-    if ! load_evdi; then
+    load_evdi
+    if [ $? -eq 1 ]; then
         echo "==> Hermes is updated, but the EVDI virtual display is not ready." >&2
         echo "==> Open Audio/Video in Hermes for the diagnosis and next steps." >&2
         return 0

@@ -150,6 +150,9 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   calls `localhost`.
 
 ### Fixed
+- Installing or upgrading the package on a host whose kernel has Hermes-KMS
+  and no EVDI module no longer warns that EVDI could not be loaded, unloads
+  EVDI or sets it to load at boot; the install message names Hermes-KMS.
 - The Gamescope Steam Session app starts in an isolated session (from
   PunkUnity). It failed with error 503 ("Compositor exited before scanout
   became ready") for two reasons. Hermes stops the desktop's Steam before an
