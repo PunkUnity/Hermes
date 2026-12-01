@@ -42,7 +42,7 @@ cd "$work/FFmpeg"
 git fetch -q --depth 1 https://github.com/FFmpeg/FFmpeg "$commit"
 git checkout -q -f FETCH_HEAD
 git clean -qfdx
-git apply "$patch"
+git apply "$patch" "$here/vaapi-release-surfaces-7.1.patch"
 asm=""
 command -v nasm >/dev/null || asm="--disable-x86asm"
 PKG_CONFIG_PATH="$work/pc" ./configure --pkg-config-flags=--static \
