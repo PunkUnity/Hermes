@@ -29,6 +29,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 
 - Redesign the Hermes Web UI across the dashboard, applications, pairing, configuration, diagnostics, and sign-in pages with responsive layouts, platform-specific Hestia links, and current documentation links.
 - Keep the mobile Web UI header on one line with a compact theme control and collapsible navigation.
+- Use a landscape tablet icon and distinct device colors in the Paired devices list.
 
 ## [0.8.0] - 2026-12-01
 
