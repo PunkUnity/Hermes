@@ -1,0 +1,13 @@
+diff --git a/libavcodec/hw_base_encode.c b/libavcodec/hw_base_encode.c
+index 7b6ec97d3bb8..4d8bf4fe71d1 100644
+--- a/libavcodec/hw_base_encode.c
++++ b/libavcodec/hw_base_encode.c
+@@ -805,3 +805,8 @@
+ int ff_hw_base_encode_close(FFHWBaseEncodeContext *ctx)
+ {
++    for (FFHWBaseEncodePicture *pic = ctx->pic_start, *next_pic = pic; pic; pic = next_pic) {
++        next_pic = pic->next;
++        base_encode_pic_free(pic);
++    }
++
+     av_fifo_freep2(&ctx->encode_fifo);
