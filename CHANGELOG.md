@@ -33,6 +33,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 - Use a landscape tablet icon and distinct device colors in the Paired devices list.
 - Refine the Web UI with tinted cards, a purple-to-blue header, and colored icons. Add space above readiness alerts and remove external-link arrows.
 - Label the pairing and client permissions tab Device Management.
+- Draw solid bandwidth traces, mark sampling gaps, and highlight client-reported video frame loss.
 
 ## [0.8.0] - 2026-12-01
 
