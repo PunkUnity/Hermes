@@ -2,7 +2,7 @@
 
 This Haven build combines the three draft HDR10 changes, the Vivid dashboard,
 and the existing signed **Hestia RS (test)** app. The driver package builds
-Hermes-KMS `9b4ad47`. The Android app shows build `9a063da` in **Settings → About**.
+Hermes-KMS `9b4ad47`. The Android app shows build `261d87e` in **Settings → About**.
 The build signs the APK using the existing test signing file on Haven.
 The host reports the commit of this checkout when Hermes starts.
 [Driver PR](https://github.com/MrOz59/Hermes-KMS/pull/32) ·
@@ -47,7 +47,23 @@ scp haven:hermes-hdr10-pixel-build/apks/hestia-rs-test-arm64.apk ~/storage/downl
 ```
 
 Open **Files → Downloads**, select the APK and tap **Update**. Confirm
-`9a063da` in **Hestia RS (test) → Settings → About**.
+`261d87e` in **Hestia RS (test) → Settings → About**.
+
+## Build for Usman’s TCL
+
+The TCL uses the 32-bit Android build. Run this from the **Haven SSH tab**
+to make the second APK using the same client revision and test signer.
+
+```fish
+bash ~/hermes-hdr10-pixel/tools/pixel-hdr-test/build.sh apk-tv # j3V7bD4k
+```
+
+The file to share is
+`~/hermes-hdr10-pixel-build/apks/hestia-rs-test-armeabi-v7a.apk`.
+Usman can open **Hestia RS (test)** as a separate app and pair it with
+his host. For the same test on Fedora 45, use the Hermes and Hermes-KMS
+draft builds on that host as well. [Hermes Fedora build](https://github.com/MrOz59/Hermes/actions/runs/47195343575) ·
+[Hermes-KMS Fedora package](https://github.com/MrOz59/Hermes-KMS/actions/runs/47195154380)
 
 ## Test the HDR switch
 

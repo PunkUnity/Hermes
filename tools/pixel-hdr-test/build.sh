@@ -51,9 +51,9 @@ case "$action" in
         fi
         exit
         ;;
-    build|prepare|apk) ;;
+    build|prepare|apk|apk-tv) ;;
     *)
-        printf 'Usage: %s [prepare|build|apk|install|verify]\n' "$0" >&2
+        printf 'Usage: %s [prepare|build|apk|apk-tv|install|verify]\n' "$0" >&2
         exit 2
         ;;
 esac
@@ -74,7 +74,7 @@ checkout() {
 driver_repo="$build_dir/Hermes-KMS"
 client_repo="$build_dir/hestia-rs"
 checkout Hermes-KMS try/pixel-hdr10-package d85a4cd1157d39eab077ab637b00940976daa83a "$driver_repo"
-checkout hestia-rs try/pixel-hdr10-apk-source 9a063da67ce9515c343d2c244547a82c2729af7b "$client_repo"
+checkout hestia-rs try/pixel-hdr10-apk-source 261d87eab9c5c58a43cb1b45959e6af7614d70ec "$client_repo"
 printf 'Hermes %s\n' "$(git -C "$host_repo" rev-parse HEAD)"
 
 if [[ "$action" == prepare ]]; then
@@ -111,11 +111,15 @@ if [[ ! -r "$test_signing_file" ]]; then
     exit 1
 fi
 
-printf '\nBuilding Hestia RS (test) for the Pixel\n'
+abi=arm64-v8a
+if [[ "$action" == apk-tv ]]; then
+    abi=armeabi-v7a
+fi
+printf '\nBuilding Hestia RS (test) for %s\n' "$abi"
 (
     cd "$client_repo"
-    HESTIA_TEST_KEYSTORE="$test_signing_file" \
+    HESTIA_TEST_VARIANT=test HESTIA_TEST_ABI="$abi" HESTIA_TEST_KEYSTORE="$test_signing_file" \
         JAVA_HOME="${JAVA_HOME_FOR_PIXEL_BUILD:-/usr/lib/jvm/java-17-openjdk}" \
         ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}" \
         tools/test-apk/build.sh "$build_dir/apks"
-) 2>&1 | tee "$build_dir/logs/hestia-rs.log"
+) 2>&1 | tee "$build_dir/logs/hestia-rs-$abi.log"

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 
-PIXEL_BUILD = "9a063da"
+PIXEL_BUILD = "261d87e"
 
 
 def check_report(path, hdr):
