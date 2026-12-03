@@ -357,11 +357,10 @@ export default defineComponent({
 
 <style scoped>
 :global(body:has(.portal-home)) {
-  background-color: var(--hermes-dashboard-bg);
+  background-image: var(--hermes-dashboard-bg);
 }
 
 .portal-home {
-  --hermes-panel-shadow: none;
   display: grid;
   gap: 1rem;
   max-width: 75rem;
@@ -377,7 +376,8 @@ export default defineComponent({
   padding: clamp(.75rem, 1.5vw, 1.2rem);
   border: 1px solid var(--hermes-outline);
   border-radius: var(--hermes-panel-radius);
-  background: var(--hermes-panel);
+  background: var(--hermes-title-surface);
+  box-shadow: var(--hermes-panel-shadow);
 }
 
 .portal-page-header h1 {
