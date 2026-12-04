@@ -13,6 +13,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 
 ### Fixed
 
+- NVENC on GPUs that cannot choose reference frames (Pascal, such as a GTX 1060) now honours the client's reference frame limit by limiting its decoded picture buffer. Before, Hermes logged "Client requested reference frame limit, but encoder doesn't support it!" and the stream used the driver's automatic buffer, which a TV decoder that expects one reference frame must then hold.
 - Let the installer replace same-base Fedora Hermes-KMS packages with local RPMs built from the selected development commit, including the optional broker when installed.
 
 ### Added
