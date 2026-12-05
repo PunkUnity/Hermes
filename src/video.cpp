@@ -2006,7 +2006,6 @@ namespace video {
     if (colorspace_is_hdr(colorspace)) {
       SS_HDR_METADATA hdr_metadata;
       if (disp->get_hdr_metadata(hdr_metadata)) {
-        apply_game_hdr_metadata(hdr_metadata, encode_device->game_hdr_output_peak_nits);
         if (hdr_metadata.maxDisplayLuminance > 0 && hdr_metadata.maxDisplayLuminance <= 10000) {
           dolby_mastering = {
             hdr_metadata.maxDisplayLuminance,
@@ -2015,6 +2014,7 @@ namespace video {
             hdr_metadata.maxFrameAverageLightLevel
           };
         }
+        apply_game_hdr_metadata(hdr_metadata, encode_device->game_hdr_output_peak_nits);
         auto mdm = av_mastering_display_metadata_create_side_data(frame.get());
 
         mdm->display_primaries[0][0] = av_make_q(hdr_metadata.displayPrimaries[0].x, 50000);

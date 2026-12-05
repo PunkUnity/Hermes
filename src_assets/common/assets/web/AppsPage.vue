@@ -63,8 +63,8 @@ const newApp = {
   "terminate-on-pause": false,
   "stop-detached": true,
   "limit-fps": false,
-  "game-hdr-mapping": false,
   "dolby-vision-game": false,
+  "game-hdr-mapping": false,
   "gamepad": ""
 }
 
@@ -206,7 +206,7 @@ export default defineComponent({
       this.listReordered = true;
     },
     setDropTarget(row: HTMLTableRowElement | null, clientY: number) {
-      this.dropApp = row ? Number(row.dataset.appIndex) : -1;
+      this.dropApp = row?.sectionRowIndex ?? -1;
       if (row) {
         const bounds = row.getBoundingClientRect();
         this.dropAfter = clientY >= bounds.top + bounds.height / 2;
@@ -259,7 +259,7 @@ export default defineComponent({
       if (this.touchDrag !== e.pointerId) {
         return;
       }
-      const row = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLTableRowElement>("tr[data-app-index]");
+      const row = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLTableRowElement>("tr.workspace-app-row");
       this.setDropTarget(row ?? null, e.clientY);
     },
     onTouchDragEnd(e: PointerEvent) {
@@ -659,7 +659,7 @@ export default defineComponent({
           <tr
             v-for="(app,i) in apps"
             :key="app.uuid"
-            :data-app-index="i"
+            class="workspace-app-row"
             :class="{'drop-before': dropApp === i && !dropAfter, 'drop-after': dropApp === i && dropAfter}"
             draggable="true"
             @dragstart="onDragStart($event, i)"
@@ -922,18 +922,18 @@ export default defineComponent({
         ></Checkbox>
         <Checkbox v-if="platform === 'linux'"
                   class="mb-3"
-                  id="gameHdrMapping"
-                  label="apps.game_hdr_mapping"
-                  desc="apps.game_hdr_mapping_desc"
-                  v-model="editForm['game-hdr-mapping']"
-                  default="false"
-        ></Checkbox>
-        <Checkbox v-if="platform === 'linux'"
-                  class="mb-3"
                   id="dolbyVisionGame"
                   label="apps.dolby_vision_game"
                   desc="apps.dolby_vision_game_desc"
                   v-model="editForm['dolby-vision-game']"
+                  default="false"
+        ></Checkbox>
+        <Checkbox v-if="platform === 'linux'"
+                  class="mb-3"
+                  id="gameHdrMapping"
+                  label="apps.game_hdr_mapping"
+                  desc="apps.game_hdr_mapping_desc"
+                  v-model="editForm['game-hdr-mapping']"
                   default="false"
         ></Checkbox>
         <!-- stop detached commands with the app -->
