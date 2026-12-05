@@ -51,6 +51,10 @@ namespace rtsp_stream {
   }
 
   static bool can_request_hevc_hdr10plus(const launch_session_t &session) {
+    return session.enable_hdr && video::hevc_hdr10plus_status() == "available";
+  }
+
+  static bool can_request_hevc_hdr10plus(const launch_session_t &session) {
     return config::video.hevc_hdr10plus && supports_kms_hevc_hdr(session);
   }
 
