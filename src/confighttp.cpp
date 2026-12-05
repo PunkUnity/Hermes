@@ -52,6 +52,7 @@
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
+#include "http_listener.h"
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
@@ -189,7 +190,7 @@ namespace confighttp {
     }
   };
 
-  using https_server_t = HestiaHTTPSServer;
+  using https_server_t = http::listener_t<HestiaHTTPSServer>;
   using args_t = SimpleWeb::CaseInsensitiveMultimap;
   using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
   using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
@@ -4511,7 +4512,6 @@ fi')CLIP";
     server.resource["^/images/logo-hermes-45.png$"]["GET"] = getHermesLogoImage;
     server.resource["^/assets\\/.+$"]["GET"] = getNodeModules;
     server.config.reuse_address = true;
-    server.config.address = net::af_to_any_address_string(address_family);
     server.config.port = port_https;
 
     // Say this at startup rather than leaving the first visitor to discover a
@@ -4526,7 +4526,7 @@ fi')CLIP";
 
     auto accept_and_run = [&](auto *server) {
       try {
-        server->start([port_https](unsigned short port) {
+        server->start(address_family, [](unsigned short port) {
           BOOST_LOG(info) << "Configuration UI available at [https://localhost:"sv << port << "]";
         });
       } catch (boost::system::system_error &err) {

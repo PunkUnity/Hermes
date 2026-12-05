@@ -13,6 +13,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 
 ### Fixed
 
+- Keep pairing, the web UI and streaming available over both IPv4 and IPv6 when Linux defaults IPv6 sockets to IPv6-only (#195).
 - Keep a requested SDR stream in SDR when the login screen hands a Hermes-KMS display to KDE Plasma.
 - Let the installer replace same-base Fedora Hermes-KMS packages with local RPMs built from the selected development commit, including the optional broker when installed.
 
