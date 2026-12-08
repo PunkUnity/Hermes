@@ -84,15 +84,15 @@ The current release cycle is about finishing and hardening:
   ([#44](https://github.com/MrOz59/Hermes/issues/44)).
 - **Steam Deck and image-based distributions** such as SteamOS and Bazzite
   ([#2](https://github.com/MrOz59/Hermes/issues/2)).
-- **Remote play without a VPN.** Dual-stack IPv6
-  ([#195](https://github.com/MrOz59/Hermes/issues/195)), per-device approval
+- **Remote play without a VPN.** Finish moving the remaining sockets to
+  dual-stack IPv6 ([#195](https://github.com/MrOz59/Hermes/issues/195)),
+  per-device approval
   for direct internet connections
   ([#222](https://github.com/MrOz59/Hermes/pull/222)), and a guide to ports,
   UPnP and router setup.
-- **Smaller requests already on the tracker:** suspend and shutdown inhibitors
-  while streaming ([#177](https://github.com/MrOz59/Hermes/issues/177)) and
-  controller state for game launchers
-  ([#179](https://github.com/MrOz59/Hermes/issues/179)).
+- **Controller state for game launchers**
+  ([#179](https://github.com/MrOz59/Hermes/issues/179)), so launch scripts
+  can see which controllers a client brought.
 
 ### Next
 
@@ -107,8 +107,9 @@ These ideas are proven elsewhere and fit Hermes well:
 - **A cursor drawn by the client.** Hermes-KMS already delivers the cursor
   separately from the picture, so the client can draw it with no added delay.
 - **Change resolution mid-stream** without reconnecting.
-- **Per-device settings** saved when a device pairs, such as controller type
-  and mouse behaviour.
+- **More per-device settings.** Each paired device already keeps its own
+  display mode and permissions. Controller type and mouse behaviour are the
+  natural next additions.
 - **NVIDIA without the extra copy.** Hand frames straight to NVENC, as already
   happens on AMD and Intel
   ([#66](https://github.com/MrOz59/Hermes/pull/66),
@@ -118,7 +119,6 @@ For **Hestia RS**, the next work is about how the stream feels:
 
 - Pace frames to your display, recover audio from lost packets, and report
   losses back to the host so it can react.
-- A fuller statistics overlay: drops, jitter and round-trip time.
 - Complete input: microphone, pen and stylus, controller motion and touchpads,
   mouse capture, and keyboards that work in any layout.
 - Surround sound.
@@ -127,10 +127,12 @@ For **Hestia RS**, the next work is about how the stream feels:
 
 - **Vulkan Video encoding.** Vulkan already powers PyroWave. Next is using it
   for everyday H.264, HEVC and AV1 encoding, next to VA-API and NVENC.
-- **Portal capture**, so GNOME and other desktops work without extra setup.
-- **Several virtual displays at once**, validated on real hardware
-  ([#10](https://github.com/MrOz59/Hermes/issues/10)).
-- **HDR end to end in Hestia RS.**
+- **Portal capture** of an existing desktop on GNOME and other compositors.
+  GNOME virtual displays already work; this covers streaming the desktop you
+  are already using.
+- **Several virtual displays at once.** Multi-output is already available as
+  an experimental option. Next is validating it on real hardware and making it
+  dependable ([#10](https://github.com/MrOz59/Hermes/issues/10)).
 - **Hestia RS on more devices.** A polished Linux desktop client first, then
   Windows, macOS and iOS.
 - **Share a session.** Let a second device join a running game.

@@ -45,7 +45,7 @@ export const lanes: Column[] = [
       {
         title: 'Remote play, made simple',
         area: 'Hermes',
-        detail: 'Dual-stack IPv6, per-device approval for direct internet connections, and a plain guide to ports and router setup.',
+        detail: 'Finish dual-stack IPv6, per-device approval for direct internet connections, and a plain guide to ports and router setup.',
         links: [link('hermes', 195), link('hermes', 222, 'pull')],
       },
     ],
@@ -94,12 +94,12 @@ export const lanes: Column[] = [
       {
         title: 'More desktops',
         area: 'Hermes',
-        detail: 'Capture through the desktop portal, so GNOME and other compositors work without extra setup.',
+        detail: 'Capture an existing desktop through the portal on GNOME and other compositors. GNOME virtual displays already work.',
       },
       {
         title: 'Several displays at once',
         area: 'Hermes-KMS',
-        detail: 'Multiple virtual monitors for one stream, validated on real hardware.',
+        detail: 'Multi-output is already an experimental option. Next: validate it on real hardware and make it dependable.',
         links: [link('hermes', 10)],
       },
       {
