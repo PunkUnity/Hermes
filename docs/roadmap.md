@@ -23,9 +23,12 @@ part also keeps its own detailed plan:
 - [Hestia RS roadmap](/companions/hestia-rs/roadmap)
 - [Hermes-KMS roadmap](/companions/hermes-kms/roadmap)
 
-> [!NOTE]
-> Nothing here has a release date. Plans change as people test, report and
-> contribute. The lanes show order, not deadlines.
+:::note
+
+Nothing here has a release date. Plans change as people test, report and
+contribute. The lanes show order, not deadlines.
+
+:::
 
 ## How we decide
 
