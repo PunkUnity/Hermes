@@ -1,59 +1,76 @@
 ---
 title: Roadmap
-description: What's next for Hermes, Hestia RS and Hermes-KMS, why it's in that order, and how to help decide.
+description: Where Hermes, Hestia RS and Hermes-KMS are going next, how priorities are chosen, and how to help shape them.
 slug: /roadmap
 mdx:
   format: mdx
 ---
 
 import RoadmapBoard from './site/src/components/RoadmapBoard';
+import {RoadmapLinks, PriorityOrder, Glance} from './site/src/components/RoadmapHero';
 
 # Roadmap
 
-This page is about what hasn't been built yet. For everything Hermes can already
-do, start with the [Hermes documentation](https://mroz59.github.io/Hermes/) and
-the [Hermes status](product-roadmap.md) page, which lists each shipped feature
-with its caveats.
+Hermes turns a Linux PC into a game-streaming host. Hestia RS is the client
+you play on, and Hermes-KMS is the virtual display driver that hands each
+frame to the encoder without a copy. This page shows where the three are
+heading next: what's being finished now, what comes after, and what's still
+research.
 
-The stack has three parts. **Hermes** is the Linux host that streams your games.
-**Hestia RS** is the client you play on. **Hermes-KMS** is the virtual display
-driver that lets Hermes hand frames to the encoder without copying them. Each
-part also keeps its own detailed plan:
+Everything here is open for discussion. Priorities are set in public on
+[#57](https://github.com/MrOz59/Hermes/issues/57), and the code lives in the
+repositories below.
 
-- [Hestia RS roadmap](/companions/hestia-rs/roadmap)
-- [Hermes-KMS roadmap](/companions/hermes-kms/roadmap)
+<RoadmapLinks />
 
-:::note
+<Glance facts={[
+  {label: 'Latest Hermes release', value: '0.8.0 · Dec 1, 2026'},
+  {label: 'Host platform', value: 'Linux'},
+  {label: 'Hestia RS runs on', value: 'Linux (Wayland) · Android'},
+  {label: 'Last reviewed', value: 'Dec 8, 2026'},
+]} />
 
-Nothing here has a release date. Plans change as people test, report and
-contribute. The lanes show order, not deadlines.
+:::tip What's already here
+
+This page covers work that hasn't shipped. For everything you can use today,
+feature by feature with its caveats, see [Hermes status](product-roadmap.md)
+and [Compatibility](compatibility.md).
 
 :::
 
+## Where we are today
+
+A quick picture of the starting line, so the plans below make sense.
+
+| Area | Shipped |
+| --- | --- |
+| Display and capture | Hermes-KMS zero-copy capture, validated with VA-API. KMS, wlroots and X11 capture. KWin capture for the sessions Hermes creates. GNOME virtual displays. |
+| Picture | H.264, HEVC and AV1 on VA-API, NVENC and software. HDR10, HDR10+ and Dolby Vision metadata. Experimental PyroWave on Vulkan. |
+| Network | Error correction that adapts to each client's loss reports. UPnP, dual-stack media listeners, and per-device approval for direct internet connections (new on main). |
+| Sessions | Isolated sessions and detached KWin desktops (experimental), login-screen streaming, and power inhibitors while a client is connected. |
+| Input and audio | Seven controller profiles, touch, and microphone from the client. |
+| Diagnostics | A readiness check that walks display, capture, GPU and encoder before a client connects, plus a shareable diagnostic report. |
+| Hestia RS | HDR10 and HDR10+, video loss reports to the host, per-stage latency diagnostics, surround settings and pen input. |
+
 ## How we decide
 
-When two pieces of work compete for time, they're weighed in this order, agreed
-in the open in [#57](https://github.com/MrOz59/Hermes/issues/57):
+When two pieces of work compete for time, they're weighed in this order:
 
-1. **Reliability.** What exists has to work every time.
-2. **Compatibility.** More distributions, desktops and GPUs.
-3. **Installation.** Fewer steps, clearer errors.
-4. **Capture architecture.** Clean foundations for new backends.
-5. **Experience.** Settings, diagnostics and polish.
-6. **Advanced features.**
-7. **Experimental technology.**
+<PriorityOrder />
 
 Since 0.7.0 the focus has been fixing what people report before adding
-features, and that still holds. New ideas also have to pass one test: **does it
-make streaming on Linux smoother, easier or more dependable?** A feature isn't
-worth adding just because other streaming software has it.
+features, and that still holds. Every new idea also has to pass one test:
+
+> **Does it make streaming on Linux smoother, easier or more dependable?**
+
+A feature isn't worth adding just because other streaming software has it.
 
 ## The core always works
 
-New work never comes at the cost of the basics. Before each release, these paths
-should be checked on real hardware:
+New work never comes at the cost of the basics. Before each release, these
+paths should be checked on real hardware:
 
-| Path | What it covers |
+| Path | What's checked |
 | --- | --- |
 | Hermes-KMS capture | The virtual display, zero-copy into the encoder, HDR10 |
 | KWin sessions | Isolated sessions and detached desktops, captured over PipeWire |
@@ -62,142 +79,130 @@ should be checked on real hardware:
 | Input and audio | Controllers, keyboard and mouse, touch, microphone |
 | Remote play | LAN, VPN and direct internet connections |
 
-Hermes already runs a readiness check that walks the display, capture, GPU and
-encoder chain before a client connects. The plan is to turn the table above into
-a short release checklist and grow the [compatibility](compatibility.md) tiers
-from community reports.
+The readiness check already covers part of this automatically. The plan is to
+turn the table into a short release checklist and grow the
+[compatibility](compatibility.md) tiers from community reports.
 
-## What's coming
+## The board
+
+Four lanes, soonest first. Each card says which part of the stack it belongs
+to and how far along it is. **In review** and **Draft PR** link to code you
+can try or comment on today.
 
 <RoadmapBoard />
 
-### Now
+## In more detail
 
-The current release cycle is about finishing and hardening:
+### Hermes
 
-- **Streams that always start.** Fix the remaining cases where a stream waits
-  on its first frame ([#210](https://github.com/MrOz59/Hermes/issues/210)) or
-  lags at high HDR bitrates ([#56](https://github.com/MrOz59/Hermes/issues/56)),
-  and make every fallback explain itself.
-- **One install for Hermes and Hermes-KMS.** Detect the driver, check versions,
-  and say plainly what works without it
-  ([#44](https://github.com/MrOz59/Hermes/issues/44)).
-- **Steam Deck and image-based distributions** such as SteamOS and Bazzite
-  ([#2](https://github.com/MrOz59/Hermes/issues/2)).
-- **Remote play without a VPN.** Finish moving the remaining sockets to
-  dual-stack IPv6 ([#195](https://github.com/MrOz59/Hermes/issues/195)),
-  per-device approval
-  for direct internet connections
-  ([#222](https://github.com/MrOz59/Hermes/pull/222)), and a guide to ports,
-  UPnP and router setup.
-- **Controller state for game launchers**
-  ([#179](https://github.com/MrOz59/Hermes/issues/179)), so launch scripts
-  can see which controllers a client brought.
+**Now.** Make every stream start and stay smooth: the first-frame wait in
+[#210](https://github.com/MrOz59/Hermes/issues/210), HDR lag at high bitrates
+in [#56](https://github.com/MrOz59/Hermes/issues/56), and repeated keys when
+typing quickly in [#157](https://github.com/MrOz59/Hermes/issues/157). Bring
+Hermes and Hermes-KMS together as one install
+([#44](https://github.com/MrOz59/Hermes/issues/44)), restore login-screen
+streaming with Hermes-KMS 0.4.1
+([#191](https://github.com/MrOz59/Hermes/issues/191)), verify Steam Deck and
+image-based distributions ([#2](https://github.com/MrOz59/Hermes/issues/2)),
+and finish dual-stack IPv6 ([#195](https://github.com/MrOz59/Hermes/issues/195)).
+Controller state for launchers ([#179](https://github.com/MrOz59/Hermes/issues/179))
+is already in review as [#183](https://github.com/MrOz59/Hermes/pull/183).
 
-### Next
+**Next.**
 
-These ideas are proven elsewhere and fit Hermes well:
+- **Bitrate that follows the network.** Hermes already tunes error correction
+  from the loss reports clients send. Using the same reports for bitrate lets
+  Wi-Fi and mobile streams soften for a moment instead of stuttering. It works
+  with existing clients.
+- **Native KWin capture** of the logged-in KDE desktop, item 6 on #57. It
+  streams through KMS capture today.
+- **A client-drawn cursor.** Hermes-KMS already delivers the cursor separately
+  from the picture.
+- **Resolution changes mid-stream**, without reconnecting.
+- **More per-device settings.** Each paired device already keeps its display
+  mode and permissions; controller type and mouse behaviour come next.
+- **NVIDIA without the extra copy**, in draft as
+  [#66](https://github.com/MrOz59/Hermes/pull/66) and
+  [Hermes-KMS #15](https://github.com/MrOz59/Hermes-KMS/pull/15).
 
-- **Bitrate that follows the network.** Hermes already adjusts error correction
-  to packet loss, using reports clients send today. Doing the same for bitrate
-  lets Wi-Fi and mobile streams get softer for a moment instead of stuttering,
-  and it works with existing clients.
-- **Native KWin capture of your logged-in desktop.** Your KDE desktop can
-  already be streamed through KMS capture, and Hermes already captures the
-  KWin sessions it creates through KWin itself. Using KWin for the logged-in
-  desktop too is item 6 on [#57](https://github.com/MrOz59/Hermes/issues/57).
-- **A cursor drawn by the client.** Hermes-KMS already delivers the cursor
-  separately from the picture, so the client can draw it with no added delay.
-- **Change resolution mid-stream** without reconnecting.
-- **More per-device settings.** Each paired device already keeps its own
-  display mode and permissions. Controller type and mouse behaviour are the
-  natural next additions.
-- **NVIDIA without the extra copy.** Hand frames straight to NVENC, as already
-  happens on AMD and Intel
-  ([#66](https://github.com/MrOz59/Hermes/pull/66),
-  [Hermes-KMS #15](https://github.com/MrOz59/Hermes-KMS/pull/15)).
+**Later.** Vulkan Video encoding for H.264, HEVC and AV1. Portal capture for
+existing GNOME and other desktops. Shared sessions, where a second device joins
+a running game. A machine-readable API schema and live event feed alongside the
+existing [HTTP API](api.md) docs.
 
-For **Hestia RS**, the next work is about how the stream feels:
+### Hestia RS
 
-- Pace frames to your display. Today the newest decoded frame always wins.
-- Recover audio from lost packets. Video loss is already reported to the
-  host; audio error-correction packets are not used yet.
-- Microphone, controller gyro and touchpads, and mouse capture for games
+Hestia RS already has HDR, loss reporting and detailed diagnostics. The next
+work is about how the stream feels in your hands:
+
+- **Frame pacing** to the display. Today the newest decoded frame always wins.
+- **Audio loss recovery** using the error-correction packets the host already
+  sends.
+- **Microphone, controller gyro and touchpads, and mouse capture** for games
   that lock the pointer.
+- **More platforms.** A polished Linux desktop client first, then Windows,
+  macOS and iOS.
 
-### Later
+Longer term, [hestia-rs #33](https://github.com/MrOz59/hestia-rs/issues/33)
+plans a QUIC transport with GameStream kept as the fallback. The client's own
+plan is in the [Hestia RS roadmap](/companions/hestia-rs/roadmap).
 
-- **Vulkan Video encoding.** Vulkan already powers PyroWave. Next is using it
-  for everyday H.264, HEVC and AV1 encoding, next to VA-API and NVENC.
-- **Portal capture** of an existing desktop on GNOME and other compositors.
-  GNOME virtual displays already work; this covers streaming the desktop you
-  are already using.
-- **Several virtual displays at once.** Multi-output is already available as
-  an experimental option. Next is validating it on real hardware and making it
-  dependable ([#10](https://github.com/MrOz59/Hermes/issues/10)).
-- **Hestia RS on more devices.** A polished Linux desktop client first, then
-  Windows, macOS and iOS.
-- **Share a session.** Let a second device join a running game.
-- **A machine-readable API schema and a live event feed**, building on the
-  existing HTTP API docs, so launchers, dashboards and scripts can follow what
-  Hermes is doing without polling.
+### Hermes-KMS
+
+The driver stays opt-in and experimental until it's validated on real hardware.
+Its [own roadmap](/companions/hermes-kms/roadmap) lists what comes next:
+
+- Validation of several sessions and outputs at once.
+- Direct buffer import on NVIDIA.
+- NV12 and P010 scanout.
+- Encoding only the parts of the screen that changed.
+- Compositors beyond KWin, and real-host checks of separate cursor composition.
 
 ### Exploring
-
-These are research. Promising, not promised:
 
 - **PyroWave for wired LAN** ([#53](https://github.com/MrOz59/Hermes/issues/53)).
   It encodes in a fraction of a millisecond but needs several hundred megabits
   per second. It stays an option until fair benchmarks against HEVC and AV1
   show where it wins.
-- **A next-generation transport for Hestia** over QUIC, with modern congestion
-  control and GameStream kept as the fallback
-  ([hestia-rs #33](https://github.com/MrOz59/hestia-rs/issues/33)).
 - **Internet play with no VPN at all.** Devices find each other and connect
   directly, with a relay you host yourself as the fallback.
 - **Playing in a browser**, with nothing to install.
 
-### Hermes-KMS
-
-The driver's own roadmap lists what comes next: real-hardware validation of
-several sessions and outputs at once, direct buffer import on NVIDIA, NV12 and
-P010 scanout, encoding only the parts of the screen that changed, and coverage
-beyond KWin. It stays opt-in and experimental until that validation is done.
-
 ## How we compare
 
-We looked at what other open-source and commercial streaming software offers,
-and kept only what passes the "smoother, easier or more dependable" test.
+We looked at what other open-source and commercial streaming software offers
+and kept only what passes the test above.
 
 | Feature | Hermes stack today | Plan |
 | --- | --- | --- |
-| HDR10, HDR10+ and Dolby Vision on a Linux host | Yes | Keep validating on more GPUs |
-| Virtual display that works on any compositor, even the login screen | Yes, with Hermes-KMS | Make it the default once validated |
-| Error correction that adapts to packet loss | Yes | Add adaptive bitrate (Next) |
-| Microphone from the client | Yes | Add to Hestia RS (Next) |
-| Isolated sessions and detached desktops | Yes, experimental | Validate several clients at once |
-| Native KWin capture of the logged-in KDE desktop | KMS capture today; KWin capture for Hermes-created sessions | Next |
-| Adaptive bitrate | No | Next |
-| Client-drawn cursor | No | Next |
-| Portal capture for GNOME and others | No | Later |
-| Vulkan Video encoding | Vulkan is used for PyroWave only | Later |
-| Clients on Windows, macOS, iOS and browsers | Linux and Android | Later and Exploring |
-| Internet play without VPN or port forwarding | Port forwarding and UPnP | Exploring |
+| HDR10, HDR10+ and Dolby Vision on a Linux host | ✅ Yes | Validate on more GPUs |
+| Virtual display on any compositor, even the login screen | ✅ With Hermes-KMS | Default once validated |
+| Error correction that adapts to loss | ✅ Yes | Add adaptive bitrate |
+| Per-device approval for internet connections | ✅ New on main | Ships in the next release |
+| Microphone from the client | ✅ Host side | Add to Hestia RS |
+| Isolated sessions and detached desktops | 🧪 Experimental | Validate with several clients |
+| Native KWin capture of the logged-in desktop | ◐ KMS capture today | Next |
+| Adaptive bitrate | — | Next |
+| Client-drawn cursor | — | Next |
+| Portal capture | — | Later |
+| Vulkan Video encoding | ◐ PyroWave only | Later |
+| Clients on Windows, macOS, iOS and browsers | ◐ Linux and Android | Later and Exploring |
+| Internet play without VPN or port forwarding | ◐ UPnP and port forwarding | Exploring |
 | Windows host features | — | Not planned. Hermes is Linux-first. |
 
 ## Open questions
 
-- **X11.** The current plan keeps X11 working without growing it. Some
-  discussions argue for going Wayland-only. That needs a decision in the open.
+- **X11.** The plan in #57 keeps X11 working without growing it. Some
+  discussions argue for going Wayland-only. That should be decided in the open.
 - **Which client platform comes first** after Linux and Android.
 
-## Help shape it
+## Get involved
 
-- **Tell us what matters to you** on [#57](https://github.com/MrOz59/Hermes/issues/57).
-  What's your biggest problem today? Is anything ranked too high or too low?
-- **Test on your hardware.** [Compatibility](compatibility.md) shows what has
-  been verified and what nobody has tried yet. A report from an untested
-  distribution, desktop or GPU is one of the most useful things you can send.
+- **Weigh in on [#57](https://github.com/MrOz59/Hermes/issues/57).** What's your
+  biggest problem today? Is anything ranked too high or too low?
+- **Test on your hardware.** A report from an untested distribution, desktop
+  or GPU on the [compatibility](compatibility.md) page is one of the most
+  useful things you can send.
 - **Pick something up.** Issues labelled
   [help wanted](https://github.com/MrOz59/Hermes/labels/help%20wanted) are a good
   place to start.

@@ -2,166 +2,132 @@ import styles from './RoadmapBoard.module.css'
 
 type Link = { label: string, href: string }
 type Area = 'Hermes' | 'Hestia RS' | 'Hermes-KMS'
-type Item = { title: string, area: Area, detail?: string, links?: Link[] }
-type Column = { title: string, summary: string, items: Item[] }
+type Status = 'Planned' | 'In review' | 'Draft PR' | 'Experimental' | 'Research'
+type Item = { title: string, area: Area, status: Status, detail: string, links?: Link[] }
+type Lane = { key: string, title: string, summary: string, items: Item[] }
 
-const repos: Record<string, string> = {
-  hermes: 'MrOz59/Hermes',
-  hestia: 'MrOz59/hestia-rs',
-  kms: 'MrOz59/Hermes-KMS',
-}
-const link = (repo: keyof typeof repos, n: number, kind: 'issues' | 'pull' = 'issues'): Link => ({
-  label: repo === 'hermes' ? `#${n}` : `${repo === 'hestia' ? 'hestia-rs' : 'KMS'} #${n}`,
-  href: `https://github.com/${repos[repo]}/${kind}/${n}`,
+const repo = { hermes: 'MrOz59/Hermes', hestia: 'MrOz59/hestia-rs', kms: 'MrOz59/Hermes-KMS' }
+const gh = (r: keyof typeof repo, n: number, kind: 'issues' | 'pull' = 'issues'): Link => ({
+  label: `${r === 'hermes' ? '' : r === 'hestia' ? 'hestia-rs ' : 'KMS '}#${n}`,
+  href: `https://github.com/${repo[r]}/${kind}/${n}`,
 })
 
 /**
- * Roadmap lanes. Nothing here is built yet; shipped features live on the Hermes status page.
- * Edit the text here; the page only renders it.
+ * Roadmap lanes. Only work that has not shipped belongs here; shipped features
+ * live on the Hermes status page. Edit the data; the page only renders it.
+ * Last checked against Hermes main 4f618a5, Hestia RS main 451f493 and
+ * Hermes-KMS main 43f7d57 (2026-12-08).
  */
-export const lanes: Column[] = [
+export const lanes: Lane[] = [
   {
+    key: 'now',
     title: 'Now',
-    summary: 'Fixing and finishing what is already in people’s hands.',
+    summary: 'Finishing and hardening what people already use.',
     items: [
-      {
-        title: 'Streams that always start',
-        area: 'Hermes',
-        detail: 'Clear up the remaining cases where a stream waits for its first frame, lags at high bitrates in HDR, or falls back without saying why.',
-        links: [link('hermes', 210), link('hermes', 56)],
-      },
-      {
-        title: 'Hermes and Hermes-KMS as one install',
-        area: 'Hermes-KMS',
-        detail: 'Detect the driver, check versions match, explain what works without it, and make setup a single step.',
-        links: [link('hermes', 44)],
-      },
-      {
-        title: 'Steam Deck, SteamOS and image-based distros',
-        area: 'Hermes',
-        detail: 'Validate and document setups where the system image is read-only.',
-        links: [link('hermes', 2)],
-      },
-      {
-        title: 'Remote play, made simple',
-        area: 'Hermes',
-        detail: 'Finish dual-stack IPv6, per-device approval for direct internet connections, and a plain guide to ports and router setup.',
-        links: [link('hermes', 195), link('hermes', 222, 'pull')],
-      },
+      { title: 'Streams that always start', area: 'Hermes', status: 'Planned',
+        detail: 'Close the cases where a stream waits for its first frame or lags at high HDR bitrates, and make every fallback explain itself.',
+        links: [gh('hermes', 210), gh('hermes', 56)] },
+      { title: 'Typing without repeated keys', area: 'Hermes', status: 'Planned',
+        detail: 'Keys can repeat or drop when typing quickly from some clients. Input from one device should always be handled in order.',
+        links: [gh('hermes', 157)] },
+      { title: 'One install for Hermes and Hermes-KMS', area: 'Hermes-KMS', status: 'Planned',
+        detail: 'Detect the driver, check versions match and say plainly what works without it.',
+        links: [gh('hermes', 44)] },
+      { title: 'Login-screen streaming with Hermes-KMS 0.4.1', area: 'Hermes', status: 'Planned',
+        detail: 'Let the pre-login stream reach the host display card before anyone signs in.',
+        links: [gh('hermes', 191)] },
+      { title: 'Steam Deck and image-based distros', area: 'Hermes', status: 'Planned',
+        detail: 'Move SteamOS, Bazzite and Silverblue from partial to verified support.',
+        links: [gh('hermes', 2)] },
+      { title: 'Remote play, finished', area: 'Hermes', status: 'Planned',
+        detail: 'Dual-stack IPv6 on the remaining sockets and a plain guide to ports, UPnP and routers.',
+        links: [gh('hermes', 195)] },
+      { title: 'Controller state for launchers', area: 'Hermes', status: 'In review',
+        detail: 'Let launch scripts see which controllers a client brought.',
+        links: [gh('hermes', 179), gh('hermes', 183, 'pull')] },
     ],
   },
   {
+    key: 'next',
     title: 'Next',
     summary: 'Proven ideas that fit Hermes and are worth the work.',
     items: [
-      {
-        title: 'Native KWin capture',
-        area: 'Hermes',
-        detail: 'Your KDE desktop already streams through KMS capture. Use KWin itself for it too, as Hermes already does for the sessions it creates.',
-      },
-      {
-        title: 'Bitrate that follows the network',
-        area: 'Hermes',
-        detail: 'Hermes already tunes error correction to packet loss. Add the same for bitrate, so Wi-Fi and mobile streams degrade gently instead of stuttering.',
-      },
-      {
-        title: 'Smoother frames on the client',
-        area: 'Hestia RS',
-        detail: 'Pace frames to the display and recover audio from lost packets. Video loss is already reported to the host.',
-      },
-      {
-        title: 'Full input on Hestia RS',
-        area: 'Hestia RS',
-        detail: 'Microphone, controller gyro and touchpads, and mouse capture for games that lock the pointer.',
-      },
-      {
-        title: 'NVIDIA without the extra copy',
-        area: 'Hermes-KMS',
-        detail: 'Hand frames straight to the encoder on NVIDIA, as already happens on AMD and Intel.',
-        links: [link('hermes', 66, 'pull'), link('kms', 15, 'pull')],
-      },
+      { title: 'Bitrate that follows the network', area: 'Hermes', status: 'Planned',
+        detail: 'Error correction already adapts to loss. Bitrate should too, so Wi-Fi and mobile streams soften instead of stuttering.' },
+      { title: 'Native KWin capture', area: 'Hermes', status: 'Planned',
+        detail: 'The logged-in KDE desktop streams through KMS capture today. Use KWin itself, as Hermes already does for the sessions it creates.' },
+      { title: 'A cursor drawn by the client', area: 'Hermes', status: 'Planned',
+        detail: 'Hermes-KMS already delivers the cursor separately, so the client can draw it with no added delay.' },
+      { title: 'Change resolution mid-stream', area: 'Hermes', status: 'Planned',
+        detail: 'Rotate a tablet or resize a window without reconnecting.' },
+      { title: 'NVIDIA without the extra copy', area: 'Hermes-KMS', status: 'Draft PR',
+        detail: 'Hand frames straight to NVENC, as already happens with VA-API.',
+        links: [gh('hermes', 66, 'pull'), gh('kms', 15, 'pull')] },
+      { title: 'Smoother frames', area: 'Hestia RS', status: 'Planned',
+        detail: 'Pace frames to the display and recover audio from lost packets.' },
+      { title: 'Complete input', area: 'Hestia RS', status: 'Planned',
+        detail: 'Microphone, controller gyro and touchpads, and mouse capture for games that lock the pointer.' },
     ],
   },
   {
+    key: 'later',
     title: 'Later',
     summary: 'Bigger pieces that build on the work above.',
     items: [
-      {
-        title: 'Vulkan Video encoding',
-        area: 'Hermes',
-        detail: 'A modern encoder path for H.264, HEVC and AV1 next to the existing VA-API and NVENC ones.',
-      },
-      {
-        title: 'More desktops',
-        area: 'Hermes',
-        detail: 'Capture an existing desktop through the portal on GNOME and other compositors. GNOME virtual displays already work.',
-      },
-      {
-        title: 'Several displays at once',
-        area: 'Hermes-KMS',
-        detail: 'Multi-output is already an experimental option. Next: validate it on real hardware and make it dependable.',
-        links: [link('hermes', 10)],
-      },
-      {
-        title: 'Hestia RS on more devices',
-        area: 'Hestia RS',
-        detail: 'A polished Linux desktop client first, then Windows, macOS and iOS.',
-      },
+      { title: 'Vulkan Video encoding', area: 'Hermes', status: 'Planned',
+        detail: 'Vulkan already runs PyroWave. Use it for H.264, HEVC and AV1 next to VA-API and NVENC.' },
+      { title: 'Portal capture', area: 'Hermes', status: 'Planned',
+        detail: 'Stream an existing GNOME desktop and other compositors through the desktop portal.' },
+      { title: 'Dependable multi-display', area: 'Hermes-KMS', status: 'Experimental',
+        detail: 'Multi-output is already an opt-in option. Validate it on real hardware.',
+        links: [gh('hermes', 10)] },
+      { title: 'Hestia RS on more devices', area: 'Hestia RS', status: 'Planned',
+        detail: 'A polished Linux desktop client, then Windows, macOS and iOS.' },
+      { title: 'Shared sessions', area: 'Hermes', status: 'Planned',
+        detail: 'Let a second device join a running game.' },
     ],
   },
   {
+    key: 'exploring',
     title: 'Exploring',
     summary: 'Research. Promising, not promised.',
     items: [
-      {
-        title: 'PyroWave for wired LAN',
-        area: 'Hermes',
-        detail: 'Near-zero encode time at very high bitrates. It needs fair benchmarks before it becomes more than an option.',
-        links: [link('hermes', 53)],
-      },
-      {
-        title: 'A next-generation transport',
-        area: 'Hestia RS',
-        detail: 'QUIC-based streaming with modern congestion control, keeping GameStream as the fallback.',
-        links: [link('hestia', 33)],
-      },
-      {
-        title: 'Internet play without a VPN',
-        area: 'Hermes',
-        detail: 'Find and connect to your host from anywhere, with a relay you run yourself as the fallback.',
-      },
-      {
-        title: 'Play in a browser',
-        area: 'Hestia RS',
-        detail: 'A client that needs nothing installed.',
-      },
+      { title: 'PyroWave for wired LAN', area: 'Hermes', status: 'Experimental',
+        detail: 'Encodes in a fraction of a millisecond at hundreds of megabits. Fair benchmarks decide its future.',
+        links: [gh('hermes', 53)] },
+      { title: 'A QUIC transport', area: 'Hestia RS', status: 'Research',
+        detail: 'Modern congestion control, with GameStream kept as the fallback.',
+        links: [gh('hestia', 33)] },
+      { title: 'Internet play with no VPN', area: 'Hermes', status: 'Research',
+        detail: 'Devices find each other and connect directly, with a self-hosted relay as the fallback.' },
+      { title: 'Play in a browser', area: 'Hestia RS', status: 'Research',
+        detail: 'A client with nothing to install.' },
     ],
   },
 ]
 
-export default function RoadmapBoard({ columns = lanes }: { columns?: Column[] }) {
+export default function RoadmapBoard({ columns = lanes }: { columns?: Lane[] }) {
   return (
     <ol className={styles.board} aria-label="Roadmap lanes, soonest first">
-      {columns.map((column, index) => (
-        <li key={column.title} className={styles.column}>
+      {columns.map((lane) => (
+        <li key={lane.key} className={`${styles.column} ${styles[lane.key] ?? ''}`}>
           <div className={styles.header}>
-            <span className={styles.step} aria-hidden="true">{index + 1}</span>
-            <div>
-              <h3 className={styles.title}>{column.title}</h3>
-              <p className={styles.summary}>{column.summary}</p>
-            </div>
+            <h3 className={styles.title}>{lane.title}</h3>
+            <p className={styles.summary}>{lane.summary}</p>
+            <span className={styles.count}>{lane.items.length} items</span>
           </div>
           <ul className={styles.items}>
-            {column.items.map((item) => (
+            {lane.items.map((item) => (
               <li key={item.title} className={styles.card}>
-                <span className={styles.area}>{item.area}</span>
+                <div className={styles.meta}>
+                  <span className={styles.area}>{item.area}</span>
+                  <span className={styles.status} data-status={item.status}>{item.status}</span>
+                </div>
                 <strong className={styles.cardTitle}>{item.title}</strong>
-                {item.detail && <p className={styles.detail}>{item.detail}</p>}
-                {item.links && item.links.length > 0 && (
+                <p>{item.detail}</p>
+                {item.links && (
                   <p className={styles.links}>
-                    {item.links.map((l) => (
-                      <a key={l.href} className={styles.pill} href={l.href}>{l.label}</a>
-                    ))}
+                    {item.links.map((l) => <a key={l.href} href={l.href}>{l.label}</a>)}
                   </p>
                 )}
               </li>
