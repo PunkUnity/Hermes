@@ -17,6 +17,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 
 ### Fixed
 
+- Read boolean options such as `True` or `YES` regardless of case, allow `fec_percentage = 0` to turn FEC off, and ignore hex digits beyond an integer option's size instead of writing past the decoder's buffer.
 - Answer a client's app artwork request with a 404 or 500 when the image is missing or can't be read, instead of a 200 reply with an invalid length and no image.
 - Allow touch and keyboard reordering of apps and make it possible to drop an app at either end of the list.
 - Keep a requested SDR stream in SDR when the login screen hands a Hermes-KMS display to KDE Plasma.

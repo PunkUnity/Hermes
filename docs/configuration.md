@@ -2516,7 +2516,7 @@ but at the cost of increasing bandwidth usage.
     </tr>
     <tr>
         <td>Range</td>
-        <td colSpan={2}>1-255</td>
+        <td colSpan={2}>0-255. 0 sends video without FEC.</td>
     </tr>
     <tr>
         <td>Example</td>
