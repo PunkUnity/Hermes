@@ -3,6 +3,10 @@
  * @brief Test src/upnp.*
  */
 
+// standard includes
+#include <algorithm>
+#include <string_view>
+
 // test includes
 #include "../tests_common.h"
 
@@ -103,4 +107,22 @@ TEST(UpnpSelectOuterIgdTest, RejectsAmbiguousOuterGateways) {
 
 TEST(UpnpSelectOuterIgdTest, PrefersClosestIgd) {
   EXPECT_EQ(upnp::select_outer_igd({"192.168.1.100", "10.0.5.1", "10.0.0.1"}, 0, "10.0.0.86"), 2U);
+}
+
+TEST(UpnpRequestedMappingsTest, ForwardsTheHestiaApiMicrophoneAndProbePorts) {
+  const auto mappings = upnp::requested_mappings();
+  const auto has = [&](std::string_view port, std::string_view proto) {
+    return std::ranges::any_of(mappings, [&](const upnp::mapping_t &mapping) {
+      return mapping.port.wan == port && mapping.port.lan == port && mapping.port.proto == proto;
+    });
+  };
+  // Default base port 47989: the Hestia API, the microphone and the bandwidth test are
+  // reached from outside the LAN the same way as the streaming ports.
+  EXPECT_TRUE(has("47990", "TCP"));
+  EXPECT_TRUE(has("48001", "UDP"));
+  EXPECT_TRUE(has("48002", "UDP"));
+  EXPECT_TRUE(has("48010", "TCP"));
+  EXPECT_TRUE(has("47998", "UDP"));
+  EXPECT_TRUE(has("47984", "TCP"));
+  EXPECT_EQ(mappings.size(), 9U);
 }
