@@ -45,12 +45,12 @@ A quick picture of the starting line, so the plans below make sense.
 | Area | Shipped |
 | --- | --- |
 | Display and capture | Hermes-KMS zero-copy capture, validated with VA-API. KMS, wlroots and X11 capture. KWin capture for the sessions Hermes creates. GNOME virtual displays. |
-| Picture | H.264, HEVC and AV1 on VA-API, NVENC and software. HDR10, HDR10+ and Dolby Vision metadata. Experimental PyroWave on Vulkan. |
-| Network | Error correction that adapts to each client's loss reports. UPnP, dual-stack media listeners, and per-device approval for direct internet connections (new on main). |
+| Picture | H.264, HEVC and AV1 on VA-API, NVENC and software. HDR10, HEVC and AV1 HDR10+, and Dolby Vision Profile 8.1 from Hermes-KMS. HDR game brightness matched to the client's display. Experimental PyroWave on Vulkan. |
+| Network | Error correction that adapts to each client's loss reports. An authenticated bandwidth test before launch, a host media-encryption policy, UPnP, dual-stack media listeners, and per-device approval for direct internet connections (new on main). |
 | Sessions | Isolated sessions and detached KWin desktops (experimental), login-screen streaming, and power inhibitors while a client is connected. |
 | Input and audio | Seven controller profiles, touch, and microphone from the client. |
-| Diagnostics | A readiness check that walks display, capture, GPU and encoder before a client connects, plus a shareable diagnostic report. |
-| Hestia RS | HDR10 and HDR10+, video loss reports to the host, per-stage latency diagnostics, surround settings and pen input. |
+| Setup and diagnostics | A refreshed web UI, installer fixes across distributions, a readiness check that walks display, capture, GPU and encoder before a client connects, and a shareable diagnostic report. |
+| Hestia RS | HDR10, HDR10+ and Dolby Vision Profile 8.1 on Android, an HDR compatibility check, media encryption by default, a bandwidth test before launch, named connections per host, a movable statistics overlay, video loss reports to the host, per-stage latency diagnostics, surround settings and pen input. |
 
 ## How we decide
 
@@ -144,7 +144,9 @@ work is about how the stream feels in your hands:
   macOS and iOS.
 
 Longer term, [hestia-rs #33](https://github.com/MrOz59/hestia-rs/issues/33)
-plans a QUIC transport with GameStream kept as the fallback. The client's own
+plans a QUIC transport with GameStream kept as the fallback; the first
+evaluation of QUIC datagrams and path migration landed in
+[hestia-rs #96](https://github.com/MrOz59/hestia-rs/pull/96). The client's own
 plan is in the [Hestia RS roadmap](/companions/hestia-rs/roadmap).
 
 ### Hermes-KMS
