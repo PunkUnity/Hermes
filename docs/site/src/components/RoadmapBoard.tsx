@@ -55,9 +55,9 @@ export const lanes: Column[] = [
     summary: 'Proven ideas that fit Hermes and are worth the work.',
     items: [
       {
-        title: 'Stream your current KDE desktop',
+        title: 'Native KWin capture',
         area: 'Hermes',
-        detail: 'Hermes already captures the KWin sessions it creates. Extend that to the desktop you are logged into.',
+        detail: 'Your KDE desktop already streams through KMS capture. Use KWin itself for it too, as Hermes already does for the sessions it creates.',
       },
       {
         title: 'Bitrate that follows the network',
@@ -67,12 +67,12 @@ export const lanes: Column[] = [
       {
         title: 'Smoother frames on the client',
         area: 'Hestia RS',
-        detail: 'Pace frames to the display, recover audio from lost packets, and report losses back to the host.',
+        detail: 'Pace frames to the display and recover audio from lost packets. Video loss is already reported to the host.',
       },
       {
         title: 'Full input on Hestia RS',
         area: 'Hestia RS',
-        detail: 'Microphone, pen and stylus, controller motion and touchpads, mouse capture and layout-independent keyboards.',
+        detail: 'Microphone, controller gyro and touchpads, and mouse capture for games that lock the pointer.',
       },
       {
         title: 'NVIDIA without the extra copy',

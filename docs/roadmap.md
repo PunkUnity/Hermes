@@ -102,8 +102,10 @@ These ideas are proven elsewhere and fit Hermes well:
   to packet loss, using reports clients send today. Doing the same for bitrate
   lets Wi-Fi and mobile streams get softer for a moment instead of stuttering,
   and it works with existing clients.
-- **Stream the KDE desktop you're already using.** Hermes already captures the
-  KWin sessions it creates. The next step is the desktop you're logged into.
+- **Native KWin capture of your logged-in desktop.** Your KDE desktop can
+  already be streamed through KMS capture, and Hermes already captures the
+  KWin sessions it creates through KWin itself. Using KWin for the logged-in
+  desktop too is item 6 on [#57](https://github.com/MrOz59/Hermes/issues/57).
 - **A cursor drawn by the client.** Hermes-KMS already delivers the cursor
   separately from the picture, so the client can draw it with no added delay.
 - **Change resolution mid-stream** without reconnecting.
@@ -117,11 +119,11 @@ These ideas are proven elsewhere and fit Hermes well:
 
 For **Hestia RS**, the next work is about how the stream feels:
 
-- Pace frames to your display, recover audio from lost packets, and report
-  losses back to the host so it can react.
-- Complete input: microphone, pen and stylus, controller motion and touchpads,
-  mouse capture, and keyboards that work in any layout.
-- Surround sound.
+- Pace frames to your display. Today the newest decoded frame always wins.
+- Recover audio from lost packets. Video loss is already reported to the
+  host; audio error-correction packets are not used yet.
+- Microphone, controller gyro and touchpads, and mouse capture for games
+  that lock the pointer.
 
 ### Later
 
@@ -136,7 +138,9 @@ For **Hestia RS**, the next work is about how the stream feels:
 - **Hestia RS on more devices.** A polished Linux desktop client first, then
   Windows, macOS and iOS.
 - **Share a session.** Let a second device join a running game.
-- **A documented API** so launchers, dashboards and scripts can control Hermes.
+- **A machine-readable API schema and a live event feed**, building on the
+  existing HTTP API docs, so launchers, dashboards and scripts can follow what
+  Hermes is doing without polling.
 
 ### Exploring
 
@@ -172,7 +176,7 @@ and kept only what passes the "smoother, easier or more dependable" test.
 | Error correction that adapts to packet loss | Yes | Add adaptive bitrate (Next) |
 | Microphone from the client | Yes | Add to Hestia RS (Next) |
 | Isolated sessions and detached desktops | Yes, experimental | Validate several clients at once |
-| Capture of an existing KDE desktop | Hermes-created KWin sessions only | Next |
+| Native KWin capture of the logged-in KDE desktop | KMS capture today; KWin capture for Hermes-created sessions | Next |
 | Adaptive bitrate | No | Next |
 | Client-drawn cursor | No | Next |
 | Portal capture for GNOME and others | No | Later |
