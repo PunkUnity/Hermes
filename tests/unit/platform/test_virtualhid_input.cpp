@@ -336,6 +336,83 @@ namespace {
     }
   }
 
+  TEST_F(VirtualHidInputTest, QueuedPacketsOfOneStreamAreDispatchedByOneTaskInArrivalOrder) {
+    auto platform = std::make_shared<platf::input_t>(new platf::input_raw_t("hermes-kms-1", fake_runtime()));
+    auto *raw = static_cast<platf::input_raw_t *>(platform->get());
+    auto client = std::make_unique<platf::client_input_raw_t>(*platform, fake_runtime());
+    auto stream = input::alloc_for_testing(mailbox, platform, std::move(client));
+    const auto drain = []() {
+      while (auto task = task_pool.pop()) {
+        (*task)->run();
+      }
+    };
+    auto cleanup = util::fail_guard([&]() {
+      input::reset(stream);
+      drain();
+      stream.reset();
+      drain();
+    });
+    const auto queue_key = [&](short key_code, std::uint32_t magic) {
+      NV_KEYBOARD_PACKET packet {};
+      packet.header.magic = util::endian::little(magic);
+      packet.header.size = util::endian::big(static_cast<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size)));
+      packet.keyCode = util::endian::little(key_code);
+      const auto *bytes = reinterpret_cast<const std::uint8_t *>(&packet);
+      input::passthrough(stream, std::vector<std::uint8_t>(bytes, bytes + sizeof(packet)), crypto::PERM::_all_inputs);
+    };
+    const auto take_tasks = []() {
+      std::vector<std::decay_t<decltype(*task_pool.pop())>> tasks;
+      while (auto task = task_pool.pop()) {
+        tasks.push_back(std::move(*task));
+      }
+      return tasks;
+    };
+
+    // Typing quickly queues several packets before any worker runs. Each used
+    // to get its own task, and two workers could deliver them out of order.
+    const auto submitted = raw->keyboard->submit_count();
+    queue_key(0x41, KEY_DOWN_EVENT_MAGIC);
+    queue_key(0x41, KEY_UP_EVENT_MAGIC);
+    queue_key(0x42, KEY_DOWN_EVENT_MAGIC);
+    queue_key(0x42, KEY_UP_EVENT_MAGIC);
+    auto tasks = take_tasks();
+    ASSERT_EQ(tasks.size(), 1U);
+    tasks.front()->run();
+    EXPECT_EQ(raw->keyboard->submit_count(), submitted + 4);
+    EXPECT_EQ(raw->keyboard->last_submitted_event().key_code, 0x42);
+    EXPECT_FALSE(raw->keyboard->last_submitted_event().pressed);
+    EXPECT_TRUE(take_tasks().empty());
+
+    // Once the queue drains, the next packet schedules a new task.
+    queue_key(0x43, KEY_DOWN_EVENT_MAGIC);
+    queue_key(0x43, KEY_UP_EVENT_MAGIC);
+    tasks = take_tasks();
+    ASSERT_EQ(tasks.size(), 1U);
+    tasks.front()->run();
+    EXPECT_EQ(raw->keyboard->submit_count(), submitted + 6);
+
+    // A long burst is split into bounded turns, still one task at a time.
+    constexpr int presses = 40;
+    for (int i = 0; i < presses; ++i) {
+      queue_key(0x44, KEY_DOWN_EVENT_MAGIC);
+      queue_key(0x44, KEY_UP_EVENT_MAGIC);
+    }
+    int turns = 0;
+    while (true) {
+      tasks = take_tasks();
+      if (tasks.empty()) {
+        break;
+      }
+      ASSERT_EQ(tasks.size(), 1U);
+      tasks.front()->run();
+      ++turns;
+    }
+    EXPECT_GT(turns, 1);
+    EXPECT_EQ(raw->keyboard->submit_count(), submitted + 6 + 2 * presses);
+    EXPECT_EQ(raw->keyboard->last_submitted_event().key_code, 0x44);
+    EXPECT_FALSE(raw->keyboard->last_submitted_event().pressed);
+  }
+
   TEST_F(VirtualHidInputTest, StreamResetReleasesMappedKeysFifthMouseButtonAndOnlyItsOwnDevices) {
     auto platform = std::make_shared<platf::input_t>(new platf::input_raw_t("hermes-kms-1", fake_runtime()));
     platf::input_raw_t other {"hermes-kms-12", fake_runtime()};

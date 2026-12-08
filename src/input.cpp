@@ -255,6 +255,8 @@ namespace input {
 
     std::list<std::vector<uint8_t>> input_queue;
     std::mutex input_queue_lock;
+    /// Whether one worker task owns packet dispatch for this stream; guarded by input_queue_lock.
+    bool input_task_scheduled {};
 
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;
 
@@ -1601,11 +1603,26 @@ namespace input {
     }
   }
 
+  void passthrough_queued_messages(std::shared_ptr<input_t> input);
+
   /**
-   * @brief Called on a thread pool thread to process an input message.
+   * @brief Queue the one packet-processing task a stream may have.
    * @param input The input context pointer.
    */
-  void passthrough_next_message(std::shared_ptr<input_t> input) {
+  void schedule_input_packet_task(const std::shared_ptr<input_t> &input) {
+    task_pool.push(passthrough_queued_messages, input);
+  }
+
+  /**
+   * @brief Process the next queued input message of a stream.
+   *
+   * Only the stream's single scheduled task calls this, so packets reach the
+   * OS in the order they arrived.
+   * @param input The input context pointer.
+   * @return Whether a packet was processed; false when the queue was empty,
+   *         which also releases the stream's dispatch ownership.
+   */
+  bool passthrough_next_message(std::shared_ptr<input_t> &input) {
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
     std::vector<uint8_t> entry;
     PNV_INPUT_HEADER payload;
@@ -1618,7 +1635,8 @@ namespace input {
 
       // If all entries have already been processed, nothing to do
       if (input->input_queue.empty()) {
-        return;
+        input->input_task_scheduled = false;
+        return false;
       }
 
       // Pop off the first entry, which we will send
@@ -1695,6 +1713,39 @@ namespace input {
       case SS_CONTROLLER_BATTERY_MAGIC:
         passthrough(input, (PSS_CONTROLLER_BATTERY_PACKET) payload);
         break;
+    }
+    return true;
+  }
+
+  /**
+   * @brief Called on a thread pool thread to dispatch a stream's queued input.
+   *
+   * At most one of these runs per stream at a time. Two workers each popping
+   * one packet could hand them to the OS out of order, which turns a key
+   * press and release into a stuck, repeating key or a dropped one.
+   * @param input The input context pointer.
+   */
+  void passthrough_queued_messages(std::shared_ptr<input_t> input) {
+    // Bound each turn so other task pool work can run during sustained input.
+    constexpr std::size_t packets_per_task = 32;
+    for (std::size_t processed = 0; processed < packets_per_task; ++processed) {
+      if (!passthrough_next_message(input)) {
+        return;
+      }
+    }
+
+    // Keep ownership until the next task is queued, so packets arriving in
+    // between do not start a competing worker.
+    bool has_more;
+    {
+      std::lock_guard<std::mutex> lg(input->input_queue_lock);
+      has_more = !input->input_queue.empty();
+      if (!has_more) {
+        input->input_task_scheduled = false;
+      }
+    }
+    if (has_more) {
+      schedule_input_packet_task(input);
     }
   }
 
@@ -1842,11 +1893,18 @@ namespace input {
       }
     }
 
+    bool schedule_task = false;
     {
       std::lock_guard<std::mutex> lg(input->input_queue_lock);
       input->input_queue.push_back(std::move(input_data));
+      if (!input->input_task_scheduled) {
+        input->input_task_scheduled = true;
+        schedule_task = true;
+      }
     }
-    task_pool.push(passthrough_next_message, input);
+    if (schedule_task) {
+      schedule_input_packet_task(input);
+    }
   }
 
   void reset(std::shared_ptr<input_t> &input) {
