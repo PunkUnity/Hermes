@@ -28,6 +28,7 @@ extern "C" {
 }
 
 // local includes
+#include "adaptive_bitrate.h"
 #include "adaptive_fec.h"
 #include "client_mic_router.h"
 #include "config.h"
@@ -504,6 +505,8 @@ namespace stream {
     video_loss_monitor_t video_loss;
     /// Parity percentage for the next frame, from what the client reported losing.
     adaptive_fec_t adaptive_fec;
+    /// Encoder bitrate the path can carry, from the same reports and the control round trip.
+    adaptive_bitrate_t adaptive_bitrate;
   };
 
   // A client on a bad link can go silent every second; past this many the
@@ -1776,6 +1779,30 @@ namespace stream {
         fecPercentage = session->adaptive_fec.percentage(session->video_loss.sent_data_packets(), session->video_loss.missing_packets(), session->video_loss.reported_blocks(), now_ms, config::stream.fec_percentage, config::stream.adaptive_fec_max_percentage);
       }
 
+      if (config::stream.adaptive_bitrate) {
+        // Dry run: the controller works out the bitrate the path can carry from the same
+        // reports and the control round trip, and the log says what it would do. Encoders
+        // keep the client's bitrate until each has a live reconfiguration path.
+        const auto since_epoch = std::chrono::steady_clock::now().time_since_epoch();
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(since_epoch).count();
+        const auto requested_kbps = session->config.monitor.bitrate;
+        const adaptive_bitrate_t::sample_t sample {
+          .sent_data = session->video_loss.sent_data_packets(),
+          .missing = session->video_loss.missing_packets(),
+          .reported = session->video_loss.reported_blocks(),
+          .dropped_frames = session->video_loss.dropped_frames(),
+          .rtt_ms = session->control.rtt_ms.load(std::memory_order_relaxed),
+          .fec_percentage = fecPercentage,
+        };
+        const auto floor_kbps = static_cast<int>(static_cast<std::int64_t>(requested_kbps) * config::stream.adaptive_bitrate_min_percentage / 100);
+        const auto target_kbps = session->adaptive_bitrate.update(sample, now_ms, requested_kbps, floor_kbps);
+        if (session->adaptive_bitrate.just_changed()) {
+          BOOST_LOG(info) << "Adaptive bitrate (dry run): client ["sv << session->device_name << "] would get "sv << target_kbps
+                          << " of "sv << requested_kbps << " kbps, after "sv
+                          << adaptive_bitrate_t::to_string(session->adaptive_bitrate.last_reason());
+        }
+      }
+
       // Insert space for packet headers
       auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
       auto payload_blocksize = blocksize - sizeof(video_packet_raw_t);
@@ -2615,6 +2642,13 @@ namespace stream {
                         << " video packets ("sv << std::fixed << std::setprecision(2) << (sent ? 100.0 * missing / sent : 0.0) << "%): "sv
                         << session.video_loss.repaired_blocks() << " frame blocks repaired by FEC, "sv
                         << dropped << (dropped == 1 ? " frame"sv : " frames"sv) << " dropped"sv;
+      }
+
+      if (config::stream.adaptive_bitrate && (session.adaptive_bitrate.cuts() || session.adaptive_bitrate.climbs())) {
+        BOOST_LOG(info) << "Adaptive bitrate (dry run): client ["sv << session.device_name << "] would have been lowered "sv
+                        << session.adaptive_bitrate.cuts() << " and raised "sv << session.adaptive_bitrate.climbs()
+                        << " times, ending at "sv << session.adaptive_bitrate.target_kbps() << " of "sv
+                        << session.config.monitor.bitrate << " kbps"sv;
       }
 
       if (reason == termination_reason_e::CLIENT_LOST) {

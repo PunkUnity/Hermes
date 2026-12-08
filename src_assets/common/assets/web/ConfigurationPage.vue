@@ -189,6 +189,8 @@ export default defineComponent({
             "fec_percentage": 20,
             "adaptive_fec": "enabled",
             "adaptive_fec_max_percentage": 50,
+            "adaptive_bitrate": "disabled",
+            "adaptive_bitrate_min_percentage": 30,
             "qp": 28,
             "min_threads": 2,
             "limit_framerate": "enabled",

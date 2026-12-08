@@ -11,6 +11,17 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 
 ## [Unreleased]
 
+### Added
+
+- Adaptive bitrate, as a dry run (`adaptive_bitrate`, off by default;
+  `adaptive_bitrate_min_percentage`, 30). A controller works out the encoder
+  bitrate the client's path can carry from the `SS_FRAME_FEC_STATUS` reports
+  adaptive FEC already reads and the control connection's round trip: it cuts
+  on frames FEC could not rebuild, loss heavier than parity repairs, or a
+  standing queue, leaves repaired loss to FEC, and climbs back on a clean link.
+  Each second needs 100 data packets before its loss counts, so one packet of a
+  small frame is not heavy loss. Decisions are logged, not yet applied.
+
 ### Documentation
 
 - Explain how the systemd administrator override applies to the streaming shutdown inhibitor.

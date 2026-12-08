@@ -36,6 +36,21 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.adaptive_fec_max_percentage_desc') }}</div>
     </div>
 
+    <!-- Adaptive Bitrate (dry run) -->
+    <Checkbox class="mb-3"
+              id="adaptive_bitrate"
+              locale-prefix="config"
+              v-model="config.adaptive_bitrate"
+              default="false"
+    ></Checkbox>
+
+    <!-- Adaptive Bitrate Minimum Percentage -->
+    <div class="mb-3">
+      <label for="adaptive_bitrate_min_percentage" class="form-label">{{ $t('config.adaptive_bitrate_min_percentage') }}</label>
+      <input type="number" class="form-control" id="adaptive_bitrate_min_percentage" placeholder="30" min="10" max="100" v-model="config.adaptive_bitrate_min_percentage" />
+      <div class="form-text">{{ $t('config.adaptive_bitrate_min_percentage_desc') }}</div>
+    </div>
+
     <!-- Quantization Parameter -->
     <div class="mb-3">
       <label for="qp" class="form-label">{{ $t('config.qp') }}</label>

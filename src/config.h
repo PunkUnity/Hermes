@@ -159,6 +159,12 @@ namespace config {
     bool adaptive_fec;
     int adaptive_fec_max_percentage;
 
+    // Work out the encoder bitrate the client's path can carry from its loss reports and the
+    // control round trip, never below adaptive_bitrate_min_percentage of the requested bitrate.
+    // Dry run for now: the decisions are logged, not applied to the encoder.
+    bool adaptive_bitrate;
+    int adaptive_bitrate_min_percentage;
+
     // Video encryption settings for LAN and WAN streams
     int lan_encryption_mode;
     int wan_encryption_mode;

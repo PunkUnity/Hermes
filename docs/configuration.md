@@ -2595,6 +2595,79 @@ whole stream.
   </tbody>
 </table>
 
+### adaptive_bitrate
+
+<table>
+  <tbody>
+    <tr>
+        <td>Description</td>
+        <td colSpan={2}>
+
+Work out the encoder bitrate the client's path can carry. The evidence is what adaptive FEC
+reads, the client's `SS_FRAME_FEC_STATUS` reports, plus the round trip of the control
+connection, which shares the path with the video. Each second is judged on its own, and only
+once it carried at least 100 data packets: loss is measured against every data packet sent in
+that second, so one packet missing from a small frame is not read as heavy loss.
+
+The bitrate is lowered by a quarter of the wire rate (parity included, at most halving) when
+the client drops three frames FEC could not rebuild within two seconds, when more than 10% of
+the packets are lost two seconds in a row, or when the round trip stays 40 ms above its recent
+floor for two seconds while the stream is moving. A queue alone never lowers it below half the
+requested bitrate. Loss that parity repaired with a flat round trip is left to adaptive FEC.
+After each change the next 750 ms of reports (longer on a long round trip) are ignored, since
+they describe frames sent at the old rate. Three seconds after a cut the bitrate climbs back in
+steps of a sixteenth of the requested bitrate while the link stays clean, slowing to a fortieth
+every four seconds near the rate that last failed. It never exceeds the client's requested
+bitrate.
+
+:::warning
+
+This is a dry run. The decisions are logged (`Adaptive bitrate (dry run)`) and summarized when
+the stream ends, but the encoder keeps the bitrate the client asked for until each encoder has
+a live reconfiguration path.
+
+:::
+
+    </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colSpan={2}>`disabled`</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colSpan={2}>`adaptive_bitrate = enabled`</td>
+    </tr>
+  </tbody>
+</table>
+
+### adaptive_bitrate_min_percentage
+
+<table>
+  <tbody>
+    <tr>
+        <td>Description</td>
+        <td colSpan={2}>
+
+The lowest share of the client's requested bitrate adaptive bitrate may ask for.
+
+    </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colSpan={2}>`30`</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colSpan={2}>10-100</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colSpan={2}>`adaptive_bitrate_min_percentage = 30`</td>
+    </tr>
+  </tbody>
+</table>
+
 ### qp
 
 <table>
