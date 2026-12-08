@@ -22,7 +22,12 @@
 .now { --lane: #16a34a; }
 .next { --lane: var(--ifm-color-primary); }
 .later { --lane: #d97706; }
-.exploring { --lane: #64748b; }
+.exploring { --lane: #64748b; grid-column: 1 / -1; }
+
+.exploring .items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
 
 .header {
   display: grid;
@@ -126,4 +131,8 @@
   font-size: .76rem;
   font-weight: 600;
   text-decoration: none;
+}
+
+@media (min-width: 997px) {
+  .board { grid-template-columns: repeat(3, 1fr); }
 }
