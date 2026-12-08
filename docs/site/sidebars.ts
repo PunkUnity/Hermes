@@ -136,7 +136,17 @@ const sidebars: SidebarsConfig = {
     },
   ],
   project: [
-    'docs/product-roadmap',
+    {
+      type: 'category',
+      label: 'Roadmap',
+      collapsed: false,
+      link: {type: 'doc', id: 'docs/roadmap'},
+      items: [
+        {type: 'doc', id: 'docs/product-roadmap', label: 'Hermes status'},
+        {type: 'ref', id: hestia('docs/ROADMAP'), label: 'Hestia RS roadmap'},
+        {type: 'ref', id: kms('docs/roadmap'), label: 'Hermes-KMS roadmap'},
+      ],
+    },
     ...(companionProjects.length ? [{
       type: 'category' as const,
       label: 'Companion projects',

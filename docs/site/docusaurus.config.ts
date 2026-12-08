@@ -98,7 +98,7 @@ export default {
         {
           title: 'Project',
           items: [
-            {label: 'Roadmap', to: '/product-roadmap'},
+            {label: 'Roadmap', to: '/roadmap'},
             {label: 'Releases', className: 'docs-action-link docs-action-link--releases', href: repository + '/releases'},
             {label: 'GitHub', className: 'docs-action-link docs-action-link--github', href: repository},
           ],

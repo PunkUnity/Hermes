@@ -1,0 +1,104 @@
+.board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
+  gap: 1rem;
+  list-style: none;
+  margin: 1.5rem 0 2rem;
+  padding: 0;
+}
+
+.column {
+  display: flex;
+  flex-direction: column;
+  gap: .75rem;
+  margin: 0;
+  padding: 1rem;
+  border: 1px solid var(--hermes-border);
+  border-radius: var(--ifm-global-radius);
+  background: var(--hermes-accent-surface);
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: .65rem;
+}
+
+.step {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  background: var(--ifm-color-primary);
+  color: #fff;
+  font-size: .85rem;
+  font-weight: 700;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.summary {
+  margin: .1rem 0 0;
+  color: var(--hermes-muted);
+  font-size: .85rem;
+  line-height: 1.35;
+}
+
+.items {
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.card {
+  margin: 0;
+  padding: .7rem .8rem;
+  border: 1px solid var(--hermes-border);
+  border-radius: calc(var(--ifm-global-radius) * .8);
+  background: var(--hermes-surface);
+  font-size: .9rem;
+  line-height: 1.45;
+}
+
+.card p {
+  margin: .3rem 0 0;
+  color: var(--hermes-muted);
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-top: .45rem;
+}
+
+.links a {
+  padding: .05rem .45rem;
+  border: 1px solid var(--hermes-accent-border);
+  border-radius: 999px;
+  font-size: .78rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.area {
+  display: inline-block;
+  margin-bottom: .2rem;
+  color: var(--hermes-muted);
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+
+.card strong {
+  display: block;
+}
