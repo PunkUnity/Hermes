@@ -492,6 +492,8 @@ screen-lock inhibition.
 On Linux, request a systemd-logind block inhibitor for normal shutdown and reboot
 requests while at least one client is streaming. Enable this setting separately if
 you want to protect active streams from planned host maintenance.
+An administrator can still override the inhibitor with
+`systemctl poweroff --check-inhibitors=no`, which interrupts active streams.
 
 | Default | Example |
 | --- | --- |
@@ -2112,8 +2114,11 @@ descriptions are not used as ownership evidence because these routers may append
 Incomplete enumeration, duplicate wildcard entries, changed destinations, or inconsistent leases leave
 the rule untouched. This compatibility check never adopts a pre-existing mapping.
 
-UPnP makes the configured streaming ports reachable from outside the LAN. The existing
-`origin_web_ui_allowed` policy still controls whether the Web UI port is mapped. Keep MiniUPnPc updated
+UPnP makes the configured streaming ports reachable from outside the LAN: RTSP, video, audio,
+control, microphone, the Hestia bandwidth test, GameStream HTTP and HTTPS, and the HTTPS port shared
+by the Web UI and the Hestia API. Hestia API requests need a paired client certificate. The Web UI,
+its login and its static files keep refusing requests from outside `origin_web_ui_allowed`, so the
+mapping doesn't expose them. Keep MiniUPnPc updated
 through your distribution to receive the XML bounds fixes for CVE-2026-110655 and CVE-2026-110656.
 The fixes are in upstream commits `3cfb4fb78d5ac04ed0dadc8dd842fc9e448916db` and
 `64ef08a12aabab57be0bf7e40f047c8f14dedf9c`, also backported by ProsperoSunshine.

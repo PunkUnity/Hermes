@@ -11,8 +11,14 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 
 ## [Unreleased]
 
+### Documentation
+
+- Explain how the systemd administrator override applies to the streaming shutdown inhibitor.
+
 ### Fixed
 
+- Forward the Hestia API, microphone and bandwidth test ports with UPnP, so Hestia can prepare a session over the Internet. The Web UI and its static files keep refusing requests from outside the allowed origin.
+- Answer a client's app artwork request with a 404 or 500 when the image is missing or can't be read, instead of a 200 reply with an invalid length and no image.
 - Allow touch and keyboard reordering of apps and make it possible to drop an app at either end of the list.
 - Keep a requested SDR stream in SDR when the login screen hands a Hermes-KMS display to KDE Plasma.
 - Let the installer replace same-base Fedora Hermes-KMS packages with local RPMs built from the selected development commit, including the optional broker when installed.
@@ -29,6 +35,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 - Keep the current Web UI page open when its navigation link is selected again.
 - Keep GPU and memory meter fills visible in the dashboard's light theme.
 - Load the Hermes logo from the packaged Web UI assets on the dashboard, sign-in, and first-run pages.
+- Return an HTTP error when a packaged Web UI image or static asset cannot be served.
 - Check the Hermes-KMS host render node for pre-login readiness and offer the existing read-only host access setup as an installer option for existing installations (#191).
 - A Detached Plasma desktop no longer starts a second, locked KDE Wallet daemon on the user's wallet files. Apps there asked for the wallet password, two daemons wrote one wallet file, and a browser told its key was empty could replace it, leaving the main desktop's browser unable to read its saved passwords. Apps in a Detached desktop now use the host's wallet daemon, which is already unlocked; a Detached desktop starts its own only when the host runs none (from PunkUnity).
 - Hermes no longer logs an error for each Hermes-KMS session card it can't open while looking for displays. Those cards are root-only until a session is given one, so the skip is logged at debug level (from PunkUnity).
