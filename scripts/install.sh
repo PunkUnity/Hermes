@@ -16,7 +16,7 @@ set -euo pipefail
 
 HERMES_REPO="MrOz59/Hermes"
 KMS_REPO="MrOz59/Hermes-KMS"
-KMS_RELEASE="v0.4.1"  # Stable release matching Hermes 0.8.0 and current nightlies / UAPI 14
+KMS_RELEASE="v0.5.0"  # Stable release for Hermes 0.8.0 and current nightlies / UAPI 15
 KMS_DEVELOPMENT_BRANCH="main"
 GAMESCOPE_REPO="MrOz59/gamescope"
 GAMESCOPE_BRANCH="hermes"
@@ -411,7 +411,7 @@ has_kms_installed() {
     -v expected_version="$kms_expected_version" -v expected_kernel="$(uname -r)" \
     -v family="$distro" -v source="$broker_from_source" '
     $1 == "hermes-kms" {
-      # Arch -git packages use 0.4.1.rN.gSHA; other packages use 0.4.1.
+      # Arch -git packages use 0.5.0.rN.gSHA; other packages use 0.5.0.
       expected_prefix = expected_version
       gsub(/[.]/, "[.]", expected_prefix)
       version_ok = $2 == expected_version ||

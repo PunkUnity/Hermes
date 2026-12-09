@@ -42,7 +42,7 @@ or [preview the commands](#update-preview-or-inspect) before installing.
    virtual displays or plan to set up independent sessions or pre-login
    streaming. For physical-display capture only, you can skip the driver and
    any later EVDI offer. The script defaults to the pinned Hermes-KMS release
-   (`v0.4.1` currently), uses a matching native package where available, and
+   (`v0.5.0` currently), uses a matching native package where available, and
    can offer a DKMS build of that exact release tag if the package is missing.
    It checks that development headers match the running kernel. The prompt to
    make Hermes-KMS your virtual-display backend controls whether Hermes

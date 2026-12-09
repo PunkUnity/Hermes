@@ -27,7 +27,9 @@ export const remoteSources = [
     id: 'hermes-kms',
     title: 'Hermes-KMS',
     repository: 'MrOz59/Hermes-KMS',
-    revision: 'ba9aeb854d2b7368188a905598aa0217a855207a',
+    // Hermes-KMS v0.5.0. Until that tag exists this is the head of the
+    // release/0.5.0 branch it will be cut from; use the tagged commit.
+    revision: '0791e47818194ffcb8ce844bcb8210f2a374a882',
     license: 'GPL-2.0',
     paths: [
       'README.md',
@@ -37,7 +39,9 @@ export const remoteSources = [
       'docs/hdr-capture.md',
       'docs/installer-contract.md',
       'docs/references.md',
+      'docs/compositors.md',
       'docs/releases/v0.4.1.md',
+      'docs/releases/v0.5.0.md',
       'docs/roadmap.md',
     ],
   },

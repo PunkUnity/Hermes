@@ -49,6 +49,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 
 ### Changed
 
+- The installer and updater install Hermes-KMS v0.5.0 (UAPI 15) instead of v0.4.1. It carries descriptor-handling fixes that v0.4.1 lacks, advertises HDR10 by default and adds the SDR-only outputs Hermes uses for clients that ask for SDR. The README's driver table and the documentation site's Hermes-KMS pages follow it.
 - Draw solid bandwidth traces, mark sampling gaps, and highlight client-reported video frame loss.
 - Redesign the Hermes Web UI across the dashboard, applications, pairing, configuration, diagnostics, and sign-in pages with responsive layouts, platform-specific Hestia links, and current documentation links.
 - Keep the mobile Web UI header on one line with a compact theme control and collapsible navigation.

@@ -12,7 +12,7 @@ mkdir -p "$workdir/remote" "$workdir/downloaded"
 DRY_RUN=0
 
 # Test GitHub release selection using local URLs with realistic asset names.
-filename="hermes-kms-dkms_0.4.1-1_all.deb"
+filename="hermes-kms-dkms_0.5.0-1_all.deb"
 printf 'representative DKMS package content\n' > "$workdir/remote/$filename"
 (
   cd "$workdir/remote"
@@ -40,7 +40,7 @@ fi
 
 # DKMS must match both the selected version AND the running kernel.
 dkms() {
-  printf 'hermes-kms/0.4.1, %s, x86_64: installed\n' "$(uname -r)"
+  printf 'hermes-kms/0.5.0, %s, x86_64: installed\n' "$(uname -r)"
 }
 has_kms_installed
 dkms() {
@@ -54,7 +54,7 @@ fi
 # Arch release assets include a pinned source commit in their DKMS version.
 distro=arch
 dkms() {
-  printf 'hermes-kms/0.4.1.r284.gab12cd3, %s, x86_64: installed\n' "$(uname -r)"
+  printf 'hermes-kms/0.5.0.r284.gab12cd3, %s, x86_64: installed\n' "$(uname -r)"
 }
 has_kms_installed
 distro=ubuntu
@@ -66,21 +66,21 @@ fi
 # Reject misleading prefixes, mismatched kernels and unfinished builds.
 distro=arch
 dkms() {
-  printf 'hermes-kms/0.4.10, %s, x86_64: installed\n' "$(uname -r)"
+  printf 'hermes-kms/0.5.10, %s, x86_64: installed\n' "$(uname -r)"
 }
 if has_kms_installed; then
-  echo "FAIL: 0.4.10 was treated as 0.4.1" >&2
+  echo "FAIL: 0.5.10 was treated as 0.5.0" >&2
   exit 1
 fi
 dkms() {
-  printf 'hermes-kms/0.4.1, other-kernel, x86_64: installed\n'
+  printf 'hermes-kms/0.5.0, other-kernel, x86_64: installed\n'
 }
 if has_kms_installed; then
   echo "FAIL: DKMS on another kernel was accepted" >&2
   exit 1
 fi
 dkms() {
-  printf 'hermes-kms/0.4.1, %s, x86_64: built\n' "$(uname -r)"
+  printf 'hermes-kms/0.5.0, %s, x86_64: built\n' "$(uname -r)"
 }
 if has_kms_installed; then
   echo "FAIL: DKMS built but not installed was accepted" >&2
@@ -270,8 +270,8 @@ grep -q 'systemctl --user restart hermes' "$workdir/service-commands"
   ask() { return 0; }
   release_assets() {
     printf '%s\n' \
-      'https://example.invalid/hermes-kms-dkms_0.4.1-1_all.deb' \
-      'https://example.invalid/hermes-kms-seatd_0.4.1-1_all.deb'
+      'https://example.invalid/hermes-kms-dkms_0.5.0-1_all.deb' \
+      'https://example.invalid/hermes-kms-seatd_0.5.0-1_all.deb'
   }
   download_checked_kms() { :; }
   install_local_package() { printf '%s\n' "$#" > "$workdir/kms-atomic-argc"; }
@@ -339,7 +339,7 @@ grep -q 'systemctl --user restart hermes' "$workdir/service-commands"
 (
   distro=ubuntu
   ASSUME_YES=1
-  kms_installed_version() { echo 0.4.1; }
+  kms_installed_version() { echo 0.5.0; }
   has_kms_installed() { return 1; }
   pkg_install() { touch "$workdir/unexpected-kms-repair"; }
   update_kms >/dev/null
@@ -480,27 +480,27 @@ https://example.invalid/hermes-0.7.0-1.fc44.x86_64.rpm'
 
 # Fedora's noarch Hermes-KMS packages: the exact release when published,
 # otherwise another Fedora build of the same version, never the other kind.
-kms_assets='https://example.invalid/hermes-kms-seatd-0.4.1-1.fc44.noarch.rpm
-https://example.invalid/hermes-kms-dkms-0.4.1-1.fc44.noarch.rpm
-https://example.invalid/hermes-kms-dkms_0.4.1-1_all.deb
-https://example.invalid/hermes-kms-seatd_0.4.1-1_all.deb
-https://example.invalid/hermes-kms-dkms-git-0.4.1.r284.gab12cd3-1-any.pkg.tar.zst
-https://example.invalid/hermes-kms-seatd-git-0.4.1.r284.gab12cd3-1-any.pkg.tar.zst
+kms_assets='https://example.invalid/hermes-kms-seatd-0.5.0-1.fc44.noarch.rpm
+https://example.invalid/hermes-kms-dkms-0.5.0-1.fc44.noarch.rpm
+https://example.invalid/hermes-kms-dkms_0.5.0-1_all.deb
+https://example.invalid/hermes-kms-seatd_0.5.0-1_all.deb
+https://example.invalid/hermes-kms-dkms-git-0.5.0.r284.gab12cd3-1-any.pkg.tar.zst
+https://example.invalid/hermes-kms-seatd-git-0.5.0.r284.gab12cd3-1-any.pkg.tar.zst
 https://example.invalid/SHA256SUMS'
 (
   distro=fedora
   distro_version=44
-  [ "$(kms_package_url "$kms_assets" core)" = 'https://example.invalid/hermes-kms-dkms-0.4.1-1.fc44.noarch.rpm' ]
-  [ "$(kms_package_url "$kms_assets" broker)" = 'https://example.invalid/hermes-kms-seatd-0.4.1-1.fc44.noarch.rpm' ]
+  [ "$(kms_package_url "$kms_assets" core)" = 'https://example.invalid/hermes-kms-dkms-0.5.0-1.fc44.noarch.rpm' ]
+  [ "$(kms_package_url "$kms_assets" broker)" = 'https://example.invalid/hermes-kms-seatd-0.5.0-1.fc44.noarch.rpm' ]
   distro_version=45
-  [ "$(kms_package_url "$kms_assets" core 2>/dev/null)" = 'https://example.invalid/hermes-kms-dkms-0.4.1-1.fc44.noarch.rpm' ]
-  [ "$(kms_package_url "$kms_assets" broker 2>/dev/null)" = 'https://example.invalid/hermes-kms-seatd-0.4.1-1.fc44.noarch.rpm' ]
+  [ "$(kms_package_url "$kms_assets" core 2>/dev/null)" = 'https://example.invalid/hermes-kms-dkms-0.5.0-1.fc44.noarch.rpm' ]
+  [ "$(kms_package_url "$kms_assets" broker 2>/dev/null)" = 'https://example.invalid/hermes-kms-seatd-0.5.0-1.fc44.noarch.rpm' ]
   distro=ubuntu
-  [ "$(kms_package_url "$kms_assets" core)" = 'https://example.invalid/hermes-kms-dkms_0.4.1-1_all.deb' ]
-  [ "$(kms_package_url "$kms_assets" broker)" = 'https://example.invalid/hermes-kms-seatd_0.4.1-1_all.deb' ]
+  [ "$(kms_package_url "$kms_assets" core)" = 'https://example.invalid/hermes-kms-dkms_0.5.0-1_all.deb' ]
+  [ "$(kms_package_url "$kms_assets" broker)" = 'https://example.invalid/hermes-kms-seatd_0.5.0-1_all.deb' ]
   distro=arch
-  [ "$(kms_package_url "$kms_assets" core)" = 'https://example.invalid/hermes-kms-dkms-git-0.4.1.r284.gab12cd3-1-any.pkg.tar.zst' ]
-  [ "$(kms_package_url "$kms_assets" broker)" = 'https://example.invalid/hermes-kms-seatd-git-0.4.1.r284.gab12cd3-1-any.pkg.tar.zst' ]
+  [ "$(kms_package_url "$kms_assets" core)" = 'https://example.invalid/hermes-kms-dkms-git-0.5.0.r284.gab12cd3-1-any.pkg.tar.zst' ]
+  [ "$(kms_package_url "$kms_assets" broker)" = 'https://example.invalid/hermes-kms-seatd-git-0.5.0.r284.gab12cd3-1-any.pkg.tar.zst' ]
 )
 
 # Config reads follow Hermes: the last assignment wins, booleans as it parses.
@@ -821,7 +821,7 @@ for scenario in package main tag already-main; do
     release_assets() {
       printf 'release\n' >>"$events"
       if [ "$scenario" = package ]; then
-        printf '%s\n' 'https://example.test/hermes-kms-dkms-0.4.1-1.fc45.noarch.rpm'
+        printf '%s\n' 'https://example.test/hermes-kms-dkms-0.5.0-1.fc45.noarch.rpm'
       fi
     }
     download_checked_kms() { printf 'checksum\n' >>"$events"; }
@@ -848,7 +848,7 @@ done
 (
   DRY_RUN=0
   distro=ubuntu
-  installed_package_version() { printf '0.4.1-1\n'; }
+  installed_package_version() { printf '0.5.0-1\n'; }
   pkg_install() { exit 91; }
   run() { exit 92; }
   ! install_kms_from_source main >/dev/null 2>&1
@@ -888,8 +888,8 @@ EOF
 
   # The updater must stop before the release lookup even if main and the
   # stable source tag advertise the same DKMS version.
-  kms_main_provenance() { printf '0.4.1 %s\n' "$expected_commit"; }
-  dkms() { printf 'hermes-kms/0.4.1, %s, x86_64: installed\n' "$(uname -r)"; }
+  kms_main_provenance() { printf '0.5.0 %s\n' "$expected_commit"; }
+  dkms() { printf 'hermes-kms/0.5.0, %s, x86_64: installed\n' "$(uname -r)"; }
   kms_installed_version() { exit 93; }
   release_assets() { exit 94; }
   update_kms >/dev/null
@@ -903,12 +903,12 @@ for scenario in upgrade core-only dry-run mismatch build-fail downgraded package
   (
     distro=fedora
     DRY_RUN=0
-    kms_expected_version=0.4.1
+    kms_expected_version=0.5.0
     workdir="$workdir/fedora-source-$scenario"
     src="$workdir/source"
     events="$workdir/events"
     expected_commit=0123456789abcdef0123456789abcdef01234567
-    new_version=0.4.1-90.git.123456789.0123456789ab.fc45
+    new_version=0.5.0-90.git.123456789.0123456789ab.fc45
     mkdir -p "$src/packaging/rpm"
     : >"$events"
     cat >"$src/packaging/rpm/hermes-kms.spec" <<'EOF'
@@ -924,9 +924,9 @@ EOF
     if [ "$scenario" = dry-run ]; then DRY_RUN=1; fi
     installed_package_version() {
       if [ "$scenario" = core-only ] && [ "$1" = hermes-kms-seatd ]; then return 1; fi
-      if [ "$scenario" = mismatch ]; then printf '%s\n' 0.4.2-1.fc45
+      if [ "$scenario" = mismatch ]; then printf '%s\n' 0.5.1-1.fc45
       elif grep -Fxq transaction "$events"; then printf '%s\n' "$new_version"
-      else printf '%s\n' 0.4.1-1.fc45; fi
+      else printf '%s\n' 0.5.0-1.fc45; fi
     }
     pkg_install() { [ "$*" = rpm-build ]; }
     git() {
@@ -997,7 +997,7 @@ done
 (
   DRY_RUN=1
   distro=fedora
-  installed_package_version() { printf '0.4.1-1.fc45\n'; }
+  installed_package_version() { printf '0.5.0-1.fc45\n'; }
   pkg_install() { :; }
   run() { [ "$1 $2" = 'git clone' ] && [ "$7" = main ]; }
   as_root() { exit 92; }
@@ -1013,7 +1013,7 @@ done
   broker_from_source=1
   kms_source_dir=""
   kms_fedora_broker_rpm=""
-  installed_package_version() { printf '0.4.1-90.git.123456789.0123456789ab.fc45\n'; }
+  installed_package_version() { printf '0.5.0-90.git.123456789.0123456789ab.fc45\n'; }
   pkg_install() { :; }
   as_root() { [ "$1 $2" = '/usr/lib/hermes-kms/hermes-kms-setup configure' ]; }
   install_local_package() { exit 91; }
