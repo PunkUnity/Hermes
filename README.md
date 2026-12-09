@@ -10,11 +10,11 @@ CPU readback, so it avoids the GPU→RAM→GPU copy that EVDI does. (Measured on
 machine, KWin at 720p: ~8 us/frame of capture cost on Hermes-KMS against
 ~180 us/frame for EVDI's CPU copy, constant regardless of resolution.)
 
-For now EVDI is the default virtual-display backend and Hermes-KMS is opt-in and
-labeled experimental; it is expected to become the default once it leaves that
-status. Many Hermes features — HDR10, multi-output, independent sessions,
-streaming before login — exist only on Hermes-KMS, so using them means opting in;
-see [What needs Hermes-KMS](#what-needs-hermes-kms).
+The default virtual-display backend, `auto`, uses Hermes-KMS when its driver is
+loaded and ready and falls back to EVDI otherwise. On NVIDIA, Hermes-KMS is still
+beta: NVENC takes one CPU copy of each frame. Many Hermes features — HDR10,
+multi-output, independent sessions, streaming before login — exist only on
+Hermes-KMS; see [What needs Hermes-KMS](#what-needs-hermes-kms).
 
 Hermes keeps protocol compatibility with Sunshine, Moonlight, Artemis, and
 Hestia. The normal GameStream/Sunshine flow remains the fallback path, while
@@ -132,7 +132,7 @@ driver:
 |:------|:--------|
 | `auto` | **Default.** Hermes-KMS when its driver is loaded and ready, otherwise EVDI, otherwise none. The log names the backend it picked and why. |
 | `evdi` | EVDI, the stable backend. Set it to stay on EVDI even with Hermes-KMS installed. |
-| `hermes_kms` | Hermes-KMS, zero-copy. Labeled experimental for now, and the only backend for the features listed below. |
+| `hermes_kms` | Hermes-KMS only, zero-copy on AMD and Intel (beta on NVIDIA, which takes one CPU copy per frame), and the only backend for the features listed below. |
 | `none` | No virtual-display device: stream an output the session already has, such as a headless compositor. `headless` is accepted as an older spelling. |
 
 On Hyprland the setting is bypassed in favor of the compositor's own headless
@@ -157,8 +157,9 @@ leaves the physical monitor configuration untouched (the Web UI calls it
 
 ### What needs Hermes-KMS
 
-These work only with `virtual_display_backend = hermes_kms`; on EVDI they are
-unavailable, or (for HDR) the session streams SDR:
+These work only on Hermes-KMS (`virtual_display_backend = auto` with the driver
+ready, or `hermes_kms`); on EVDI they are unavailable, or (for HDR) the session
+streams SDR:
 
 - **Zero-copy capture** on AMD and Intel, without the per-frame CPU copy EVDI
   makes.
@@ -172,9 +173,10 @@ unavailable, or (for HDR) the session streams SDR:
   `/api/hestia/v1/diagnostics`.
 - **KMS capture without `CAP_SYS_ADMIN`**, through the driver's render node.
 
-### Hermes-KMS (experimental, opt-in)
+### Hermes-KMS
 
-Enable it with `virtual_display_backend = hermes_kms`. The compositor owns the
+The default `auto` uses it once the driver is installed and loaded;
+`virtual_display_backend = hermes_kms` pins it. The compositor owns the
 virtual card and scans out the desktop; Hermes opens the Hermes-KMS render node
 read-only and pulls each frame as a DMA-BUF:
 

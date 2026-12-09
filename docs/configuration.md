@@ -1384,8 +1384,8 @@ You need to use the id value inside the parenthesis, e.g. `1`.
         <td colSpan={2}>
 
 Selects which Linux virtual-display driver Hermes uses for new virtual-display sessions:
-<code>auto</code> (default), <code>evdi</code> (stable), <code>hermes_kms</code> (zero-copy,
-experimental), or <code>none</code>.
+<code>auto</code> (default), <code>evdi</code>, <code>hermes_kms</code> (zero-copy on
+AMD/Intel; beta on NVIDIA, where each frame takes one CPU copy), or <code>none</code>.
 
 <code>auto</code> uses Hermes-KMS when its driver is loaded, offers the interface version
 and capabilities this Hermes needs, and has a render node Hermes can open; otherwise EVDI

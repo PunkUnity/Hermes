@@ -275,8 +275,8 @@ A virtual display needs a kernel module, installed separately from Hermes:
   Arch it lives in the AUR (`paru -S evdi`), not the official repositories, so
   no package depends on it.
 - **Hermes-KMS** (zero-copy, used by `auto` whenever its driver is loaded and
-  ready, or pinned with `virtual_display_backend = hermes_kms`; labeled
-  experimental for now) — <https://github.com/MrOz59/Hermes-KMS>,
+  ready, or pinned with `virtual_display_backend = hermes_kms`; beta on NVIDIA,
+  where each frame takes one CPU copy) — <https://github.com/MrOz59/Hermes-KMS>,
   installed through DKMS. Hermes 0.6.0 needs the driver's `v0.4.0` tag; a
   nightly works with `v0.4.0` or `main`.
   [The overview](https://github.com/MrOz59/Hermes/blob/e1cbddf53a55578d5d750541219782fa0b29838f/README.md#installing-the-hermes-kms-driver) covers the

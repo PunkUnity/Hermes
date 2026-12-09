@@ -7144,7 +7144,8 @@ namespace VDISPLAY {
 
       driver_status = DRIVER_STATUS::OK;
       device_open = true;
-      BOOST_LOG(info) << "[VDISPLAY/Hermes-KMS] Hermes-KMS available - experimental zero-copy virtual display supported"
+      BOOST_LOG(info) << "[VDISPLAY/Hermes-KMS] Hermes-KMS available - zero-copy virtual display supported "
+                         "(VAAPI imports each frame; NVENC takes one CPU copy)"
                       << (hermes_kms::multi_output_requested() ? " with session-scoped multi-output enabled." : ".");
       return driver_status;
     }
