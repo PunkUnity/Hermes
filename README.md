@@ -130,12 +130,14 @@ driver:
 
 | Value | Backend |
 |:------|:--------|
+| `auto` | Hermes-KMS when its driver is loaded and ready, otherwise EVDI, otherwise none. The log names the backend it picked and why. |
 | `evdi` | **Default.** EVDI, the stable backend. |
 | `hermes_kms` | Hermes-KMS, zero-copy. Labeled experimental for now, and the only backend for the features listed below. |
 | `none` | No virtual-display device: stream an output the session already has, such as a headless compositor. `headless` is accepted as an older spelling. |
 
 On Hyprland the setting is bypassed in favor of the compositor's own headless
-output (see above).
+output (see above). `HERMES_VIRTUAL_DISPLAY_BACKEND` in Hermes' environment
+overrides the setting with the same values.
 
 On nightly builds, a session that asks for a virtual display fails to start
 when that display cannot be set up — no working driver, a display created

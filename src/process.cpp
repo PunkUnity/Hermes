@@ -1916,10 +1916,10 @@ exec "$@"
     std::optional<uid_t> session_owner_uid,
     bool isolated_session
   ) {
-    if (config::video.virtual_display_backend != "hermes_kms" ||
-        (isolated_session ?
+    if ((isolated_session ?
            !config::video.hermes_kms_isolated_sessions :
-           !config::video.hermes_kms_multi_output)) {
+           !config::video.hermes_kms_multi_output) ||
+        !VDISPLAY::hermesKmsBackendSelected()) {
       return 0;
     }
 
@@ -2057,7 +2057,7 @@ exec "$@"
     std::shared_ptr<rtsp_stream::launch_session_t> launch_session
   ) {
     if (!config::video.hermes_kms_isolated_sessions ||
-        config::video.virtual_display_backend != "hermes_kms") {
+        !VDISPLAY::hermesKmsBackendSelected()) {
       launch_session->launch_error_message = "Independent-session capability is unavailable.";
       return 503;
     }
@@ -3856,8 +3856,8 @@ exec "$@"
 
     bool session_scoped_display_prepared = false;
     if (needs_virtual_display &&
-        config::video.virtual_display_backend == "hermes_kms" &&
-        config::video.hermes_kms_multi_output) {
+        config::video.hermes_kms_multi_output &&
+        VDISPLAY::hermesKmsBackendSelected()) {
       if (const int result = prepare_session_virtual_display(launch_session, false); result != 0) {
         return result;
       }
@@ -5292,7 +5292,7 @@ exec "$@"
           // Hermes' own detached entries exist only with independent sessions,
           // which are what makes a desktop detached.
           if ((ctx.uuid == DETACHED_DESKTOP_UUID || ctx.uuid == DETACHED_STEAM_UUID) &&
-              (!config::video.hermes_kms_isolated_sessions || config::video.virtual_display_backend != "hermes_kms")) {
+              (!config::video.hermes_kms_isolated_sessions || !VDISPLAY::hermesKmsBackendSelected())) {
             continue;
           }
 

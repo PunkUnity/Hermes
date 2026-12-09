@@ -1384,14 +1384,25 @@ You need to use the id value inside the parenthesis, e.g. `1`.
         <td colSpan={2}>
 
 Selects which Linux virtual-display driver Hermes uses for new virtual-display sessions:
-<code>evdi</code> (stable default), <code>hermes_kms</code> (zero-copy, experimental), or
-<code>none</code>.
+<code>auto</code>, <code>evdi</code> (stable default), <code>hermes_kms</code> (zero-copy,
+experimental), or <code>none</code>.
 
-Several features exist only with <code>hermes_kms</code>: zero-copy capture on AMD/Intel,
+<code>auto</code> uses Hermes-KMS when its driver is loaded, offers the interface version
+and capabilities this Hermes needs, and has a render node Hermes can open; otherwise EVDI
+when libevdi is installed and the evdi module is loaded; otherwise no virtual display. It
+decides again each time the driver is opened, and the log says which backend it chose and
+why. Setting <code>evdi</code>, <code>hermes_kms</code> or <code>none</code> explicitly
+always wins over what is installed.
+
+Several features exist only with Hermes-KMS: zero-copy capture on AMD/Intel,
 HDR10 on a virtual display, <code>hermes_kms_multi_output</code>,
 <code>hermes_kms_isolated_sessions</code>, streaming before login, and the driver's
-capture counters in diagnostics. It needs Hermes-KMS v0.4.0 or newer; Hermes does not fall
-back to EVDI when it is selected but unavailable.
+capture counters in diagnostics. It needs Hermes-KMS v0.4.0 or newer. When
+<code>hermes_kms</code> is set explicitly and the driver is unavailable, Hermes does not
+fall back to EVDI.
+
+The environment variable <code>HERMES_VIRTUAL_DISPLAY_BACKEND</code> (same values) overrides
+this setting, for support cases where the configuration file should stay untouched.
 
 <code>none</code> is for a host that has no virtual-display device and does not want one,
 because the output it streams already exists - a headless compositor session is the usual

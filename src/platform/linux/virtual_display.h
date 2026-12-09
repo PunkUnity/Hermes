@@ -188,6 +188,37 @@ namespace VDISPLAY {
   HermesKmsMetrics getHermesKmsMetrics();
 
   /**
+   * @brief The device backend this host uses, and why.
+   *
+   * `virtual_display_backend = auto` resolves here: Hermes-KMS when the driver
+   * is loaded, new enough and has every capability Hermes requires, otherwise
+   * EVDI when it is ready, otherwise none. An explicit value is reported as
+   * set. On Hyprland the compositor's own headless output is used whatever this
+   * says.
+   */
+  struct BackendChoice {
+    std::string requested;  ///< auto, evdi, hermes_kms or none, after the environment override.
+    bool from_environment {false};  ///< `requested` came from HERMES_VIRTUAL_DISPLAY_BACKEND.
+    std::string active;  ///< hermes_kms, evdi or none.
+    bool automatic {false};  ///< `active` was chosen by auto rather than named.
+    std::string reason;  ///< One sentence on why `active` was chosen.
+    /// What auto would pick on this host right now; equal to `active` under auto.
+    std::string auto_candidate;
+  };
+
+  /**
+   * @brief The backend this host uses. Cheap after the first call under auto:
+   *        the probe is repeated only when the driver is (re)opened.
+   */
+  BackendChoice backendChoice();
+
+  /** Whether the host's virtual displays are Hermes-KMS outputs, `auto` included. */
+  bool hermesKmsBackendSelected();
+
+  /** Whether the host's virtual displays are EVDI displays, `auto` included. */
+  bool evdiBackendSelected();
+
+  /**
    * @brief Initialize the virtual display driver.
    * @return DRIVER_STATUS indicating the result of initialization.
    */

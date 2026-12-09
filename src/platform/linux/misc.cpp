@@ -1594,7 +1594,7 @@ std::string get_local_ip_for_gateway() {
     // KMS backend usable even when no physical framebuffer handle is
     // readable. Without this, running unprivileged with capture=kms would
     // abort platform init before the virtual-display bootstrap can run.
-    if (config::video.virtual_display_backend == "hermes_kms" &&
+    if (VDISPLAY::hermesKmsBackendSelected() &&
         VDISPLAY::isHermesKmsDriverPresent()) {
       BOOST_LOG(info) << "KMS capture enabled through Hermes-KMS render-node path (no CAP_SYS_ADMIN)"sv;
       return true;
@@ -1726,7 +1726,7 @@ std::string get_local_ip_for_gateway() {
     // Some existing Hermes-KMS configurations name the compositor here.
     // KWin is not a capture backend: leaving this value unresolved disables
     // every source and makes startup report all hardware encoders unavailable.
-    if (config::video.capture == "kwin" && config::video.virtual_display_backend == "hermes_kms") {
+    if (config::video.capture == "kwin" && VDISPLAY::hermesKmsBackendSelected()) {
       BOOST_LOG(warning) << "capture=kwin names a compositor, not a capture backend; using kms for Hermes-KMS. "
                            "Select KMS under Force a Specific Capture Method to save this setting.";
       config::video.capture = "kms";

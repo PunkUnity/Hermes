@@ -111,6 +111,35 @@ describe('hostWarnings', () => {
     expect(hostWarnings(noneHost)).toEqual([])
   })
 
+  it('follows the backend auto resolved to, not the file', () => {
+    // A host on the default writes no virtual_display_backend at all; the
+    // server says what auto picked.
+    const { virtual_display_backend: _unset, ...defaultHost } = healthyHost
+    const evdiNotReady = { diagnostic: 'library-missing' }
+    const kmsNotReady = { diagnostic: 'module-missing' }
+
+    const onEvdi = {
+      ...defaultHost,
+      evdiInfo: evdiNotReady,
+      hermesKmsInfo: kmsNotReady,
+      virtualDisplayBackendInfo: { requested: 'auto', active: 'evdi', automatic: true },
+    }
+    expect(hostWarnings(onEvdi).map(w => w.id)).toEqual(['evdi-library-missing'])
+
+    const onNothing = {
+      ...onEvdi,
+      virtualDisplayBackendInfo: { requested: 'auto', active: 'none', automatic: true, reason: 'nothing is installed.' },
+    }
+    expect(hostWarnings(onNothing).map(w => w.id)).toEqual(['virtual-display-auto-none'])
+
+    // none chosen on purpose is still not a problem.
+    const chosenNone = {
+      ...onEvdi,
+      virtualDisplayBackendInfo: { requested: 'none', active: 'none', automatic: false },
+    }
+    expect(hostWarnings(chosenNone)).toEqual([])
+  })
+
   it('does not warn a non-Linux host about Linux-only devices', () => {
     const windowsHost = {
       ...healthyHost,

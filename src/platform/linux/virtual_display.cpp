@@ -67,6 +67,7 @@
 #include "src/logging.h"
 #include "src/utility.h"
 #include "virtual_display.h"
+#include "virtual_display_backend.h"
 #include "window_placement.h"
 #ifdef HERMES_BUILD_WAYLAND
   #include "wayland.h"
@@ -505,6 +506,12 @@ namespace VDISPLAY {
   };
 
   /**
+   * @brief The device backend the setting resolves to; `auto` is decided from
+   *        what the host has installed. Defined once the probes it needs are.
+   */
+  static backend_selection::selection_t current_selection();
+
+  /**
    * @brief Which mechanism creates the virtual display for this session.
    *
    * The configured backend names a *DRM device* - EVDI or Hermes-KMS - and both
@@ -529,7 +536,15 @@ namespace VDISPLAY {
     if (sessionCompositor() == compositor_e::hyprland) {
       return VirtualDisplayBackend::HYPRLAND_HEADLESS;
     }
-    return config::video.virtual_display_backend == "hermes_kms" ? VirtualDisplayBackend::HERMES_KMS : VirtualDisplayBackend::EVDI;
+    switch (current_selection().backend) {
+      case backend_selection::backend_e::hermes_kms:
+        return VirtualDisplayBackend::HERMES_KMS;
+      case backend_selection::backend_e::evdi:
+        return VirtualDisplayBackend::EVDI;
+      case backend_selection::backend_e::none:
+        break;
+    }
+    return VirtualDisplayBackend::NONE;
   }
 
   static const char *backend_name(VirtualDisplayBackend backend) {
@@ -6391,6 +6406,113 @@ namespace VDISPLAY {
   }
 
   // ============================================================================
+  // Backend selection
+  // ============================================================================
+
+  /** Why Hermes-KMS is not ready, in a clause short enough for one log line. */
+  static std::string hermes_kms_not_ready_clause() {
+    switch (getHermesKmsDiagnostic()) {
+      case HERMES_KMS_DIAGNOSTIC::MODULE_NOT_INSTALLED:
+        return "Hermes-KMS is not installed for the running kernel";
+      case HERMES_KMS_DIAGNOSTIC::DKMS_BUILD_FAILED:
+        return "Hermes-KMS failed to build for the running kernel";
+      case HERMES_KMS_DIAGNOSTIC::MODULE_NOT_LOADED:
+        return "Hermes-KMS is installed but not loaded";
+      case HERMES_KMS_DIAGNOSTIC::UAPI_TOO_OLD:
+        return "the loaded Hermes-KMS is older than this Hermes needs (interface " +
+               std::to_string(hermes_kms::required_uapi_version()) + ")";
+      case HERMES_KMS_DIAGNOSTIC::MISSING_CAPABILITIES:
+        return "the loaded Hermes-KMS lacks capabilities this configuration needs";
+      case HERMES_KMS_DIAGNOSTIC::DEVICE_NODE_MISSING:
+        return "Hermes-KMS is loaded but created no device";
+      case HERMES_KMS_DIAGNOSTIC::NO_ACCESS:
+        return "Hermes-KMS is loaded but Hermes may not open its render node";
+      case HERMES_KMS_DIAGNOSTIC::READY:
+        break;
+    }
+    // The diagnostic probe found a usable device and opening one still
+    // failed, for instance because the node went away in between.
+    return "no Hermes-KMS device could be opened";
+  }
+
+  /** Observe what `auto` chooses between. Opens nothing it keeps. */
+  static backend_selection::facts_t observe_backends() {
+    backend_selection::facts_t facts;
+    facts.hermes_kms_ready = hermes_kms::available();
+    if (!facts.hermes_kms_ready) {
+      facts.hermes_kms_problem = hermes_kms_not_ready_clause();
+    }
+    const bool library = evdi_library_installed();
+    const bool module = library && check_evdi_module_loaded(false);
+    facts.evdi_ready = library && module;
+    if (!library) {
+      facts.evdi_problem = "libevdi is not installed";
+    } else if (!module) {
+      facts.evdi_problem = "the evdi module is not loaded";
+    }
+    return facts;
+  }
+
+  static backend_selection::requested_t requested_backend() {
+    const std::string variable {backend_selection::environment_variable};
+    return backend_selection::requested(config::video.virtual_display_backend, std::getenv(variable.c_str()));
+  }
+
+  // What auto last resolved to. The probe opens every render node, so it runs
+  // when the driver is opened rather than on every question about the backend.
+  static std::mutex auto_selection_mutex;
+  static std::optional<backend_selection::selection_t> auto_selection;
+
+  /** Probe again and remember what auto picks. */
+  static backend_selection::selection_t refresh_auto_selection() {
+    auto selection = backend_selection::select("auto", observe_backends());
+    std::lock_guard lock {auto_selection_mutex};
+    auto_selection = selection;
+    return selection;
+  }
+
+  static backend_selection::selection_t cached_auto_selection() {
+    {
+      std::lock_guard lock {auto_selection_mutex};
+      if (auto_selection) {
+        return *auto_selection;
+      }
+    }
+    return refresh_auto_selection();
+  }
+
+  static backend_selection::selection_t current_selection() {
+    const auto requested = requested_backend();
+    // An explicit value needs no probe and must not pay for one: it means
+    // what it always meant whatever is installed.
+    if (requested.value != "auto") {
+      return backend_selection::select(requested.value, {});
+    }
+    return cached_auto_selection();
+  }
+
+  BackendChoice backendChoice() {
+    const auto requested = requested_backend();
+    const auto selection = current_selection();
+    BackendChoice choice;
+    choice.requested = requested.value;
+    choice.from_environment = requested.from_environment;
+    choice.active = std::string {backend_selection::key(selection.backend)};
+    choice.automatic = selection.automatic;
+    choice.reason = selection.reason;
+    choice.auto_candidate = std::string {backend_selection::key(cached_auto_selection().backend)};
+    return choice;
+  }
+
+  bool hermesKmsBackendSelected() {
+    return current_selection().backend == backend_selection::backend_e::hermes_kms;
+  }
+
+  bool evdiBackendSelected() {
+    return current_selection().backend == backend_selection::backend_e::evdi;
+  }
+
+  // ============================================================================
   // Utility Functions
   // ============================================================================
 
@@ -6858,18 +6980,34 @@ namespace VDISPLAY {
       return driver_status;
     }
 
+    // auto is decided again on every open, so a driver installed or loaded
+    // since the last attempt is picked up by the next session that asks.
+    const auto requested = requested_backend();
+    const auto selection = requested.value == "auto" ? refresh_auto_selection() : current_selection();
     const auto backend = selected_backend();
-    BOOST_LOG(info) << "[VDISPLAY] Initializing Linux virtual display driver with " << backend_name(backend) << " backend...";
+    BOOST_LOG(info) << "[VDISPLAY] Initializing Linux virtual display driver with " << backend_name(backend)
+                    << " backend (virtual_display_backend = " << requested.value
+                    << (requested.from_environment ? " from " + std::string {backend_selection::environment_variable} : std::string {})
+                    << (backend == VirtualDisplayBackend::HYPRLAND_HEADLESS ?
+                          std::string {"; Hyprland renders its own headless output whatever the setting"} :
+                          ": " + selection.reason)
+                    << ")";
 
     // Nothing to open, nothing to diagnose, and above all nothing to warn
     // about: a host configured for no virtual-display device is not a host with
     // a broken one. Returning before the EVDI machinery runs is what keeps it
-    // from reporting a missing library the deployment never wanted.
+    // from reporting a missing library the deployment never wanted. auto that
+    // found nothing is different: it would have used either, so say so.
     if (backend == VirtualDisplayBackend::NONE) {
       evdi_available = false;
       unload_evdi_library();
-      BOOST_LOG(info) << "[VDISPLAY] No virtual-display backend is configured; Hermes will only "
-                         "stream outputs the session already has.";
+      if (selection.automatic) {
+        BOOST_LOG(warning) << "[VDISPLAY] No virtual-display backend is ready; Hermes will only stream "
+                              "outputs the session already has. Install Hermes-KMS (or EVDI) to get virtual displays.";
+      } else {
+        BOOST_LOG(info) << "[VDISPLAY] No virtual-display backend is configured; Hermes will only "
+                           "stream outputs the session already has.";
+      }
       driver_status = DRIVER_STATUS::NOT_SUPPORTED;
       return driver_status;
     }

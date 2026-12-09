@@ -559,7 +559,7 @@ namespace platf::prelogin {
     }
 
     if (facts.virtual_display_backend != "hermes_kms") {
-      ready &= add("virtual_display", state_e::missing, "Virtual display", "Only the Hermes-KMS virtual display has been run before login; this host is set to '" + facts.virtual_display_backend + "'.", "Set virtual_display_backend to hermes_kms.");
+      ready &= add("virtual_display", state_e::missing, "Virtual display", "Only the Hermes-KMS virtual display has been run before login; this host uses '" + facts.virtual_display_backend + "'.", "Install and load Hermes-KMS and set virtual_display_backend to auto or hermes_kms.");
     } else if (!facts.hermes_kms_host_without_session) {
       ready &= add("virtual_display", state_e::unknown, "Virtual display", "No usable Hermes-KMS host render node was found.", "Check that Hermes-KMS is loaded and has a host card on seat0. " + std::string {docs_pointer});
     } else if (*facts.hermes_kms_host_without_session) {
@@ -611,7 +611,9 @@ namespace platf::prelogin {
     }
 
     facts.input_without_session = opens_without_seat_grant("/dev/uinput");
-    facts.virtual_display_backend = config::video.virtual_display_backend;
+    // The backend in use, auto resolved: auto on a host without Hermes-KMS is
+    // EVDI here, which has never been run before login.
+    facts.virtual_display_backend = VDISPLAY::backendChoice().active;
     facts.hermes_kms_host_without_session = hermes_kms_host_access("/sys/class/drm", "/dev/dri");
     return facts;
   }

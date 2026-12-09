@@ -54,7 +54,7 @@ namespace rtsp_stream {
   }
 
   static bool supports_kms_hevc_hdr(const launch_session_t &session) {
-    return session.enable_hdr && config::video.virtual_display_backend == "hermes_kms" &&
+    return session.enable_hdr && VDISPLAY::hermesKmsBackendSelected() &&
            video::active_hevc_mode == 3 && video::get_encoder_status().encoder == "vaapi";
   }
 

@@ -876,7 +876,7 @@ namespace video {
     if (!config::video.hevc_hdr10plus) {
       return "disabled";
     }
-    if (config::video.virtual_display_backend != "hermes_kms") {
+    if (!VDISPLAY::hermesKmsBackendSelected()) {
       return "capture_backend";
     }
     const auto status = get_encoder_status();

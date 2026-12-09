@@ -1675,6 +1675,17 @@ namespace confighttp {
     output_tree["evdiDiagnostic"] = output_tree["evdiInfo"]["diagnostic"];
     output_tree["hermesKmsInfo"] = hermes_kms_status_json();
     output_tree["hermesKmsDiagnostic"] = output_tree["hermesKmsInfo"]["diagnostic"];
+    {
+      const auto backend = VDISPLAY::backendChoice();
+      output_tree["virtualDisplayBackendInfo"] = {
+        {"requested", backend.requested},
+        {"fromEnvironment", backend.from_environment},
+        {"active", backend.active},
+        {"automatic", backend.automatic},
+        {"reason", backend.reason},
+        {"autoCandidate", backend.auto_candidate},
+      };
+    }
     output_tree["clipboardInfo"] = clipboard_status_json();
     output_tree["preloginInfo"] = prelogin_status_json();
     const auto power = platf::stream_power_inhibitor_status();
@@ -2329,7 +2340,7 @@ namespace confighttp {
     // many frames were updated, acquired, exported, and waited on. Only present
     // when the hermes_kms backend is selected and a metrics-capable device is
     // found; null otherwise so the field's absence is unambiguous.
-    if (config::video.virtual_display_backend == "hermes_kms") {
+    if (VDISPLAY::hermesKmsBackendSelected()) {
       const auto km = VDISPLAY::getHermesKmsMetrics();
       if (km.available) {
         runtime["hermes_kms"] = {
@@ -2452,12 +2463,14 @@ namespace confighttp {
     // Hermes-KMS: whether the driver is there, whether it pairs with this
     // Hermes, and what that means for streaming. Never a failure: without it
     // a physical monitor still streams.
-    if (config::video.virtual_display_backend == "hermes_kms") {
+    const auto backend = VDISPLAY::backendChoice();
+    if (backend.active == "hermes_kms") {
       const auto kms = VDISPLAY::getHermesKmsStatus();
       std::string message;
       const char *status = "ok";
       if (kms.diagnostic == VDISPLAY::HERMES_KMS_DIAGNOSTIC::READY) {
-        message = "Hermes-KMS " + kms.driver_version + " is ready (interface " + std::to_string(kms.uapi_version) + ").";
+        message = "Hermes-KMS " + kms.driver_version + " is ready (interface " + std::to_string(kms.uapi_version) + ")" +
+                  (backend.automatic ? ", so virtual_display_backend = auto uses it." : ".");
       } else {
         status = "warn";
         message = hermes_kms_problem(kms) +
@@ -2473,14 +2486,23 @@ namespace confighttp {
         message += ' ' + note;
       }
       add("hermes_kms", status, std::move(message));
-    } else if (config::video.virtual_display_backend == "evdi") {
+    } else if (backend.active == "evdi" && backend.automatic) {
+      add("hermes_kms", "ok",
+          "Virtual displays use EVDI because " + backend.reason +
+            " HDR10, more than one virtual display, isolated sessions and zero-copy capture need Hermes-KMS; "
+            "virtual_display_backend = auto switches to it once it is installed and loaded.");
+    } else if (backend.active == "evdi") {
       const auto kms = VDISPLAY::getHermesKmsStatus();
       add("hermes_kms", "ok",
           std::string {"Virtual displays use EVDI. HDR10, more than one virtual display, isolated sessions and "
-                       "zero-copy capture need the Hermes-KMS backend (virtual_display_backend = hermes_kms)."} +
+                       "zero-copy capture need the Hermes-KMS backend (virtual_display_backend = hermes_kms or auto)."} +
             (kms.diagnostic == VDISPLAY::HERMES_KMS_DIAGNOSTIC::READY ?
                " Hermes-KMS " + kms.driver_version + " is installed and ready if you switch." :
                std::string {}));
+    } else if (backend.automatic) {
+      add("hermes_kms", "warn",
+          "virtual_display_backend = auto found no virtual-display backend: " + backend.reason +
+            " Streaming a physical monitor still works; apps set to create a virtual display will not start.");
     }
 
     // Session/compositor environment (informational).
@@ -3208,7 +3230,12 @@ namespace confighttp {
       }
     }
     out << "Hermes-KMS: " << kms << '\n';
-    out << "Virtual display backend: " << config::video.virtual_display_backend << '\n';
+    {
+      const auto backend = VDISPLAY::backendChoice();
+      out << "Virtual display backend: " << backend.requested
+          << (backend.from_environment ? " (from HERMES_VIRTUAL_DISPLAY_BACKEND)" : "") << " -> " << backend.active
+          << " (" << backend.reason << ")\n";
+    }
     out << "GPUs:\n";
     for (const auto &gpu : gpus) {
       out << "  " << gpu << '\n';
@@ -3566,8 +3593,9 @@ namespace confighttp {
 
       // Installing EVDI can only help a host that is going to use EVDI. Under
       // any other backend the package is installed, the module is loaded, and
-      // nothing that follows reads either of them.
-      if (config::video.virtual_display_backend != "evdi") {
+      // nothing that follows reads either of them. auto counts: it falls back
+      // to EVDI when Hermes-KMS is not ready.
+      if (const auto requested = VDISPLAY::backendChoice().requested; requested != "evdi" && requested != "auto") {
         bad_request(response, request, "EVDI is not the configured virtual-display backend; installing it would change nothing.");
         return;
       }

@@ -55,8 +55,8 @@ namespace nvhttp {
   using PERM = crypto::PERM;
 
   bool experimental_isolated_sessions_enabled() {
-    return config::video.virtual_display_backend == "hermes_kms" &&
-           config::video.hermes_kms_isolated_sessions;
+    return config::video.hermes_kms_isolated_sessions &&
+           VDISPLAY::hermesKmsBackendSelected();
   }
 
   struct client_t {
@@ -1821,8 +1821,8 @@ namespace nvhttp {
 
     if (!is_input_only &&
         !isolated_launch &&
-        config::video.virtual_display_backend == "hermes_kms" &&
         config::video.hermes_kms_multi_output &&
+        VDISPLAY::hermesKmsBackendSelected() &&
         (proc::proc.virtual_display || launch_session->virtual_display || config::video.headless_mode) &&
         !launch_session->session_scoped_virtual_display) {
       if (const int result = proc::proc.prepare_session_virtual_display(launch_session); result != 0) {
@@ -2070,9 +2070,9 @@ namespace nvhttp {
       return;
     }
 
-    if (config::video.virtual_display_backend == "hermes_kms" &&
+    if (config::video.hermes_kms_multi_output &&
         !isolated_resume &&
-        config::video.hermes_kms_multi_output &&
+        VDISPLAY::hermesKmsBackendSelected() &&
         (proc::proc.virtual_display || launch_session->virtual_display || config::video.headless_mode)) {
       if (const int result = proc::proc.prepare_session_virtual_display(launch_session); result != 0) {
         tree.put("root.resume", 0);
