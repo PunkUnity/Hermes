@@ -66,6 +66,7 @@
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/utility.h"
+#include "src/video.h"
 #include "virtual_display.h"
 #include "virtual_display_backend.h"
 #include "window_placement.h"
@@ -2105,6 +2106,21 @@ namespace VDISPLAY {
 
   }  // namespace
 
+  hermes_kms_capture_e hermesKmsCapturePath(std::string_view encoder, bool forced_cpu_copy) {
+    if (encoder == "nvenc") {
+      return hermes_kms_capture_e::cpu_copy;
+    }
+    if (encoder == "vaapi") {
+      return forced_cpu_copy ? hermes_kms_capture_e::cpu_copy : hermes_kms_capture_e::zero_copy;
+    }
+    return encoder.empty() ? hermes_kms_capture_e::unknown : hermes_kms_capture_e::unsupported;
+  }
+
+  bool hermesKmsCpuCopyForced() {
+    const char *value = std::getenv("HERMES_KMS_FORCE_CPU_COPY");
+    return value && std::string_view {value} == "1";
+  }
+
   std::vector<FeatureReport> assessSession(const SessionFacts &facts) {
     std::vector<FeatureReport> reports;
     const auto add = [&reports](feature_e feature, readiness_e readiness, std::string detail, std::string remediation = {}) {
@@ -2311,8 +2327,49 @@ namespace VDISPLAY {
     }
 
     // --- zero-copy capture ---------------------------------------------------
+    // The driver hands out DMA-BUFs either way; whether a copy follows is the
+    // encoder's side of it, so "ready" is claimed only where VAAPI imports.
     if (facts.hermes_kms_present) {
-      add(feature_e::zero_copy_capture, readiness_e::ready, "Captured as DMA-BUF over the Hermes-KMS render node.");
+      switch (hermesKmsCapturePath(facts.encoder, facts.hermes_kms_forced_cpu_copy)) {
+        case hermes_kms_capture_e::zero_copy:
+          add(feature_e::zero_copy_capture, readiness_e::ready, "Captured as DMA-BUF over the Hermes-KMS render node and imported by VAAPI with no copy.");
+          break;
+        case hermes_kms_capture_e::cpu_copy:
+          if (facts.hermes_kms_forced_cpu_copy && facts.encoder != "nvenc") {
+            add(
+              feature_e::zero_copy_capture,
+              readiness_e::degraded,
+              "HERMES_KMS_FORCE_CPU_COPY=1 sends Hermes-KMS frames through one CPU copy each.",
+              "Unset HERMES_KMS_FORCE_CPU_COPY to let VAAPI import them directly."
+            );
+          } else {
+            add(
+              feature_e::zero_copy_capture,
+              readiness_e::degraded,
+              "Hermes-KMS hands over each frame as a DMA-BUF, but NVENC cannot import these system-memory "
+              "buffers, so every frame takes one CPU copy before it is uploaded to CUDA. Expect more CPU use "
+              "and latency than on AMD or Intel at high resolutions and frame rates.",
+              "No setting removes the copy yet; a zero-copy NVIDIA path is being worked on."
+            );
+          }
+          break;
+        case hermes_kms_capture_e::unsupported:
+          add(
+            feature_e::zero_copy_capture,
+            readiness_e::unavailable,
+            "Hermes-KMS capture needs a VAAPI or NVENC encoder; the selected encoder (" + facts.encoder + ") cannot take its frames.",
+            "Select a VAAPI or NVENC encoder."
+          );
+          break;
+        case hermes_kms_capture_e::unknown:
+          add(
+            feature_e::zero_copy_capture,
+            readiness_e::unknown,
+            "Captured as DMA-BUF over the Hermes-KMS render node. Whether a copy follows depends on the encoder "
+            "(VAAPI imports it, NVENC copies it once), and none has been probed yet."
+          );
+          break;
+      }
     } else if (facts.x11) {
       add(feature_e::zero_copy_capture, readiness_e::degraded, "X11 capture goes through a CPU copy.");
     } else if (facts.linux_dmabuf && (facts.screencopy || facts.image_copy_capture)) {
@@ -6195,6 +6252,8 @@ namespace VDISPLAY {
     facts.hermes_kms_multi_device = hermes_kms.multi_device_capable;
     facts.drm_seat_isolation = hermesKmsSeatIsolationActive();
     facts.isolated_sessions_requested = config::video.hermes_kms_isolated_sessions;
+    facts.encoder = video::get_encoder_status().encoder;
+    facts.hermes_kms_forced_cpu_copy = hermesKmsCpuCopyForced();
 
     return facts;
   }
@@ -7060,6 +7119,12 @@ namespace VDISPLAY {
       if (evdi_available) {
         BOOST_LOG(info) << "[VDISPLAY] EVDI is loaded too; a session whose Hermes-KMS output does not come up "
                            "is retried on EVDI.";
+      }
+      if (const auto probe = hermes_kms::probe(); probe.uapi_version > hermes_kms::newest_known_uapi_version) {
+        BOOST_LOG(warning) << "[VDISPLAY/Hermes-KMS] Driver " << probe.driver_version << " speaks interface "
+                           << probe.uapi_version << ", newer than the " << hermes_kms::newest_known_uapi_version
+                           << " this Hermes was written against. It usually works; if virtual displays misbehave, "
+                              "update Hermes or install the driver release paired with this one.";
       }
 
       std::vector<std::string> boot_connectors;
@@ -8920,9 +8985,47 @@ namespace VDISPLAY {
   }
 
   bool getDisplayHDRByName(const char *displayName) {
-    BOOST_LOG(debug) << "[VDISPLAY] HDR check for: " << displayName;
-    // EVDI doesn't support HDR currently
-    return false;
+    // EVDI has no colour state. A Hermes-KMS output reports the colour of the
+    // frame the compositor last committed, which is the HDR state that is
+    // actually streamed rather than what was asked for.
+    if (!displayName || !isHermesKmsDisplay(displayName)) {
+      return false;
+    }
+    const int capture_fd = hermesKmsOpenCapture(displayName);
+    if (capture_fd < 0) {
+      return false;
+    }
+    auto close_capture = util::fail_guard([capture_fd]() { ::close(capture_fd); });
+    hermes_kms::color_t color;
+    uint32_t fourcc = 0;
+    return hermesKmsCaptureColor(capture_fd, color, fourcc) && color.known() && color.pq();
+  }
+
+  std::vector<ActiveVirtualDisplay> activeVirtualDisplays() {
+    std::vector<ActiveVirtualDisplay> displays;
+    {
+      std::lock_guard<std::mutex> lock(vdisplay_mutex);
+      for (const auto &[guid, display] : virtual_displays) {
+        if (!display.active || !(display.using_hermes_kms || display.using_evdi || display.using_hyprland_headless)) {
+          continue;
+        }
+        displays.push_back({
+          .name = display.name,
+          .backend = display.using_hermes_kms ? "hermes_kms" : display.using_evdi ? "evdi" : "hyprland",
+          .width = display.width,
+          .height = display.height,
+          .fps = display.fps / 1000,
+          .hdr = false,
+        });
+      }
+    }
+    // Outside the lock: reading the colour state takes it again.
+    for (auto &display : displays) {
+      if (display.backend == "hermes_kms") {
+        display.hdr = getDisplayHDRByName(display.name.c_str());
+      }
+    }
+    return displays;
   }
 
   bool setDisplayHDRByName(const char *displayName, bool enableAdvancedColor) {

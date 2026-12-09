@@ -44,6 +44,7 @@ namespace {
     facts.hermes_kms_multi_output = true;
     facts.hermes_kms_multi_device = true;
     facts.drm_seat_isolation = true;
+    facts.encoder = "vaapi";  // AMD/Intel: Hermes-KMS frames are imported, not copied.
     return facts;
   }
 
@@ -224,6 +225,45 @@ TEST(SessionAssessment, MutterWithoutDisplayConfigCannotBlankThePhysicalOne) {
   const auto exclusive = reportFor(facts, VDISPLAY::feature_e::exclusive_mode);
   EXPECT_EQ(exclusive.readiness, VDISPLAY::readiness_e::unavailable);
   EXPECT_FALSE(exclusive.remediation.empty());
+}
+
+TEST(SessionAssessment, HermesKmsZeroCopyDependsOnTheEncoder) {
+  // The driver exports DMA-BUFs to every encoder, but only VAAPI imports
+  // them; NVENC maps and copies each frame. "Ready" for an NVIDIA host was the
+  // overclaim this guards against.
+  auto facts = workingKwinSession();
+
+  facts.encoder = "vaapi";
+  EXPECT_EQ(reportFor(facts, VDISPLAY::feature_e::zero_copy_capture).readiness, VDISPLAY::readiness_e::ready);
+
+  facts.encoder = "nvenc";
+  const auto nvenc = reportFor(facts, VDISPLAY::feature_e::zero_copy_capture);
+  EXPECT_EQ(nvenc.readiness, VDISPLAY::readiness_e::degraded);
+  EXPECT_NE(nvenc.detail.find("CPU copy"), std::string::npos) << nvenc.detail;
+
+  facts.encoder = "vaapi";
+  facts.hermes_kms_forced_cpu_copy = true;
+  const auto forced = reportFor(facts, VDISPLAY::feature_e::zero_copy_capture);
+  EXPECT_EQ(forced.readiness, VDISPLAY::readiness_e::degraded);
+  EXPECT_NE(forced.remediation.find("HERMES_KMS_FORCE_CPU_COPY"), std::string::npos);
+
+  facts.hermes_kms_forced_cpu_copy = false;
+  facts.encoder = "software";
+  EXPECT_EQ(reportFor(facts, VDISPLAY::feature_e::zero_copy_capture).readiness, VDISPLAY::readiness_e::unavailable);
+
+  // Before the first encoder probe nothing is claimed either way.
+  facts.encoder.clear();
+  EXPECT_EQ(reportFor(facts, VDISPLAY::feature_e::zero_copy_capture).readiness, VDISPLAY::readiness_e::unknown);
+}
+
+TEST(SessionAssessment, HermesKmsCapturePathMatchesTheCaptureCode) {
+  using enum VDISPLAY::hermes_kms_capture_e;
+  EXPECT_EQ(VDISPLAY::hermesKmsCapturePath("vaapi", false), zero_copy);
+  EXPECT_EQ(VDISPLAY::hermesKmsCapturePath("vaapi", true), cpu_copy);
+  EXPECT_EQ(VDISPLAY::hermesKmsCapturePath("nvenc", false), cpu_copy);
+  EXPECT_EQ(VDISPLAY::hermesKmsCapturePath("nvenc", true), cpu_copy);
+  EXPECT_EQ(VDISPLAY::hermesKmsCapturePath("software", false), unsupported);
+  EXPECT_EQ(VDISPLAY::hermesKmsCapturePath("", false), unknown);
 }
 
 TEST(SessionAssessment, CaptureFallsBackToACpuCopyWithoutDmabuf) {

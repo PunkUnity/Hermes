@@ -212,6 +212,20 @@ namespace VDISPLAY {
    */
   BackendChoice backendChoice();
 
+  /** A virtual display that exists right now, whatever backend made it. */
+  struct ActiveVirtualDisplay {
+    std::string name;
+    std::string backend;  ///< hermes_kms, evdi or hyprland.
+    uint32_t width {0};
+    uint32_t height {0};
+    uint32_t fps {0};  ///< Hz.
+    bool hdr {false};  ///< The output's last frame carried PQ colour; always false off Hermes-KMS.
+  };
+
+  /** Every active virtual display, with its real HDR state. Opens a capture
+   *  descriptor per Hermes-KMS output to read it. */
+  std::vector<ActiveVirtualDisplay> activeVirtualDisplays();
+
   /** Whether the host's virtual displays are Hermes-KMS outputs, `auto` included. */
   bool hermesKmsBackendSelected();
 
@@ -481,7 +495,32 @@ namespace VDISPLAY {
     /// started outside the session sees Hyprland running and still cannot
     /// reach it - and that is a fixable configuration, not a missing feature.
     bool hyprland_control {false};
+    /// The encoder the last probe selected ("vaapi", "nvenc", "software");
+    /// empty before any probe. Decides whether a Hermes-KMS frame is imported
+    /// or copied: NVENC cannot import the driver's system-memory DMA-BUFs.
+    std::string encoder;
+    /// HERMES_KMS_FORCE_CPU_COPY=1 sends every Hermes-KMS session through the copy.
+    bool hermes_kms_forced_cpu_copy {false};
   };
+
+  /** How a Hermes-KMS frame reaches the encoder. */
+  enum class hermes_kms_capture_e {
+    zero_copy,  ///< VAAPI imports the DMA-BUF.
+    cpu_copy,  ///< Mapped and copied once per frame, then uploaded (NVENC, or forced).
+    unsupported,  ///< The encoder cannot take Hermes-KMS frames at all.
+    unknown,  ///< No encoder has been probed yet.
+  };
+
+  /**
+   * @brief The capture path kms_display() takes for @p encoder.
+   *
+   * Mirrors the decision in kmsgrab.cpp: CUDA (NVENC) always copies, VAAPI
+   * imports unless HERMES_KMS_FORCE_CPU_COPY=1, anything else is refused.
+   */
+  hermes_kms_capture_e hermesKmsCapturePath(std::string_view encoder, bool forced_cpu_copy);
+
+  /** HERMES_KMS_FORCE_CPU_COPY=1 is set in Hermes' environment. */
+  bool hermesKmsCpuCopyForced();
 
   /** Human-readable names, for logs, diagnostics and the Web UI. */
   std::string featureName(feature_e feature);

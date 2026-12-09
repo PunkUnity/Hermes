@@ -518,6 +518,9 @@ namespace confighttp {
 
   static nlohmann::json hermes_kms_status_json() {
     const auto status = VDISPLAY::getHermesKmsStatus();
+    // The driver exports DMA-BUFs either way; NVENC copies them once.
+    const auto capture = VDISPLAY::hermesKmsCapturePath(video::get_encoder_status().encoder, VDISPLAY::hermesKmsCpuCopyForced());
+    const bool zero_copy = capture == VDISPLAY::hermes_kms_capture_e::zero_copy;
     nlohmann::json output {
       {"diagnostic", hermes_kms_diagnostic_name(status.diagnostic)},
       {"moduleLoaded", status.module_loaded},
@@ -557,8 +560,8 @@ namespace confighttp {
         {"width", display.width},
         {"height", display.height},
         {"fps", display.fps},
-        {"capturePath", "hermes_kms_dmabuf"},
-        {"zeroCopyCapture", true},
+        {"capturePath", capture == VDISPLAY::hermes_kms_capture_e::cpu_copy ? "hermes_kms_cpu_copy" : "hermes_kms_dmabuf"},
+        {"zeroCopyCapture", zero_copy},
         {"hardwareEncodingAvailable", true},
       });
     }
@@ -2093,10 +2096,26 @@ namespace confighttp {
   }
 
   nlohmann::json hestia_display_status_json() {
+    // getEvdiStatus() is still what describes the desktop's layout tooling,
+    // whatever the backend; the displays come from every backend.
     const auto evdi_status = VDISPLAY::getEvdiStatus();
-    const bool virtual_display_active = !evdi_status.active_displays.empty();
-    const auto *display = virtual_display_active ? &evdi_status.active_displays.front() : nullptr;
+    const auto displays = VDISPLAY::activeVirtualDisplays();
+    const auto backend = VDISPLAY::backendChoice();
+    const bool virtual_display_active = !displays.empty();
+    const auto *display = virtual_display_active ? &displays.front() : nullptr;
     const bool exclusive_virtual_display = virtual_display_active && config::video.isolated_virtual_display_option;
+
+    auto all_displays = nlohmann::json::array();
+    for (const auto &entry : displays) {
+      all_displays.push_back({
+        {"name", entry.name},
+        {"backend", entry.backend},
+        {"width", entry.width},
+        {"height", entry.height},
+        {"fps", entry.fps},
+        {"hdr", entry.hdr},
+      });
+    }
 
     return {
       {"ok", true},
@@ -2104,11 +2123,18 @@ namespace confighttp {
       {"virtual_display", {
         {"enabled", virtual_display_active},
         {"name", display ? display->name : ""},
-        {"backend", virtual_display_active ? "evdi" : "none"},
+        {"backend", display ? display->backend : "none"},
         {"width", display ? display->width : 0},
         {"height", display ? display->height : 0},
         {"fps", display ? display->fps : 0},
-        {"hdr", false},
+        {"hdr", display ? display->hdr : false},
+      }},
+      {"virtual_displays", std::move(all_displays)},
+      {"virtual_display_backend", {
+        {"requested", backend.requested},
+        {"active", backend.active},
+        {"automatic", backend.automatic},
+        {"reason", backend.reason},
       }},
       {"physical_display", {
         {"disabled_during_stream", exclusive_virtual_display},
@@ -2484,6 +2510,15 @@ namespace confighttp {
       }
       if (const auto note = hermes_kms_newer_note(kms); !note.empty()) {
         message += ' ' + note;
+      }
+      if (kms.diagnostic == VDISPLAY::HERMES_KMS_DIAGNOSTIC::READY &&
+          VDISPLAY::hermesKmsCapturePath(video::get_encoder_status().encoder, VDISPLAY::hermesKmsCpuCopyForced()) ==
+            VDISPLAY::hermes_kms_capture_e::cpu_copy) {
+        message += " Capture is not zero-copy here: " +
+                   std::string {VDISPLAY::hermesKmsCpuCopyForced() && video::get_encoder_status().encoder != "nvenc" ?
+                                  "HERMES_KMS_FORCE_CPU_COPY=1 is set, so" :
+                                  "NVENC cannot import the driver's buffers, so"} +
+                   " each frame takes one CPU copy.";
       }
       if (backend.automatic && VDISPLAY::evdiSessionFallbackAvailable()) {
         message += " EVDI is loaded too: a session whose Hermes-KMS output does not come up streams on EVDI.";
