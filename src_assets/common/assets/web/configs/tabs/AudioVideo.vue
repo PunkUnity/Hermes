@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Configuration, EvdiStatus, HermesKmsStatus, ClipboardStatus } from '../../config-types'
+import type { Configuration, EvdiStatus, HermesKmsStatus, ClipboardStatus, VirtualDisplayBackendInfo } from '../../config-types'
 import {ref, computed, watch} from 'vue'
 import {$tp, useTranslator} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
@@ -18,6 +18,7 @@ const props = defineProps<{
   evdiInfo?: EvdiStatus | null;
   hermesKmsDiagnostic?: string;
   hermesKmsInfo?: HermesKmsStatus | null;
+  virtualDisplayBackendInfo?: VirtualDisplayBackendInfo | null;
   min_fps_factor?: number;
   vdisplay?: number;
 }>()
@@ -48,6 +49,17 @@ const hermesKmsSharedMultiOutputEnabled = computed(
   () => hermesKmsMultiOutputEnabled.value
 )
 const isolatedVirtualDisplayEnabled = computed(() => configFlagEnabled(props.config.isolated_virtual_display_option))
+
+// Automatic resolves on the server; autoCandidate is what it picks on this host
+// right now, so the page follows the select box before anything is saved.
+const autoBackendSelected = computed(() => props.config.virtual_display_backend === 'auto')
+const autoCandidate = computed(() => props.virtualDisplayBackendInfo?.autoCandidate || 'none')
+const backendLabel = (backend: string) => backend === 'hermes_kms' ? 'Hermes-KMS' : backend === 'evdi' ? 'EVDI' : $t('config.virtual_display_backend_auto_nothing')
+// With nothing ready, Automatic would take either, so both install guides apply.
+const kmsBackendShown = computed(() => props.config.virtual_display_backend === 'hermes_kms' ||
+  (autoBackendSelected.value && autoCandidate.value !== 'evdi'))
+const evdiBackendShown = computed(() => props.config.virtual_display_backend === 'evdi' ||
+  (autoBackendSelected.value && autoCandidate.value !== 'hermes_kms'))
 
 watch(() => props.evdiDiagnostic, (diagnostic) => {
   evdiDiagnostic.value = diagnostic
@@ -421,13 +433,21 @@ const validateFallbackMode = (event: Event) => {
       <div class="col-md">
         <label for="virtual_display_backend" class="form-label">{{ $t('config.virtual_display_backend') }}</label>
         <select id="virtual_display_backend" class="form-select" v-model="config.virtual_display_backend">
+          <option value="auto">{{ $t('config.virtual_display_backend_auto') }}</option>
           <option value="evdi">{{ $t('config.virtual_display_backend_evdi') }}</option>
           <option value="hermes_kms">{{ $t('config.virtual_display_backend_hermes_kms') }}</option>
           <option value="none">{{ $t('config.virtual_display_backend_none') }}</option>
         </select>
         <div class="form-text">{{ $t('config.virtual_display_backend_desc') }}</div>
+        <div class="form-text" v-if="autoBackendSelected && virtualDisplayBackendInfo">
+          {{ $t('config.virtual_display_backend_auto_active', {backend: backendLabel(autoCandidate)}) }}
+          <span v-if="virtualDisplayBackendInfo.automatic && virtualDisplayBackendInfo.reason"> {{ virtualDisplayBackendInfo.reason }}</span>
+        </div>
+        <div class="form-text text-warning" v-if="virtualDisplayBackendInfo?.fromEnvironment">
+          {{ $t('config.virtual_display_backend_environment', {backend: virtualDisplayBackendInfo.requested}) }}
+        </div>
       </div>
-      <div class="col-md" v-if="config.virtual_display_backend === 'hermes_kms' && hermesKmsIsolatedSessionsEnabled">
+      <div class="col-md" v-if="kmsBackendShown && hermesKmsIsolatedSessionsEnabled">
         <label for="isolation_method" class="form-label">{{ $t('config.isolation_method') }}</label>
         <select id="isolation_method" class="form-select" v-model="config.isolation_method">
           <option value="gamescope">{{ $t('config.isolation_method_gamescope') }}</option>
@@ -442,11 +462,11 @@ const validateFallbackMode = (event: Event) => {
               locale-prefix="config"
               v-model="config.hermes_kms_isolated_sessions"
               default="false"
-              v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms'"
+              v-if="platform === 'linux' && kmsBackendShown"
     ></Checkbox>
 
     <div class="alert alert-danger small"
-         v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms' && hermesKmsIsolatedSessionsEnabled">
+         v-if="platform === 'linux' && kmsBackendShown && hermesKmsIsolatedSessionsEnabled">
       {{ $t('config.hermes_kms_isolated_sessions_warning') }}
     </div>
 
@@ -455,11 +475,11 @@ const validateFallbackMode = (event: Event) => {
               locale-prefix="config"
               v-model="config.hermes_kms_multi_output"
               default="false"
-              v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms'"
+              v-if="platform === 'linux' && kmsBackendShown"
     ></Checkbox>
 
     <div class="alert alert-warning small"
-         v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms' && hermesKmsSharedMultiOutputEnabled">
+         v-if="platform === 'linux' && kmsBackendShown && hermesKmsSharedMultiOutputEnabled">
       {{ $t('config.hermes_kms_multi_output_warning') }}
     </div>
 
@@ -495,7 +515,7 @@ const validateFallbackMode = (event: Event) => {
     ></Checkbox>
 
 
-    <section class="border-top pt-3 mt-4" v-if="platform === 'linux' && config.virtual_display_backend === 'evdi'">
+    <section class="border-top pt-3 mt-4" v-if="platform === 'linux' && evdiBackendShown">
       <div class="d-flex align-items-center justify-content-between mb-3">
         <h3 class="h6 mb-0">{{ $t('config.evdi_status_title') }}</h3>
         <button type="button" class="btn btn-outline-secondary btn-sm" :disabled="evdiInfoLoading" @click="refreshEvdiInfo" :title="$t('config.evdi_refresh')">
@@ -541,7 +561,7 @@ const validateFallbackMode = (event: Event) => {
       </div>
     </section>
 
-    <section class="border-top pt-3 mt-4" v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms'">
+    <section class="border-top pt-3 mt-4" v-if="platform === 'linux' && kmsBackendShown">
       <div class="d-flex align-items-center justify-content-between mb-3">
         <h3 class="h6 mb-0">Hermes-KMS</h3>
         <button type="button" class="btn btn-outline-secondary btn-sm" :disabled="hermesKmsInfoLoading" @click="refreshHermesKmsInfo" title="Refresh Hermes-KMS status">
@@ -613,7 +633,7 @@ const validateFallbackMode = (event: Event) => {
       </div>
     </section>
 
-    <div class="alert alert-warning" v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms' && hermesKmsState !== 'ready'">
+    <div class="alert alert-warning" v-if="platform === 'linux' && kmsBackendShown && hermesKmsState !== 'ready'">
       <div class="d-flex gap-2 align-items-center mb-2">
         <i class="fa-solid fa-xl fa-triangle-exclamation"></i>
         <strong>{{ $t(hermesKmsGuide.title) }}</strong>
@@ -626,12 +646,12 @@ const validateFallbackMode = (event: Event) => {
       <p class="small mb-0">{{ $t('config.hermes_kms_boot_hint') }}</p>
     </div>
 
-    <div class="alert alert-info small" v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms'">
+    <div class="alert alert-info small" v-if="platform === 'linux' && kmsBackendShown">
       {{ $t('config.hermes_kms_experimental_note') }}
     </div>
 
     <div class="alert alert-warning small"
-         v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms' && hermesKmsSharedMultiOutputEnabled && isolatedVirtualDisplayEnabled">
+         v-if="platform === 'linux' && kmsBackendShown && hermesKmsSharedMultiOutputEnabled && isolatedVirtualDisplayEnabled">
       {{ $t('config.hermes_kms_multi_output_isolated_warning') }}
     </div>
 
@@ -680,11 +700,11 @@ const validateFallbackMode = (event: Event) => {
       <div v-if="clipboardMessage" class="small mt-2" :class="clipboardInstallError ? 'text-danger' : 'text-success'">{{ clipboardMessage }}</div>
     </section>
 
-    <div v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && config.isolated_virtual_display_option && !evdiInfo.exclusiveLayoutSupported" class="alert alert-warning mt-3">
+    <div v-if="platform === 'linux' && evdiBackendShown && config.isolated_virtual_display_option && !evdiInfo.exclusiveLayoutSupported" class="alert alert-warning mt-3">
       <i class="fa-solid fa-triangle-exclamation me-2"></i>{{ $t('config.evdi_exclusive_layout_unavailable') }}
     </div>
 
-    <div class="alert alert-warning" v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && evdiState !== 'ready'">
+    <div class="alert alert-warning" v-if="platform === 'linux' && evdiBackendShown && evdiState !== 'ready'">
       <div class="d-flex gap-2 align-items-center mb-2">
         <i class="fa-solid fa-xl fa-triangle-exclamation"></i>
         <strong>{{ $t(evdiGuide.title) }}</strong>

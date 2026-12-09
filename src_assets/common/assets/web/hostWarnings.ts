@@ -48,13 +48,27 @@ export function hostWarnings(config: unknown): HostWarning[] {
   const hermesKmsInfo = asObject(c.hermesKmsInfo);
   const clipboardInfo = asObject(c.clipboardInfo);
   const preloginInfo = asObject(c.preloginInfo);
-  const backend = c.virtual_display_backend;
+  const backendInfo = asObject(c.virtualDisplayBackendInfo);
+  // The backend in use, with auto resolved by the server. The file's value is
+  // absent whenever it is the default, so it is only the fallback.
+  const backend = typeof backendInfo.active === 'string' ? backendInfo.active : c.virtual_display_backend;
   // Only the EVDI backend gets EVDI's readiness warnings. Treating
   // "not hermes_kms" as EVDI meant a host configured for no virtual-display
   // device at all was told to go install one, and every remedy it was
   // offered was a no-op there.
   const evdiBackendActive = c.platform === 'linux' && backend === 'evdi';
   const hermesKmsBackendActive = c.platform === 'linux' && backend === 'hermes_kms';
+
+  if (c.platform === 'linux' && backendInfo.automatic === true && backend === 'none') {
+    warnings.push({
+      id: 'virtual-display-auto-none',
+      level: 'warning',
+      title: 'No virtual-display driver is ready',
+      message: `The virtual display backend is set to Automatic, and neither Hermes-KMS nor EVDI is ready${typeof backendInfo.reason === 'string' ? `: ${backendInfo.reason}` : '.'} Apps set to create a virtual display will not start. The Audio/Video tab has install guides for both.`,
+      href: './config#Audio/Video',
+      action: 'Open Audio/Video settings',
+    });
+  }
 
   if (evdiBackendActive && evdiInfo.diagnostic && evdiInfo.diagnostic !== 'ready') {
     warnings.push({

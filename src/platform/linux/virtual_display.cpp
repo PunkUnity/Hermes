@@ -66,7 +66,9 @@
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/utility.h"
+#include "src/video.h"
 #include "virtual_display.h"
+#include "virtual_display_backend.h"
 #include "window_placement.h"
 #ifdef HERMES_BUILD_WAYLAND
   #include "wayland.h"
@@ -505,6 +507,12 @@ namespace VDISPLAY {
   };
 
   /**
+   * @brief The device backend the setting resolves to; `auto` is decided from
+   *        what the host has installed. Defined once the probes it needs are.
+   */
+  static backend_selection::selection_t current_selection();
+
+  /**
    * @brief Which mechanism creates the virtual display for this session.
    *
    * The configured backend names a *DRM device* - EVDI or Hermes-KMS - and both
@@ -529,7 +537,15 @@ namespace VDISPLAY {
     if (sessionCompositor() == compositor_e::hyprland) {
       return VirtualDisplayBackend::HYPRLAND_HEADLESS;
     }
-    return config::video.virtual_display_backend == "hermes_kms" ? VirtualDisplayBackend::HERMES_KMS : VirtualDisplayBackend::EVDI;
+    switch (current_selection().backend) {
+      case backend_selection::backend_e::hermes_kms:
+        return VirtualDisplayBackend::HERMES_KMS;
+      case backend_selection::backend_e::evdi:
+        return VirtualDisplayBackend::EVDI;
+      case backend_selection::backend_e::none:
+        break;
+    }
+    return VirtualDisplayBackend::NONE;
   }
 
   static const char *backend_name(VirtualDisplayBackend backend) {
@@ -2090,6 +2106,21 @@ namespace VDISPLAY {
 
   }  // namespace
 
+  hermes_kms_capture_e hermesKmsCapturePath(std::string_view encoder, bool forced_cpu_copy) {
+    if (encoder == "nvenc") {
+      return hermes_kms_capture_e::cpu_copy;
+    }
+    if (encoder == "vaapi") {
+      return forced_cpu_copy ? hermes_kms_capture_e::cpu_copy : hermes_kms_capture_e::zero_copy;
+    }
+    return encoder.empty() ? hermes_kms_capture_e::unknown : hermes_kms_capture_e::unsupported;
+  }
+
+  bool hermesKmsCpuCopyForced() {
+    const char *value = std::getenv("HERMES_KMS_FORCE_CPU_COPY");
+    return value && std::string_view {value} == "1";
+  }
+
   std::vector<FeatureReport> assessSession(const SessionFacts &facts) {
     std::vector<FeatureReport> reports;
     const auto add = [&reports](feature_e feature, readiness_e readiness, std::string detail, std::string remediation = {}) {
@@ -2296,8 +2327,49 @@ namespace VDISPLAY {
     }
 
     // --- zero-copy capture ---------------------------------------------------
+    // The driver hands out DMA-BUFs either way; whether a copy follows is the
+    // encoder's side of it, so "ready" is claimed only where VAAPI imports.
     if (facts.hermes_kms_present) {
-      add(feature_e::zero_copy_capture, readiness_e::ready, "Captured as DMA-BUF over the Hermes-KMS render node.");
+      switch (hermesKmsCapturePath(facts.encoder, facts.hermes_kms_forced_cpu_copy)) {
+        case hermes_kms_capture_e::zero_copy:
+          add(feature_e::zero_copy_capture, readiness_e::ready, "Captured as DMA-BUF over the Hermes-KMS render node and imported by VAAPI with no copy.");
+          break;
+        case hermes_kms_capture_e::cpu_copy:
+          if (facts.hermes_kms_forced_cpu_copy && facts.encoder != "nvenc") {
+            add(
+              feature_e::zero_copy_capture,
+              readiness_e::degraded,
+              "HERMES_KMS_FORCE_CPU_COPY=1 sends Hermes-KMS frames through one CPU copy each.",
+              "Unset HERMES_KMS_FORCE_CPU_COPY to let VAAPI import them directly."
+            );
+          } else {
+            add(
+              feature_e::zero_copy_capture,
+              readiness_e::degraded,
+              "Hermes-KMS hands over each frame as a DMA-BUF, but NVENC cannot import these system-memory "
+              "buffers, so every frame takes one CPU copy before it is uploaded to CUDA. Expect more CPU use "
+              "and latency than on AMD or Intel at high resolutions and frame rates.",
+              "No setting removes the copy yet; a zero-copy NVIDIA path is being worked on."
+            );
+          }
+          break;
+        case hermes_kms_capture_e::unsupported:
+          add(
+            feature_e::zero_copy_capture,
+            readiness_e::unavailable,
+            "Hermes-KMS capture needs a VAAPI or NVENC encoder; the selected encoder (" + facts.encoder + ") cannot take its frames.",
+            "Select a VAAPI or NVENC encoder."
+          );
+          break;
+        case hermes_kms_capture_e::unknown:
+          add(
+            feature_e::zero_copy_capture,
+            readiness_e::unknown,
+            "Captured as DMA-BUF over the Hermes-KMS render node. Whether a copy follows depends on the encoder "
+            "(VAAPI imports it, NVENC copies it once), and none has been probed yet."
+          );
+          break;
+      }
     } else if (facts.x11) {
       add(feature_e::zero_copy_capture, readiness_e::degraded, "X11 capture goes through a CPU copy.");
     } else if (facts.linux_dmabuf && (facts.screencopy || facts.image_copy_capture)) {
@@ -6180,6 +6252,8 @@ namespace VDISPLAY {
     facts.hermes_kms_multi_device = hermes_kms.multi_device_capable;
     facts.drm_seat_isolation = hermesKmsSeatIsolationActive();
     facts.isolated_sessions_requested = config::video.hermes_kms_isolated_sessions;
+    facts.encoder = video::get_encoder_status().encoder;
+    facts.hermes_kms_forced_cpu_copy = hermesKmsCpuCopyForced();
 
     return facts;
   }
@@ -6388,6 +6462,140 @@ namespace VDISPLAY {
     }
 
     return status;
+  }
+
+  // ============================================================================
+  // Backend selection
+  // ============================================================================
+
+  /** Why Hermes-KMS is not ready, in a clause short enough for one log line. */
+  static std::string hermes_kms_not_ready_clause() {
+    switch (getHermesKmsDiagnostic()) {
+      case HERMES_KMS_DIAGNOSTIC::MODULE_NOT_INSTALLED:
+        return "Hermes-KMS is not installed for the running kernel";
+      case HERMES_KMS_DIAGNOSTIC::DKMS_BUILD_FAILED:
+        return "Hermes-KMS failed to build for the running kernel";
+      case HERMES_KMS_DIAGNOSTIC::MODULE_NOT_LOADED:
+        return "Hermes-KMS is installed but not loaded";
+      case HERMES_KMS_DIAGNOSTIC::UAPI_TOO_OLD:
+        return "the loaded Hermes-KMS is older than this Hermes needs (interface " +
+               std::to_string(hermes_kms::required_uapi_version()) + ")";
+      case HERMES_KMS_DIAGNOSTIC::MISSING_CAPABILITIES:
+        return "the loaded Hermes-KMS lacks capabilities this configuration needs";
+      case HERMES_KMS_DIAGNOSTIC::DEVICE_NODE_MISSING:
+        return "Hermes-KMS is loaded but created no device";
+      case HERMES_KMS_DIAGNOSTIC::NO_ACCESS:
+        return "Hermes-KMS is loaded but Hermes may not open its render node";
+      case HERMES_KMS_DIAGNOSTIC::READY:
+        break;
+    }
+    // The diagnostic probe found a usable device and opening one still
+    // failed, for instance because the node went away in between.
+    return "no Hermes-KMS device could be opened";
+  }
+
+  /** Observe what `auto` chooses between. Opens nothing it keeps. */
+  static backend_selection::facts_t observe_backends() {
+    backend_selection::facts_t facts;
+    facts.hermes_kms_ready = hermes_kms::available();
+    if (!facts.hermes_kms_ready) {
+      facts.hermes_kms_problem = hermes_kms_not_ready_clause();
+    }
+    const bool library = evdi_library_installed();
+    const bool module = library && check_evdi_module_loaded(false);
+    facts.evdi_ready = library && module;
+    if (!library) {
+      facts.evdi_problem = "libevdi is not installed";
+    } else if (!module) {
+      facts.evdi_problem = "the evdi module is not loaded";
+    }
+    return facts;
+  }
+
+  static backend_selection::requested_t requested_backend() {
+    const std::string variable {backend_selection::environment_variable};
+    return backend_selection::requested(config::video.virtual_display_backend, std::getenv(variable.c_str()));
+  }
+
+  // What auto last resolved to. The probe opens every render node, so it runs
+  // when the driver is opened rather than on every question about the backend.
+  static std::mutex auto_selection_mutex;
+  static std::optional<backend_selection::selection_t> auto_selection;
+
+  /** Probe again and remember what auto picks. */
+  static backend_selection::selection_t refresh_auto_selection() {
+    auto selection = backend_selection::select("auto", observe_backends());
+    std::lock_guard lock {auto_selection_mutex};
+    auto_selection = selection;
+    return selection;
+  }
+
+  static backend_selection::selection_t cached_auto_selection() {
+    {
+      std::lock_guard lock {auto_selection_mutex};
+      if (auto_selection) {
+        return *auto_selection;
+      }
+    }
+    return refresh_auto_selection();
+  }
+
+  static backend_selection::selection_t current_selection() {
+    const auto requested = requested_backend();
+    // An explicit value needs no probe and must not pay for one: it means
+    // what it always meant whatever is installed.
+    if (requested.value != "auto") {
+      return backend_selection::select(requested.value, {});
+    }
+    return cached_auto_selection();
+  }
+
+  BackendChoice backendChoice() {
+    const auto requested = requested_backend();
+    const auto selection = current_selection();
+    BackendChoice choice;
+    choice.requested = requested.value;
+    choice.from_environment = requested.from_environment;
+    choice.active = std::string {backend_selection::key(selection.backend)};
+    choice.automatic = selection.automatic;
+    choice.reason = selection.reason;
+    choice.auto_candidate = std::string {backend_selection::key(cached_auto_selection().backend)};
+    return choice;
+  }
+
+  bool hermesKmsBackendSelected() {
+    return current_selection().backend == backend_selection::backend_e::hermes_kms;
+  }
+
+  bool evdiBackendSelected() {
+    return current_selection().backend == backend_selection::backend_e::evdi;
+  }
+
+  /** evdiSessionFallbackAvailable() for a caller that holds vdisplay_mutex. */
+  static bool evdi_session_fallback_available_locked() {
+    return backend_selection::session_may_fall_back_to_evdi(current_selection(), evdi_available);
+  }
+
+  bool evdiSessionFallbackAvailable() {
+    std::lock_guard<std::mutex> lock(vdisplay_mutex);
+    return evdi_session_fallback_available_locked();
+  }
+
+  static std::mutex evdi_session_fallback_mutex;
+  static std::string last_evdi_session_fallback;
+
+  void noteEvdiSessionFallback(const std::string &why) {
+    const auto note = "A session's Hermes-KMS output did not come up (" + why +
+                      "), so virtual_display_backend = auto streamed that session on EVDI instead, "
+                      "without HDR10 or zero-copy capture.";
+    BOOST_LOG(warning) << "[VDISPLAY] " << note;
+    std::lock_guard lock {evdi_session_fallback_mutex};
+    last_evdi_session_fallback = note;
+  }
+
+  std::string lastEvdiSessionFallback() {
+    std::lock_guard lock {evdi_session_fallback_mutex};
+    return last_evdi_session_fallback;
   }
 
   // ============================================================================
@@ -6858,18 +7066,34 @@ namespace VDISPLAY {
       return driver_status;
     }
 
+    // auto is decided again on every open, so a driver installed or loaded
+    // since the last attempt is picked up by the next session that asks.
+    const auto requested = requested_backend();
+    const auto selection = requested.value == "auto" ? refresh_auto_selection() : current_selection();
     const auto backend = selected_backend();
-    BOOST_LOG(info) << "[VDISPLAY] Initializing Linux virtual display driver with " << backend_name(backend) << " backend...";
+    BOOST_LOG(info) << "[VDISPLAY] Initializing Linux virtual display driver with " << backend_name(backend)
+                    << " backend (virtual_display_backend = " << requested.value
+                    << (requested.from_environment ? " from " + std::string {backend_selection::environment_variable} : std::string {})
+                    << (backend == VirtualDisplayBackend::HYPRLAND_HEADLESS ?
+                          std::string {"; Hyprland renders its own headless output whatever the setting"} :
+                          ": " + selection.reason)
+                    << ")";
 
     // Nothing to open, nothing to diagnose, and above all nothing to warn
     // about: a host configured for no virtual-display device is not a host with
     // a broken one. Returning before the EVDI machinery runs is what keeps it
-    // from reporting a missing library the deployment never wanted.
+    // from reporting a missing library the deployment never wanted. auto that
+    // found nothing is different: it would have used either, so say so.
     if (backend == VirtualDisplayBackend::NONE) {
       evdi_available = false;
       unload_evdi_library();
-      BOOST_LOG(info) << "[VDISPLAY] No virtual-display backend is configured; Hermes will only "
-                         "stream outputs the session already has.";
+      if (selection.automatic) {
+        BOOST_LOG(warning) << "[VDISPLAY] No virtual-display backend is ready; Hermes will only stream "
+                              "outputs the session already has. Install Hermes-KMS (or EVDI) to get virtual displays.";
+      } else {
+        BOOST_LOG(info) << "[VDISPLAY] No virtual-display backend is configured; Hermes will only "
+                           "stream outputs the session already has.";
+      }
       driver_status = DRIVER_STATUS::NOT_SUPPORTED;
       return driver_status;
     }
@@ -6878,12 +7102,29 @@ namespace VDISPLAY {
     mutter::recover_on_startup();
 
     if (backend == VirtualDisplayBackend::HERMES_KMS) {
-      evdi_available = false;
-      unload_evdi_library();
+      // auto keeps EVDI loaded beside Hermes-KMS, when it is there, so a
+      // session whose Hermes-KMS output never comes up can still stream. A
+      // host that named hermes_kms asked for Hermes-KMS only.
+      evdi_available = selection.automatic && load_evdi_library() && check_evdi_module_loaded(false);
+      if (!evdi_available) {
+        unload_evdi_library();
+      }
       if (!hermes_kms::available()) {
         BOOST_LOG(warning) << "[VDISPLAY/Hermes-KMS] Hermes-KMS is unavailable; virtual-display sessions are disabled.";
+        evdi_available = false;
+        unload_evdi_library();
         driver_status = DRIVER_STATUS::NOT_SUPPORTED;
         return driver_status;
+      }
+      if (evdi_available) {
+        BOOST_LOG(info) << "[VDISPLAY] EVDI is loaded too; a session whose Hermes-KMS output does not come up "
+                           "is retried on EVDI.";
+      }
+      if (const auto probe = hermes_kms::probe(); probe.uapi_version > hermes_kms::newest_known_uapi_version) {
+        BOOST_LOG(warning) << "[VDISPLAY/Hermes-KMS] Driver " << probe.driver_version << " speaks interface "
+                           << probe.uapi_version << ", newer than the " << hermes_kms::newest_known_uapi_version
+                           << " this Hermes was written against. It usually works; if virtual displays misbehave, "
+                              "update Hermes or install the driver release paired with this one.";
       }
 
       std::vector<std::string> boot_connectors;
@@ -6903,7 +7144,8 @@ namespace VDISPLAY {
 
       driver_status = DRIVER_STATUS::OK;
       device_open = true;
-      BOOST_LOG(info) << "[VDISPLAY/Hermes-KMS] Hermes-KMS available - experimental zero-copy virtual display supported"
+      BOOST_LOG(info) << "[VDISPLAY/Hermes-KMS] Hermes-KMS available - zero-copy virtual display supported "
+                         "(VAAPI imports each frame; NVENC takes one CPU copy)"
                       << (hermes_kms::multi_output_requested() ? " with session-scoped multi-output enabled." : ".");
       return driver_status;
     }
@@ -7101,7 +7343,8 @@ namespace VDISPLAY {
     std::optional<uid_t> session_owner_uid,
     virtual_display_layout_e layout,
     bool isolated_session,
-    bool hdr
+    bool hdr,
+    bool evdi_fallback
   ) {
     std::lock_guard<std::mutex> lifecycle_lock(vdisplay_lifecycle_mutex);
     if (!kscreen::retry_pending_restores()) {
@@ -7209,7 +7452,24 @@ namespace VDISPLAY {
 
     const auto kscreen_before = kscreen::outputs();
 
-    if (backend == VirtualDisplayBackend::HERMES_KMS) {
+    // auto picked Hermes-KMS and EVDI is loaded beside it. An isolated session
+    // is never moved: it needs its private Hermes-KMS card, and an EVDI
+    // display on the host desktop is not a stand-in for one.
+    const bool may_use_evdi_instead =
+      backend == VirtualDisplayBackend::HERMES_KMS && !isolated_session && evdi_session_fallback_available_locked();
+    bool use_evdi = backend == VirtualDisplayBackend::EVDI && evdi_available;
+    if (evdi_fallback) {
+      if (may_use_evdi_instead) {
+        use_evdi = true;
+        BOOST_LOG(info) << "[VDISPLAY] Creating this session's display on EVDI: its Hermes-KMS output did not come up.";
+      } else {
+        BOOST_LOG(error) << "[VDISPLAY] An EVDI fallback was requested, but this session cannot fall back to EVDI.";
+        return "";
+      }
+    }
+
+    std::string kms_failure;
+    if (backend == VirtualDisplayBackend::HERMES_KMS && !use_evdi) {
       vdinfo.hermes_kms_seat_managed = !isolated_session && !host_compositor_reachable();
       // KWin may restore an HDR profile as the user logs in. Keep the
       // connector SDR-only if Hermes has no compositor session to configure.
@@ -7373,7 +7633,15 @@ namespace VDISPLAY {
       }
       hermes_kms::forget_secret(session_token.data(), sizeof(session_token));
       hermes_kms::close_device(device);
-    } else if (evdi_available) {
+      if (!claimed && !adopted && may_use_evdi_instead) {
+        kms_failure = "no Hermes-KMS output could be claimed";
+        BOOST_LOG(warning) << "[VDISPLAY/Hermes-KMS] No Hermes-KMS output could be claimed for " << display_name
+                           << "; virtual_display_backend = auto retries this session on EVDI.";
+        use_evdi = true;
+      }
+    }
+
+    if (use_evdi) {
       // Create real virtual display using EVDI
       int device = find_available_evdi_device();
       if (device >= 0) {
@@ -7449,19 +7717,25 @@ namespace VDISPLAY {
     }
 
     if (!vdinfo.using_evdi && !vdinfo.using_hermes_kms) {
-      BOOST_LOG(error) << "[VDISPLAY] Failed to create a usable " << backend_name(backend) << " virtual display.";
+      BOOST_LOG(error) << "[VDISPLAY] Failed to create a usable " << (use_evdi ? "EVDI" : backend_name(backend))
+                       << " virtual display.";
       return "";
     }
 
     const bool using_evdi = vdinfo.using_evdi;
+    const bool evdi_instead_of_hermes_kms = using_evdi && backend == VirtualDisplayBackend::HERMES_KMS;
     virtual_displays.emplace(guid_str, std::move(vdinfo));
     hermes_kms::forget_secret(vdinfo.session_token.data(), sizeof(vdinfo.session_token));
     if (using_evdi) {
       start_evdi_events_thread();
     }
+    if (evdi_instead_of_hermes_kms && !kms_failure.empty()) {
+      noteEvdiSessionFallback(kms_failure);
+    }
 
     BOOST_LOG(info) << "[VDISPLAY] Virtual display created successfully: " << display_name;
-    BOOST_LOG(info) << "[VDISPLAY] Mode: " << backend_name(backend) << " (real virtual display)";
+    BOOST_LOG(info) << "[VDISPLAY] Mode: " << (using_evdi ? "EVDI" : backend_name(backend)) << " (real virtual display"
+                    << (evdi_instead_of_hermes_kms ? ", standing in for Hermes-KMS for this session)" : ")");
 
     return display_name;
   }
@@ -8456,7 +8730,9 @@ namespace VDISPLAY {
   }
 
   bool configureVirtualDisplayHdr(const std::string &displayName, bool hdr) {
-    if (config::video.virtual_display_backend != "hermes_kms") {
+    // Asked of the display, not the setting: under auto a session can be on
+    // EVDI while the host is on Hermes-KMS, and EVDI has no colour state.
+    if (!isHermesKmsDisplay(displayName)) {
       return true;
     }
 
@@ -8710,9 +8986,47 @@ namespace VDISPLAY {
   }
 
   bool getDisplayHDRByName(const char *displayName) {
-    BOOST_LOG(debug) << "[VDISPLAY] HDR check for: " << displayName;
-    // EVDI doesn't support HDR currently
-    return false;
+    // EVDI has no colour state. A Hermes-KMS output reports the colour of the
+    // frame the compositor last committed, which is the HDR state that is
+    // actually streamed rather than what was asked for.
+    if (!displayName || !isHermesKmsDisplay(displayName)) {
+      return false;
+    }
+    const int capture_fd = hermesKmsOpenCapture(displayName);
+    if (capture_fd < 0) {
+      return false;
+    }
+    auto close_capture = util::fail_guard([capture_fd]() { ::close(capture_fd); });
+    hermes_kms::color_t color;
+    uint32_t fourcc = 0;
+    return hermesKmsCaptureColor(capture_fd, color, fourcc) && color.known() && color.pq();
+  }
+
+  std::vector<ActiveVirtualDisplay> activeVirtualDisplays() {
+    std::vector<ActiveVirtualDisplay> displays;
+    {
+      std::lock_guard<std::mutex> lock(vdisplay_mutex);
+      for (const auto &[guid, display] : virtual_displays) {
+        if (!display.active || !(display.using_hermes_kms || display.using_evdi || display.using_hyprland_headless)) {
+          continue;
+        }
+        displays.push_back({
+          .name = display.name,
+          .backend = display.using_hermes_kms ? "hermes_kms" : display.using_evdi ? "evdi" : "hyprland",
+          .width = display.width,
+          .height = display.height,
+          .fps = display.fps / 1000,
+          .hdr = false,
+        });
+      }
+    }
+    // Outside the lock: reading the colour state takes it again.
+    for (auto &display : displays) {
+      if (display.backend == "hermes_kms") {
+        display.hdr = getDisplayHDRByName(display.name.c_str());
+      }
+    }
+    return displays;
   }
 
   bool setDisplayHDRByName(const char *displayName, bool enableAdvancedColor) {

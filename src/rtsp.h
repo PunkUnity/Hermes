@@ -83,6 +83,9 @@ namespace rtsp_stream {
     // True only while the launch/RTSP handshake still owns cleanup. This is
     // cleared when ownership moves to stream::session_t.
     bool session_virtual_display_cleanup_pending = false;
+    /// auto picked Hermes-KMS, its output did not come up, and this session
+    /// streams an EVDI display instead: no Hermes-KMS colour metadata.
+    bool virtual_display_evdi_fallback = false;
     std::string display_name;
     // Experimental Linux session isolation. One Hermes process may own many
     // independent compositor/app runtimes, one for each Moonlight session.

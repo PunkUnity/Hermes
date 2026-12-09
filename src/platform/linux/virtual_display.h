@@ -188,6 +188,67 @@ namespace VDISPLAY {
   HermesKmsMetrics getHermesKmsMetrics();
 
   /**
+   * @brief The device backend this host uses, and why.
+   *
+   * `virtual_display_backend = auto` resolves here: Hermes-KMS when the driver
+   * is loaded, new enough and has every capability Hermes requires, otherwise
+   * EVDI when it is ready, otherwise none. An explicit value is reported as
+   * set. On Hyprland the compositor's own headless output is used whatever this
+   * says.
+   */
+  struct BackendChoice {
+    std::string requested;  ///< auto, evdi, hermes_kms or none, after the environment override.
+    bool from_environment {false};  ///< `requested` came from HERMES_VIRTUAL_DISPLAY_BACKEND.
+    std::string active;  ///< hermes_kms, evdi or none.
+    bool automatic {false};  ///< `active` was chosen by auto rather than named.
+    std::string reason;  ///< One sentence on why `active` was chosen.
+    /// What auto would pick on this host right now; equal to `active` under auto.
+    std::string auto_candidate;
+  };
+
+  /**
+   * @brief The backend this host uses. Cheap after the first call under auto:
+   *        the probe is repeated only when the driver is (re)opened.
+   */
+  BackendChoice backendChoice();
+
+  /** A virtual display that exists right now, whatever backend made it. */
+  struct ActiveVirtualDisplay {
+    std::string name;
+    std::string backend;  ///< hermes_kms, evdi or hyprland.
+    uint32_t width {0};
+    uint32_t height {0};
+    uint32_t fps {0};  ///< Hz.
+    bool hdr {false};  ///< The output's last frame carried PQ colour; always false off Hermes-KMS.
+  };
+
+  /** Every active virtual display, with its real HDR state. Opens a capture
+   *  descriptor per Hermes-KMS output to read it. */
+  std::vector<ActiveVirtualDisplay> activeVirtualDisplays();
+
+  /** Whether the host's virtual displays are Hermes-KMS outputs, `auto` included. */
+  bool hermesKmsBackendSelected();
+
+  /** Whether the host's virtual displays are EVDI displays, `auto` included. */
+  bool evdiBackendSelected();
+
+  /**
+   * @brief Whether a session whose Hermes-KMS output does not come up may be
+   *        retried on EVDI: auto picked Hermes-KMS and EVDI is loaded.
+   */
+  bool evdiSessionFallbackAvailable();
+
+  /**
+   * @brief Record that a session left Hermes-KMS for EVDI, for the log and the
+   *        readiness report.
+   * @param why What failed, in a clause.
+   */
+  void noteEvdiSessionFallback(const std::string &why);
+
+  /** The last session fallback to EVDI, as a sentence; empty when there was none. */
+  std::string lastEvdiSessionFallback();
+
+  /**
    * @brief Initialize the virtual display driver.
    * @return DRIVER_STATUS indicating the result of initialization.
    */
@@ -271,6 +332,9 @@ namespace VDISPLAY {
    * @param hdr Whether the client requested HDR. For an SDR stream, a
    *        Hermes-KMS output managed by the greeter or an isolated
    *        compositor is connected SDR-only when the driver supports it.
+   * @param evdi_fallback Create the display on EVDI although auto picked
+   *        Hermes-KMS, for a session whose Hermes-KMS output did not come up.
+   *        Ignored unless evdiSessionFallbackAvailable().
    * @return The name of the created virtual display, or empty string on failure.
    */
   std::string createVirtualDisplay(
@@ -283,7 +347,8 @@ namespace VDISPLAY {
     std::optional<uid_t> session_owner_uid = std::nullopt,
     virtual_display_layout_e layout = virtual_display_layout_e::extend,
     bool isolated_session = false,
-    bool hdr = false
+    bool hdr = false,
+    bool evdi_fallback = false
   );
 
   /**
@@ -430,7 +495,32 @@ namespace VDISPLAY {
     /// started outside the session sees Hyprland running and still cannot
     /// reach it - and that is a fixable configuration, not a missing feature.
     bool hyprland_control {false};
+    /// The encoder the last probe selected ("vaapi", "nvenc", "software");
+    /// empty before any probe. Decides whether a Hermes-KMS frame is imported
+    /// or copied: NVENC cannot import the driver's system-memory DMA-BUFs.
+    std::string encoder;
+    /// HERMES_KMS_FORCE_CPU_COPY=1 sends every Hermes-KMS session through the copy.
+    bool hermes_kms_forced_cpu_copy {false};
   };
+
+  /** How a Hermes-KMS frame reaches the encoder. */
+  enum class hermes_kms_capture_e {
+    zero_copy,  ///< VAAPI imports the DMA-BUF.
+    cpu_copy,  ///< Mapped and copied once per frame, then uploaded (NVENC, or forced).
+    unsupported,  ///< The encoder cannot take Hermes-KMS frames at all.
+    unknown,  ///< No encoder has been probed yet.
+  };
+
+  /**
+   * @brief The capture path kms_display() takes for @p encoder.
+   *
+   * Mirrors the decision in kmsgrab.cpp: CUDA (NVENC) always copies, VAAPI
+   * imports unless HERMES_KMS_FORCE_CPU_COPY=1, anything else is refused.
+   */
+  hermes_kms_capture_e hermesKmsCapturePath(std::string_view encoder, bool forced_cpu_copy);
+
+  /** HERMES_KMS_FORCE_CPU_COPY=1 is set in Hermes' environment. */
+  bool hermesKmsCpuCopyForced();
 
   /** Human-readable names, for logs, diagnostics and the Web UI. */
   std::string featureName(feature_e feature);

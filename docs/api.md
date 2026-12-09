@@ -207,6 +207,12 @@ Report the virtual display and physical-monitor state: which backend is in use,
 whether the physical outputs were disabled for a stream, and whether a recovery
 state file exists. Requires the `view` permission.
 
+`virtual_display` describes the first active virtual display, from any backend
+(`hermes_kms`, `evdi` or `hyprland`); `hdr` is whether its last frame carried PQ
+colour, which only a Hermes-KMS output can. `virtual_displays` lists every active
+one the same way, and `virtual_display_backend` gives the setting (`requested`),
+what it resolved to (`active`, `auto` included) and why.
+
 ### POST /api/hestia/v1/display/recover
 Restore the physical display layout after a session left it disabled. Requires
 the `launch` permission.

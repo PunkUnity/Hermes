@@ -81,6 +81,16 @@ export interface PowerInhibitorStatus {
   shutdown: boolean;
 }
 
+/** Which virtual-display backend the host uses; `auto` resolved on the server. */
+export interface VirtualDisplayBackendInfo {
+  requested?: string;
+  fromEnvironment?: boolean;
+  active?: string;
+  automatic?: boolean;
+  reason?: string;
+  autoCandidate?: string;
+}
+
 export interface ConfigurationResponse extends Configuration {
   platform: string;
   version?: string;
@@ -90,6 +100,7 @@ export interface ConfigurationResponse extends Configuration {
   evdiInfo?: EvdiStatus;
   hermesKmsDiagnostic?: string;
   hermesKmsInfo?: HermesKmsStatus;
+  virtualDisplayBackendInfo?: VirtualDisplayBackendInfo;
   clipboardInfo?: ClipboardStatus;
   powerInhibitors?: PowerInhibitorStatus;
 }

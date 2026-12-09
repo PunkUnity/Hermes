@@ -10,7 +10,7 @@ import AudioVideo from './configs/tabs/AudioVideo.vue'
 import ContainerEncoders from './configs/tabs/ContainerEncoders.vue'
 import {$tp, usePlatformI18n} from './platform-i18n'
 
-import type { ClipboardStatus, Configuration, ConfigurationResponse, EvdiStatus, HermesKmsStatus, PowerInhibitorStatus, PreparationCommand, ServerCommand } from './config-types'
+import type { ClipboardStatus, Configuration, ConfigurationResponse, EvdiStatus, HermesKmsStatus, PowerInhibitorStatus, PreparationCommand, ServerCommand, VirtualDisplayBackendInfo } from './config-types'
 
 interface ConfigurationTab {
   id: string;
@@ -31,6 +31,9 @@ const tabIcons: Record<string, string> = {
 };
 
 let fallbackDisplayModeCache = "";
+
+// Saved even when equal to the default, if the configuration file already set them.
+const preservedExplicitOptions = ["virtual_display_backend"];
 
 export default defineComponent({
   components: {
@@ -57,6 +60,9 @@ export default defineComponent({
       evdiInfo: null as EvdiStatus | null,
       hermesKmsDiagnostic: "",
       hermesKmsInfo: null as HermesKmsStatus | null,
+      virtualDisplayBackendInfo: null as VirtualDisplayBackendInfo | null,
+      // Options the configuration file set when the page loaded.
+      explicitOptions: new Set<string>(),
       clipboardInfo: null as ClipboardStatus | null,
       powerInhibitors: null as PowerInhibitorStatus | null,
       global_prep_cmd: [] as PreparationCommand[],
@@ -122,7 +128,7 @@ export default defineComponent({
             "auto_capture_sink": "enabled",
             "adapter_name": "",
             "output_name": "",
-            "virtual_display_backend": "evdi",
+            "virtual_display_backend": "auto",
             "hermes_kms_multi_output": "disabled",
             "hermes_kms_isolated_sessions": "disabled",
             "gamescope_backend": "auto",
@@ -247,13 +253,14 @@ export default defineComponent({
     })
       .then((r) => r.json())
       .then((r: ConfigurationResponse) => {
-        const { platform, evdiSetupRequired, evdiDiagnostic, evdiInfo, hermesKmsDiagnostic, hermesKmsInfo, clipboardInfo, powerInhibitors, ...editable } = r;
+        const { platform, evdiSetupRequired, evdiDiagnostic, evdiInfo, hermesKmsDiagnostic, hermesKmsInfo, virtualDisplayBackendInfo, clipboardInfo, powerInhibitors, ...editable } = r;
         this.platform = platform;
         this.evdiSetupRequired = evdiSetupRequired ?? false;
         this.evdiDiagnostic = evdiDiagnostic ?? "";
         this.evdiInfo = evdiInfo ?? null;
         this.hermesKmsDiagnostic = hermesKmsDiagnostic ?? "";
         this.hermesKmsInfo = hermesKmsInfo ?? null;
+        this.virtualDisplayBackendInfo = virtualDisplayBackendInfo ?? null;
         this.clipboardInfo = clipboardInfo ?? null;
         this.powerInhibitors = powerInhibitors ?? null;
 
@@ -262,6 +269,7 @@ export default defineComponent({
           delete editable[field];
         }
         this.config = editable;
+        this.explicitOptions = new Set(Object.keys(editable));
 
         fallbackDisplayModeCache = editable.fallback_mode || "";
 
@@ -354,6 +362,13 @@ export default defineComponent({
           // todo: add proper type checking
           if (JSON.stringify(config[optionKey]) === JSON.stringify(tab.options[optionKey])) {
             delete_value = true
+          }
+
+          // A backend the file names is a choice someone made, by hand or
+          // through the installer. Dropping it because it matches today's
+          // default would hand that host to whatever a later default is.
+          if (preservedExplicitOptions.includes(optionKey) && this.explicitOptions.has(optionKey)) {
+            delete_value = false
           }
 
           if (delete_value) {
@@ -500,6 +515,7 @@ export default defineComponent({
           :evdi-info="evdiInfo"
           :hermes-kms-diagnostic="hermesKmsDiagnostic"
           :hermes-kms-info="hermesKmsInfo"
+          :virtual-display-backend-info="virtualDisplayBackendInfo"
         >
         </audio-video>
 

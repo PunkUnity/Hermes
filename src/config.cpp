@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -25,6 +26,7 @@
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "platform/linux/virtual_display_backend.h"
 #include "rtsp.h"
 #include "video.h"
 #include "utility.h"
@@ -194,7 +196,7 @@ namespace config {
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
-    "evdi"s,  // virtual_display_backend
+    "auto"s,  // virtual_display_backend
     false,  // hermes_kms_multi_output
     false,  // hermes_kms_isolated_sessions
     "auto"s,  // gamescope_backend
@@ -427,6 +429,7 @@ namespace config {
       "vdisplayStatus",
       "version",
       "version_commit",
+      "virtualDisplayBackendInfo",
     };
     return keys;
   }
@@ -913,7 +916,7 @@ namespace config {
     string_f(vars, "encoder", video.encoder);
     string_f(vars, "adapter_name", video.adapter_name);
     string_f(vars, "output_name", video.output_name);
-    string_restricted_f(vars, "virtual_display_backend", video.virtual_display_backend, {"evdi"sv, "hermes_kms"sv, "none"sv, "headless"sv});
+    string_restricted_f(vars, "virtual_display_backend", video.virtual_display_backend, {"auto"sv, "evdi"sv, "hermes_kms"sv, "none"sv, "headless"sv});
     // The container image wrote "headless" for the wlroots-headless fallback
     // before there was a value for "this host has no virtual-display device".
     // It was never accepted, so those installs silently ran as EVDI and were
@@ -921,6 +924,23 @@ namespace config {
     // one name the rest of Hermes has to know.
     if (video.virtual_display_backend == "headless") {
       video.virtual_display_backend = "none";
+    }
+    // The support kill switch: moves a host off a backend without touching a
+    // file the web UI rewrites. It wins over the file, and says so.
+    {
+      namespace selection = VDISPLAY::backend_selection;
+      const std::string variable {selection::environment_variable};
+      const auto requested = selection::requested(video.virtual_display_backend, std::getenv(variable.c_str()));
+      if (requested.from_environment) {
+        if (requested.value != video.virtual_display_backend) {
+          BOOST_LOG(info) << variable << '=' << requested.value << " overrides virtual_display_backend = "
+                          << video.virtual_display_backend;
+        }
+        video.virtual_display_backend = requested.value;
+      } else if (!requested.ignored_environment.empty()) {
+        BOOST_LOG(warning) << variable << '=' << requested.ignored_environment
+                           << " is not a virtual-display backend (auto, evdi, hermes_kms or none); ignoring it.";
+      }
     }
     bool_f(vars, "hermes_kms_multi_output", video.hermes_kms_multi_output);
     bool_f(vars, "hermes_kms_isolated_sessions", video.hermes_kms_isolated_sessions);

@@ -453,11 +453,12 @@ A zero-copy NVIDIA path is being explored in
 
 ## Virtual display backends
 
-`virtual_display_backend` selects one. EVDI is the default; Hermes-KMS is
-opt-in and labeled experimental for now, and is expected to become the default
-once it leaves that status.
+`virtual_display_backend` selects one. The default, `auto`, uses Hermes-KMS
+when its driver is loaded and ready and EVDI otherwise; set `evdi` or
+`hermes_kms` to pin one. Hermes-KMS is beta on NVIDIA, where NVENC takes one CPU
+copy of each frame.
 
-### Hermes-KMS (experimental, opt-in)
+### Hermes-KMS
 
 A purpose-built DRM/KMS driver. The compositor owns the card and scans out the
 desktop; Hermes opens its **render node** read-only and pulls each frame as a
