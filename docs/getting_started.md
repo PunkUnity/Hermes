@@ -457,6 +457,16 @@ remove the account from `hermes-kms-prelogin`, then reboot.
   it back for the login screen within about ten seconds. The restart after
   the last client leaves has been run on real hardware; the watchdog path and
   the logout, in a virtual machine only.
+- **A pre-login Hermes that is stopped at login asks its clients to
+  reconnect.** Some setups run the login-screen Hermes as a unit of its own
+  that `hermes.service` conflicts with, so logging in stops it while the
+  session's Hermes starts. Before ending its streams, a Hermes that started
+  with nobody logged in and is stopping once someone has sends a handoff
+  notice (see "Control stream extensions" in [api.md](api.md)). Hestia RS
+  then waits for the session's Hermes and starts the same app again, which
+  takes the few seconds that Hermes needs to start; other clients see the
+  stream end as before and can reconnect by hand. Stopping it at the login
+  screen, with nobody logged in, ends streams as usual.
 - **Encoders are not probed until the first session.** Until then the host
   reports H.264 only. In the test the first connection still negotiated HEVC;
   a client that decides from that report alone may start in H.264 once.

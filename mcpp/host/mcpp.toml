@@ -29,6 +29,7 @@ sources = [
     "../../src/process.cpp",
     "../../src/rswrapper.c",
     "../../src/rtsp.cpp",
+    "../../src/session_handoff.cpp",
     "../../src/stat_trackers.cpp",
     "../../src/stream.cpp",
     "../../src/system_tray.cpp",
