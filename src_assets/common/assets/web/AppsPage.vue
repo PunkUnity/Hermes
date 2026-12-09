@@ -382,7 +382,7 @@ export default defineComponent({
         .then((r) => r.json())
         .then((r) => {
           if (!r.status) {
-            alert("apps.close_failed")
+            alert(this.$t('apps.close_failed'))
           }
         })
         .finally(() => {
