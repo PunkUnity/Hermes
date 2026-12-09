@@ -23,6 +23,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 - Apply the udev rules, load uinput and uhid, and create the hermes-session group when the .deb or .rpm is installed, so virtual input works without a reboot.
 - Keep device names that contain parentheses, such as "Steam Deck (OLED)", when Hermes restarts. Devices with the same name are still told apart with " (2)", " (3)" and so on.
 - Keep pairing, the web UI and streaming available over both IPv4 and IPv6 when Linux defaults IPv6 sockets to IPv6-only (#195).
+- Wake the desktop and wait once more when a new Hermes-KMS display has not shown the requested HDR or SDR frame in time, instead of failing the first launch after the host sat idle with "The virtual display could not apply the requested HDR/SDR mode".
 - Answer a client's app artwork request with a 404 or 500 when the image is missing or can't be read, instead of a 200 reply with an invalid length and no image.
 - Allow touch and keyboard reordering of apps and make it possible to drop an app at either end of the list.
 - Keep a requested SDR stream in SDR when the login screen hands a Hermes-KMS display to KDE Plasma.
