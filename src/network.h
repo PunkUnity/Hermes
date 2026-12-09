@@ -48,7 +48,7 @@ namespace net {
   };
 
   // Call after opening the socket and before binding its wildcard address.
-  void configure_listener(af_e af, int socket, boost::system::error_code &ec);
+  void configure_listener(af_e af, boost::asio::ip::udp::socket::native_handle_type socket, boost::system::error_code &ec);
 
   net_e from_enum_string(const std::string_view &view);
   std::string_view to_enum_string(net_e net);
@@ -62,6 +62,9 @@ namespace net {
    * @return The network type.
    */
   net_e from_address(const std::string_view &view);
+
+  /** Apply WAN approval to the peer of a certificate-authenticated client. */
+  bool paired_client_origin_allowed(bool allow_direct_internet, const boost::asio::ip::address &peer);
 
   /**
    * @brief Classify an address against the given interface subnets.
@@ -162,6 +165,9 @@ namespace net {
    * @return The WAN or LAN encryption mode, based on the provided address.
    */
   int encryption_mode_for_address(boost::asio::ip::address address);
+
+  // Empty when the host policy permits the media requested in RTSP ANNOUNCE.
+  std::string_view media_encryption_rejection(int mode, bool encrypted_video, bool encrypted_audio);
 
   /**
    * @brief Returns a string for use as the instance name for mDNS.

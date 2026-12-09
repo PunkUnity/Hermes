@@ -380,6 +380,8 @@ namespace platf {
   };
 
   struct encode_device_t {
+    virtual bool enable_game_hdr_mapping(std::uint16_t, std::uint16_t) { return false; }
+    std::uint16_t game_hdr_output_peak_nits {};
     virtual ~encode_device_t() = default;
 
     virtual int convert(platf::img_t &img) = 0;
@@ -396,7 +398,7 @@ namespace platf {
     std::optional<video::dolby_vision::scene_t> dolby_vision_scene;
 
     /// Enable PQ statistics for the negotiated HEVC dynamic metadata mode.
-    virtual bool enable_hevc_dynamic_metadata(bool) { return false; }
+    virtual bool enable_dynamic_hdr_metadata(bool) { return false; }
 
     int convert(platf::img_t &img) override {
       return -1;

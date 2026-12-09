@@ -70,6 +70,7 @@
 #include "process.h"
 #include "frame_limit_env.h"
 #include "httpcommon.h"
+#include "input_gamepad_state.h"
 #include "system_tray.h"
 #include "utility.h"
 #include "audio.h"
@@ -4111,6 +4112,13 @@ exec "$@"
     _env["HERMES_CLIENT_FPS"] = fps_str;
     _env["HERMES_CLIENT_HDR"] = launch_session->enable_hdr ? "true" : "false";
     _env["HERMES_CLIENT_GCMAP"] = std::to_string(launch_session->gcmap);
+    _env.erase("HERMES_INPUT_STATE_FILE");
+    if (config::input.controller && (launch_session->perm & crypto::PERM::input_controller) == crypto::PERM::input_controller) {
+      launch_session->gamepad_state = input::gamepad_state_file_t::create(launch_session->gcmap);
+      if (launch_session->gamepad_state) {
+        _env["HERMES_INPUT_STATE_FILE"] = launch_session->gamepad_state->path().string();
+      }
+    }
     _env["HERMES_CLIENT_HOST_AUDIO"] = launch_session->host_audio ? "true" : "false";
     _env["HERMES_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
     _env["HERMES_GAMESCOPE_BACKEND"] = config::video.gamescope_backend;
@@ -4642,6 +4650,7 @@ exec "$@"
     display_name.clear();
     initial_display.clear();
     mode_changed_display.clear();
+    _env.erase("HERMES_INPUT_STATE_FILE");
     _launch_session.reset();
     virtual_display = false;
     allow_client_commands = false;
@@ -4777,8 +4786,10 @@ exec "$@"
     }
 
     // check if image is in assets directory
+    // An unreadable path falls through to the checks below instead of throwing.
+    std::error_code code;
     auto full_image_path = std::filesystem::path(HERMES_ASSETS_DIR) / app_image_path;
-    if (std::filesystem::exists(full_image_path)) {
+    if (std::filesystem::exists(full_image_path, code)) {
       return full_image_path.string();
     } else if (app_image_path == "./assets/steam.png") {
       // handle old default steam image definition
@@ -4786,7 +4797,6 @@ exec "$@"
     }
 
     // check if specified image exists
-    std::error_code code;
     if (!std::filesystem::exists(app_image_path, code)) {
       // return default box image if image does not exist
       BOOST_LOG(warning) << "Couldn't find app image at path ["sv << app_image_path << ']';
@@ -5378,6 +5388,7 @@ exec "$@"
           ctx.stop_detached = app_node.value("stop-detached", true);
           ctx.limit_fps = app_node.value("limit-fps", false);
           ctx.dolby_vision_game = app_node.value("dolby-vision-game", false);
+          ctx.game_hdr_mapping = app_node.value("game-hdr-mapping", false);
           ctx.isolation_method = app_node.value("isolation-method", "default");
           if (ctx.isolation_method != "default" &&
               ctx.isolation_method != "gamescope" &&

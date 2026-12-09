@@ -489,9 +489,25 @@ namespace va {
       return 0;
     }
 
-    bool enable_hevc_dynamic_metadata(bool dolby_vision) override {
+    bool enable_game_hdr_mapping(std::uint16_t source_peak, std::uint16_t target_peak) override {
+      if (!pq_rgb10) {
+        return false;
+      }
+      game_hdr_source_peak_nits = source_peak;
+      game_hdr_output_peak_nits = target_peak;
+      return true;
+    }
+
+    void apply_colorspace() override {
+      va_t::apply_colorspace();
+      if (game_hdr_output_peak_nits) {
+        sws.apply_game_hdr_mapping(game_hdr_source_peak_nits, game_hdr_output_peak_nits);
+      }
+    }
+
+    bool enable_dynamic_hdr_metadata(bool dolby_vision) override {
       if (!pq_rgb10 || sws.in_width != sws.out_width || sws.in_height != sws.out_height) {
-        BOOST_LOG(info) << "HEVC dynamic metadata requires unscaled full-range RGB10 PQ capture on Hermes-KMS.";
+        BOOST_LOG(info) << "Dynamic HDR metadata requires unscaled full-range RGB10 PQ capture on Hermes-KMS.";
         return false;
       }
       if (!gl::ctx.VERSION_4_3) {
@@ -516,11 +532,16 @@ namespace va {
       GLint linked = GL_FALSE;
       gl::ctx.GetProgramiv(statistics_program, GL_LINK_STATUS, &linked);
       if (linked != GL_TRUE) {
+        BOOST_LOG(warning) << "Couldn't link the PQ statistics shader.";
         return false;
       }
       gl::ctx.DetachShader(statistics_program, shader);
       gl::ctx.GenBuffers(1, &statistics_buffer);
-      return statistics_buffer != 0;
+      if (statistics_buffer == 0) {
+        BOOST_LOG(warning) << "Couldn't allocate the PQ statistics buffer.";
+        return false;
+      }
+      return true;
     }
 
     void collect_pq_statistics() {
@@ -559,6 +580,7 @@ namespace va {
 
     int offset_x, offset_y;
     bool pq_rgb10 {false};
+    std::uint16_t game_hdr_source_peak_nits {};
   };
 
   /**

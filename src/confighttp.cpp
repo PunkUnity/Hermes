@@ -49,6 +49,7 @@
 #include "config.h"
 #include "confighttp.h"
 #include "crypto.h"
+#include "media_probe.h"
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -71,6 +72,7 @@
   #include "platform/linux/misc.h"
 
   #include "platform/linux/prelogin.h"
+  #include "platform/linux/stream_power_inhibitors.h"
 
 using namespace std::literals;
 
@@ -1020,6 +1022,54 @@ namespace confighttp {
     send_web_page(response, request, "troubleshooting.html");
   }
 
+  static void send_web_asset_error(resp_https_t response, const fs::path &path) {
+    BOOST_LOG(error) << "Couldn't serve Web UI asset: " << path;
+    response->write(
+      SimpleWeb::StatusCode::server_error_internal_server_error,
+      "Unable to read Web UI asset.",
+      {{"Content-Type", "text/plain; charset=utf-8"}, {"X-Frame-Options", "DENY"}, {"Content-Security-Policy", "frame-ancestors 'none';"}}
+    );
+  }
+
+  /**
+   * @brief Serve a packaged asset with a complete body or an HTTP error.
+   */
+  static void send_web_asset(
+    resp_https_t response,
+    req_https_t request,
+    const fs::path &path,
+    const std::string &content_type
+  ) {
+    std::error_code status_error;
+    const auto status = fs::status(path, status_error);
+    if (status.type() == fs::file_type::not_found) {
+      not_found(response, request);
+      return;
+    }
+
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("X-Frame-Options", "DENY");
+    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+
+    std::ifstream in;
+    if (!status_error && fs::is_regular_file(status)) {
+      in.open(path, std::ios::binary);
+    }
+    // Read before writing headers so a read error cannot send a malformed 200.
+    std::string body;
+    char buffer[8192];
+    while (in.read(buffer, sizeof(buffer))) {
+      body.append(buffer, sizeof(buffer));
+    }
+    if (!in.is_open() || in.bad() || !in.eof()) {
+      send_web_asset_error(response, path);
+      return;
+    }
+    body.append(buffer, in.gcount());
+    headers.emplace("Content-Type", content_type);
+    response->write(SimpleWeb::StatusCode::success_ok, body, headers);
+  }
+
   /**
    * @brief Get the favicon image.
    * @param response The HTTP response object.
@@ -1028,12 +1078,7 @@ namespace confighttp {
   void getFaviconImage(resp_https_t response, req_https_t request) {
     print_req(request);
 
-    std::ifstream in(WEB_DIR "images/hermes.ico", std::ios::binary);
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "image/x-icon");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+    send_web_asset(response, request, WEB_DIR "images/hermes.ico", "image/x-icon");
   }
 
   /**
@@ -1041,18 +1086,12 @@ namespace confighttp {
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
-   * @todo combine function with getFaviconImage and possibly getNodeModules
    * @todo use mime_types map
    */
   void getHermesLogoImage(resp_https_t response, req_https_t request) {
     print_req(request);
 
-    std::ifstream in(WEB_DIR "images/logo-hermes-45.png", std::ios::binary);
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "image/png");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+    send_web_asset(response, request, WEB_DIR "images/logo-hermes-45.png", "image/png");
   }
 
   /**
@@ -1063,7 +1102,7 @@ namespace confighttp {
    */
   bool isChildPath(fs::path const &base, fs::path const &query) {
     auto relPath = fs::relative(base, query);
-    return *(relPath.begin()) != fs::path("..");
+    return !relPath.empty() && *relPath.begin() != fs::path("..");
   }
 
   /**
@@ -1071,7 +1110,7 @@ namespace confighttp {
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    */
-  void getNodeModules(resp_https_t response, req_https_t request) {
+  void getNodeModules(resp_https_t response, req_https_t request) try {
     print_req(request);
 
     fs::path webDirPath(WEB_DIR);
@@ -1100,12 +1139,9 @@ namespace confighttp {
       bad_request(response, request);
       return;
     }
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", mimeType->second);
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    std::ifstream in(filePath.string(), std::ios::binary);
-    response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+    send_web_asset(response, request, filePath, mimeType->second);
+  } catch (const fs::filesystem_error &error) {
+    send_web_asset_error(response, error.path1());
   }
 
   /**
@@ -1517,7 +1553,8 @@ namespace confighttp {
    *   "display_mode": "1920x1080x59.94",
    *   "do": [ { "cmd": "<command>", "elevated": false }, ... ],
    *   "undo": [ { "cmd": "<command>", "elevated": false }, ... ],
-   *   "perm": <uint32_t>
+   *   "perm": <uint32_t>,
+   *   "allow_direct_internet": false
    * }
    * @endcode
    */
@@ -1539,6 +1576,10 @@ namespace confighttp {
       bool enable_legacy_ordering = input_tree.value("enable_legacy_ordering", true);
       bool allow_client_commands = input_tree.value("allow_client_commands", true);
       bool always_use_virtual_display = input_tree.value("always_use_virtual_display", false);
+      std::optional<bool> allow_direct_internet;
+      if (input_tree.contains("allow_direct_internet")) {
+        allow_direct_internet = input_tree.at("allow_direct_internet").get<bool>();
+      }
       auto do_cmds = nvhttp::extract_command_entries(input_tree, "do");
       auto undo_cmds = nvhttp::extract_command_entries(input_tree, "undo");
       auto perm = static_cast<crypto::PERM>(input_tree.value("perm", static_cast<uint32_t>(crypto::PERM::_no)) & static_cast<uint32_t>(crypto::PERM::_all));
@@ -1551,7 +1592,8 @@ namespace confighttp {
         perm,
         enable_legacy_ordering,
         allow_client_commands,
-        always_use_virtual_display
+        always_use_virtual_display,
+        allow_direct_internet
       );
       send_response(response, output_tree);
     } catch (std::exception &e) {
@@ -1636,6 +1678,12 @@ namespace confighttp {
     output_tree["hermesKmsDiagnostic"] = output_tree["hermesKmsInfo"]["diagnostic"];
     output_tree["clipboardInfo"] = clipboard_status_json();
     output_tree["preloginInfo"] = prelogin_status_json();
+    const auto power = platf::stream_power_inhibitor_status();
+    output_tree["powerInhibitors"] = {
+      {"supported", power.supported},
+      {"sleepIdle", power.sleep_idle},
+      {"shutdown", power.shutdown},
+    };
     return output_tree;
   }
 
@@ -1764,10 +1812,22 @@ namespace confighttp {
     response->write(status, output.dump(), headers);
   }
 
-  bool authenticate_hestia_client(resp_https_t response, req_https_t request, crypto::PERM permission, const char *operation) {
+  std::shared_ptr<crypto::named_cert_t> authenticate_hestia_paired_client(const resp_https_t &response, const req_https_t &request) {
     auto client = std::static_pointer_cast<crypto::named_cert_t>(request->userp);
     if (!client) {
       send_hestia_error(response, SimpleWeb::StatusCode::client_error_unauthorized, "unauthorized", "A paired client certificate is required");
+      return {};
+    }
+    if (!net::paired_client_origin_allowed(client->allow_direct_internet.load(), request->remote_endpoint().address())) {
+      send_hestia_error(response, SimpleWeb::StatusCode::client_error_forbidden, "wan_access_disabled", "Direct Internet connections are disabled for this device in Hermes Device Management.");
+      return {};
+    }
+    return client;
+  }
+
+  bool authenticate_hestia_client(resp_https_t response, req_https_t request, crypto::PERM permission, const char *operation) {
+    auto client = authenticate_hestia_paired_client(response, request);
+    if (!client) {
       return false;
     }
 
@@ -1780,12 +1840,45 @@ namespace confighttp {
     return true;
   }
 
-  std::shared_ptr<crypto::named_cert_t> authenticate_hestia_paired_client(resp_https_t response, req_https_t request) {
-    auto client = std::static_pointer_cast<crypto::named_cert_t>(request->userp);
-    if (!client) {
-      send_hestia_error(response, SimpleWeb::StatusCode::client_error_unauthorized, "unauthorized", "A paired client certificate is required");
+  void start_hestia_media_probe(resp_https_t response, req_https_t request) {
+    if (!authenticate_hestia_client(response, request, crypto::PERM::launch, "media probe")) {
+      return;
     }
-    return client;
+    using SimpleWeb::StatusCode;
+    const auto body = request->content.string();
+    try {
+      const auto input = body.size() <= 256 ? nlohmann::json::parse(body) : nlohmann::json {};
+      if (!input.is_object() || !input.contains("bitrate_kbps") || !input["bitrate_kbps"].is_number_unsigned() ||
+          !input.contains("packet_size") || !input["packet_size"].is_number_unsigned()) {
+        send_hestia_error(response, StatusCode::client_error_bad_request, "invalid_request", "Expected bitrate_kbps and packet_size");
+        return;
+      }
+      const auto bitrate = input["bitrate_kbps"].get<std::uint64_t>();
+      const auto packet_size = input["packet_size"].get<std::uint64_t>();
+      if (bitrate < 1000 || bitrate > media_probe::max_kbps || (packet_size != 1024 && packet_size != 1392)) {
+        send_hestia_error(response, StatusCode::client_error_bad_request, "invalid_request", "Unsupported bitrate or packet size");
+        return;
+      }
+      const auto local = net::normalize_address(request->local_endpoint().address());
+      const auto peer = net::normalize_address(request->remote_endpoint().address());
+      const auto offer = media_probe::start(local, peer, bitrate, packet_size, net::map_port(media_probe::port_offset));
+      if (!offer) {
+        send_hestia_error(response, StatusCode::server_error_service_unavailable, "probe_unavailable", "UDP media probe is busy or could not bind its configured port");
+        return;
+      }
+      const std::string key {util::hex(offer->key, true).to_string_view()};
+      const nlohmann::json result {
+        {"port", offer->port},
+        {"key", key},
+        {"packets", offer->packets},
+        {"interval_ms", media_probe::interval.count()},
+      };
+      response->write(result.dump(), {{"Content-Type", "application/json"}, {"Cache-Control", "no-store"}});
+    } catch (const nlohmann::json::exception &) {
+      send_hestia_error(response, StatusCode::client_error_bad_request, "invalid_request", "Invalid media probe request");
+    } catch (const std::exception &) {
+      send_hestia_error(response, StatusCode::server_error_service_unavailable, "probe_unavailable", "Could not start the UDP media probe");
+    }
   }
 
   bool hestia_has_exact_keys(const nlohmann::json &object, const std::set<std::string> &keys) {
@@ -4476,6 +4569,7 @@ fi')CLIP";
     server.resource["^/api/hestia/v1/?$"]["GET"] = getHestiaCapabilities;
     server.resource["^/api/hestia/v1/capabilities$"]["GET"] = getHestiaCapabilities;
     server.resource["^/api/hestia/v1/session/prepare$"]["POST"] = prepare_hestia_session;
+    server.resource["^/api/hestia/v1/stream/probe$"]["POST"] = start_hestia_media_probe;
     server.resource["^/api/hestia/v1/session/stop$"]["POST"] = stop_hestia_session;
     server.resource["^/api/hestia/v1/display/status$"]["GET"] = get_hestia_display_status;
     server.resource["^/api/hestia/v1/display/recover$"]["POST"] = recover_hestia_display;

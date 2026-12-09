@@ -13,6 +13,7 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <format>
 #include <set>
 #include <unordered_map>
@@ -48,10 +49,21 @@ namespace rtsp_stream {
     return session.enable_hdr && video::hevc_hdr10plus_status() == "available";
   }
 
-  static bool can_request_hevc_dolby_vision(const launch_session_t &session) {
-    return config::video.hevc_dolby_vision && session.enable_hdr && session.dolby_vision_game &&
-           config::video.virtual_display_backend == "hermes_kms" &&
+  static bool can_request_av1_hdr10plus(const launch_session_t &session) {
+    return session.enable_hdr && video::av1_hdr10plus_status() == "available";
+  }
+
+  static bool supports_kms_hevc_hdr(const launch_session_t &session) {
+    return session.enable_hdr && config::video.virtual_display_backend == "hermes_kms" &&
            video::active_hevc_mode == 3 && video::get_encoder_status().encoder == "vaapi";
+  }
+
+  static bool can_request_hevc_dolby_vision(const launch_session_t &session) {
+    return config::video.hevc_dolby_vision && session.dolby_vision_game && supports_kms_hevc_hdr(session);
+  }
+
+  static bool can_request_game_hdr_mapping(const launch_session_t &session) {
+    return session.game_hdr_mapping && !session.input_only && supports_kms_hevc_hdr(session);
   }
 #endif
 
@@ -991,8 +1003,14 @@ namespace rtsp_stream {
     // Tell the client about our supported features
     ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
 #if defined(__linux__) && defined(HERMES_BUILD_VAAPI)
+    if (can_request_game_hdr_mapping(session)) {
+      ss << "a=x-hermes-video[0].gameHdrMapping:1\r\n";
+    }
     if (can_request_hevc_hdr10plus(session)) {
       ss << "a=x-hermes-video[0].hdr10plus:1\r\n";
+    }
+    if (can_request_av1_hdr10plus(session)) {
+      ss << "a=x-hermes-video[0].av1Hdr10Plus:1\r\n";
     }
     if (can_request_hevc_dolby_vision(session)) {
       ss << "a=x-hermes-video[0].dolbyVision81:1\r\n";
@@ -1187,6 +1205,7 @@ namespace rtsp_stream {
     args.try_emplace("x-nv-vqos[0].bitStreamFormat"sv, "0"sv);
     args.try_emplace("x-nv-video[0].dynamicRangeMode"sv, "0"sv);
     args.try_emplace("x-hermes-video[0].hdr10plus"sv, "0"sv);
+    args.try_emplace("x-hermes-video[0].av1Hdr10Plus"sv, "0"sv);
     args.try_emplace("x-hermes-video[0].dolbyVision81"sv, "0"sv);
     args.try_emplace("x-nv-aqos.packetDuration"sv, "5"sv);
     args.try_emplace("x-nv-general.useReliableUdp"sv, "1"sv);
@@ -1258,6 +1277,10 @@ namespace rtsp_stream {
       config.monitor.hevc_hdr10plus = can_request_hevc_hdr10plus(session) &&
                                      config.monitor.videoFormat == 1 && config.monitor.dynamicRange == 1 &&
                                      config.monitor.chromaSamplingType == 0 && args.at("x-hermes-video[0].hdr10plus"sv) == "1"sv;
+      config.monitor.av1_hdr10plus = can_request_av1_hdr10plus(session) &&
+                                    config.monitor.videoFormat == 2 && config.monitor.dynamicRange == 1 &&
+                                    config.monitor.chromaSamplingType == 0 && (config.monitor.encoderCscMode & 1) == 0 &&
+                                    args.at("x-hermes-video[0].av1Hdr10Plus"sv) == "1"sv;
       // The Profile 8.1 RPU mapping describes a limited-range base layer.
       config.monitor.hevc_dolby_vision = can_request_hevc_dolby_vision(session) &&
                                         config.monitor.videoFormat == 1 && config.monitor.dynamicRange == 1 &&
@@ -1265,6 +1288,20 @@ namespace rtsp_stream {
                                         args.at("x-hermes-video[0].dolbyVision81"sv) == "1"sv;
       if (config.monitor.hevc_dolby_vision) {
         config.monitor.hevc_hdr10plus = false;
+      }
+      const auto target = args.find("x-hermes-video[0].gameHdrPeakNits"sv);
+      if (target != args.end() && !target->second.empty() &&
+          !config.monitor.hevc_hdr10plus && !config.monitor.hevc_dolby_vision &&
+          config.monitor.videoFormat == 1 &&
+          config.monitor.dynamicRange == 1 && config.monitor.chromaSamplingType == 0 &&
+          can_request_game_hdr_mapping(session)) {
+        const auto value = target->second;
+        const auto end = value.data() + value.size();
+        std::uint16_t peak = 0;
+        const auto [ptr, error] = std::from_chars(value.data(), end, peak);
+        if (error == std::errc {} && ptr == end && peak >= 100 && peak <= 10000) {
+          config.monitor.game_hdr_peak_nits = peak;
+        }
       }
 #endif
       config.monitor.enableIntraRefresh = util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
@@ -1413,12 +1450,18 @@ namespace rtsp_stream {
       return;
     }
 
-    // Check that any required encryption is enabled
-    auto encryption_mode = net::encryption_mode_for_address(sock.remote_endpoint().address());
-    if (encryption_mode == config::ENCRYPTION_MODE_MANDATORY &&
-        (config.encryptionFlagsEnabled & (SS_ENC_VIDEO | SS_ENC_AUDIO)) != (SS_ENC_VIDEO | SS_ENC_AUDIO)) {
-      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
+    const auto peer_address = sock.remote_endpoint().address();
+    if (session.paired_client && !net::paired_client_origin_allowed(session.paired_client->allow_direct_internet.load(), peer_address)) {
+      respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
+      return;
+    }
 
+    const auto encryption_mode = net::encryption_mode_for_address(peer_address);
+    const auto encryption_rejection = net::media_encryption_rejection(
+      encryption_mode, config.encryptionFlagsEnabled & SS_ENC_VIDEO, config.encryptionFlagsEnabled & SS_ENC_AUDIO
+    );
+    if (!encryption_rejection.empty()) {
+      BOOST_LOG(warning) << "Rejecting stream announcement: "sv << encryption_rejection;
       respond(sock, session, &option, 403, "Forbidden", req->sequenceNumber, {});
       return;
     }
@@ -1455,7 +1498,7 @@ namespace rtsp_stream {
 
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
-    if (stream::session::start(*stream_session, sock.remote_endpoint().address().to_string())) {
+    if (stream::session::start(*stream_session, peer_address.to_string())) {
       BOOST_LOG(error) << "Failed to start a streaming session"sv;
 
       server->remove(stream_session);

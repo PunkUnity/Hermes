@@ -477,6 +477,35 @@ an already-running stream.
   </tbody>
 </table>
 
+### inhibit_sleep_idle
+
+On Linux, request a systemd-logind block inhibitor for sleep and automatic idle actions
+while at least one client is streaming. This setting is independent of desktop
+screen-lock inhibition.
+
+| Default | Example |
+| --- | --- |
+| `disabled` | `inhibit_sleep_idle = enabled` |
+
+### inhibit_shutdown
+
+On Linux, request a systemd-logind block inhibitor for normal shutdown and reboot
+requests while at least one client is streaming. Enable this setting separately if
+you want to protect active streams from planned host maintenance.
+An administrator can still override the inhibitor with
+`systemctl poweroff --check-inhibitors=no`, which interrupts active streams.
+
+| Default | Example |
+| --- | --- |
+| `disabled` | `inhibit_shutdown = enabled` |
+
+Both settings use the system D-Bus and require logind and permission to acquire
+the requested inhibitor. Hermes releases its inhibitors when the last stream ends
+or Hermes exits. A failed request is logged and streaming continues. The General
+tab shows which inhibitors Hermes held when the page was loaded. Use **Save and
+Apply** to restart Hermes after changing either setting. Before maintenance,
+disconnect all streaming clients or disable shutdown protection and apply the change.
+
 ## Input
 
 ### controller
@@ -2209,6 +2238,10 @@ single-address route (`/32`, `/128`, as Tailscale does) adds nothing to it. The 
   </tbody>
 </table>
 
+### Media bandwidth test port
+
+The optional paired media bandwidth test listens on UDP `48002` during a test with the default Hermes base port. If the base port changes, the test uses the base port plus 13. Allow that UDP port from the networks where paired clients should run this test and publish it if the container uses bridge networking. The test opens it only for a short leased request and regular streams can run without this port.
+
 ### lan_encryption_mode
 
 <table>
@@ -2222,7 +2255,7 @@ is described under `origin_web_ui_allowed`).
 
 :::warning
 
-Encryption can reduce streaming performance, particularly on less powerful hosts and clients.
+Encryption can reduce streaming performance, particularly on less powerful hosts and clients. The host rejects stream requests that conflict with its policy.
 
 :::
 
@@ -2239,15 +2272,15 @@ Encryption can reduce streaming performance, particularly on less powerful hosts
     <tr>
         <td rowSpan={3}>Choices</td>
         <td>0</td>
-        <td>encryption will not be used</td>
+        <td>video encryption is disabled. Audio can still be encrypted.</td>
     </tr>
     <tr>
         <td>1</td>
-        <td>encryption will be used if the client supports it</td>
+        <td>video encryption is available at the client’s request</td>
     </tr>
     <tr>
         <td>2</td>
-        <td>encryption is mandatory and unencrypted connections are rejected</td>
+        <td>video and audio encryption are required for the stream</td>
     </tr>
   </tbody>
 </table>
@@ -2264,7 +2297,7 @@ This determines when encryption will be used when streaming over the Internet.
 
 :::warning
 
-Encryption can reduce streaming performance, particularly on less powerful hosts and clients.
+Encryption can reduce streaming performance, particularly on less powerful hosts and clients. The host rejects stream requests that conflict with its policy.
 
 :::
 
@@ -2281,15 +2314,15 @@ Encryption can reduce streaming performance, particularly on less powerful hosts
     <tr>
         <td rowSpan={3}>Choices</td>
         <td>0</td>
-        <td>encryption will not be used</td>
+        <td>video encryption is disabled. Audio can still be encrypted.</td>
     </tr>
     <tr>
         <td>1</td>
-        <td>encryption will be used if the client supports it</td>
+        <td>video encryption is available at the client’s request</td>
     </tr>
     <tr>
         <td>2</td>
-        <td>encryption is mandatory and unencrypted connections are rejected</td>
+        <td>video and audio encryption are required for the stream</td>
     </tr>
   </tbody>
 </table>
@@ -2784,12 +2817,13 @@ encoding.
 
 ### hevc_hdr10plus
 
-Enable **HEVC HDR10+ (experimental)** in the Advanced tab or set `hevc_hdr10plus = enabled`.
+Enable **HDR10+ over HEVC or AV1 (experimental)** in the Advanced tab or set `hevc_hdr10plus = enabled`. The existing key controls both codecs.
 The default is `disabled`.
-Hermes needs Linux, Hermes-KMS capture of a 10-bit PQ virtual display, VAAPI HEVC Main10 encoding and
-OpenGL 4.3 on the encoding GPU. Use the virtual display's native resolution. Select HDR and HEVC in
-Hestia. Hestia requests dynamic metadata only when the active Android display and the selected decoder
-both advertise HDR10+.
+Hermes needs Linux, Hermes-KMS capture of a 10-bit PQ virtual display, VAAPI 10-bit HEVC or AV1
+encoding, and OpenGL 4.3 on the encoding GPU. Use an unscaled virtual display. AV1 HDR10+ uses
+limited-range BT.2020 PQ and needs valid HDR10 mastering display metadata. Select **HDR10+** in Hestia
+and choose HEVC or AV1. Hestia requests dynamic metadata when the active Android display, the selected
+decoder and Hermes support the same mode.
 
 Hermes derives metadata from each captured picture and records the first HDR10+ picture in the host log.
 Hestia records the request and receipt of dynamic metadata in the stream report. An eligible HDR10

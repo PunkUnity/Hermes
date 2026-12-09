@@ -449,8 +449,8 @@ namespace video {
       replacements = std::move(other.replacements);
       sps = std::move(other.sps);
       vps = std::move(other.vps);
-      hevc_metadata_pending = std::move(other.hevc_metadata_pending);
-      hevc_metadata_sent = other.hevc_metadata_sent;
+      dynamic_hdr_metadata_pending = std::move(other.dynamic_hdr_metadata_pending);
+      dynamic_hdr_metadata_sent = other.dynamic_hdr_metadata_sent;
       dolby_mastering = other.dolby_mastering;
 
       inject = other.inject;
@@ -516,13 +516,13 @@ namespace video {
     std::unique_ptr<platf::avcodec_encode_device_t> device;
 
     std::vector<packet_raw_t::replace_t> replacements;
-    struct hevc_metadata_t {
+    struct dynamic_hdr_metadata_t {
       int64_t pts;
       std::vector<std::uint8_t> hdr10plus;
       std::optional<dolby_vision::scene_t> dolby_scene;
     };
-    std::deque<hevc_metadata_t> hevc_metadata_pending;
-    bool hevc_metadata_sent {false};
+    std::deque<dynamic_hdr_metadata_t> dynamic_hdr_metadata_pending;
+    bool dynamic_hdr_metadata_sent {false};
     dolby_vision::mastering_t dolby_mastering;
 
     cbs::nal_t sps;
@@ -871,7 +871,7 @@ namespace video {
     return encoder_status_state;
   }
 
-  std::string_view hevc_hdr10plus_status() {
+  static std::string_view hdr10plus_status([[maybe_unused]] int active_mode) {
 #if defined(__linux__) && defined(HERMES_BUILD_VAAPI)
     if (!config::video.hevc_hdr10plus) {
       return "disabled";
@@ -883,13 +883,21 @@ namespace video {
     if (!status.probed || status.encoder.empty()) {
       return "encoder_unverified";
     }
-    if (active_hevc_mode != 3 || status.encoder != "vaapi") {
+    if (active_mode != 3 || status.encoder != "vaapi") {
       return "encoder";
     }
     return "available";
 #else
     return "unsupported_build";
 #endif
+  }
+
+  std::string_view hevc_hdr10plus_status() {
+    return hdr10plus_status(active_hevc_mode);
+  }
+
+  std::string_view av1_hdr10plus_status() {
+    return hdr10plus_status(active_av1_mode);
   }
 
   // Live per-frame pipeline metrics. Accumulated over a window and averaged so
@@ -1374,14 +1382,14 @@ namespace video {
     }
     session.frame_submitted = true;
 
-    if (ctx->codec_id == AV_CODEC_ID_HEVC && ctx->color_trc == AVCOL_TRC_SMPTE2084 &&
+    if (ctx->color_trc == AVCOL_TRC_SMPTE2084 &&
         (!session.device->hdr10plus.empty() || session.device->dolby_vision_scene)) {
       // Delayed packets must use the statistics of their original input frame.
       constexpr std::size_t max_pending = 64;
-      if (session.hevc_metadata_pending.size() == max_pending) {
-        session.hevc_metadata_pending.pop_front();
+      if (session.dynamic_hdr_metadata_pending.size() == max_pending) {
+        session.dynamic_hdr_metadata_pending.pop_front();
       }
-      session.hevc_metadata_pending.push_back({frame_nr, session.device->hdr10plus, session.device->dolby_vision_scene});
+      session.dynamic_hdr_metadata_pending.push_back({frame_nr, session.device->hdr10plus, session.device->dolby_vision_scene});
     }
 
     size_t packet_bytes = 0;
@@ -1421,24 +1429,34 @@ namespace video {
         }
       }
 
-      if (!session.hevc_metadata_pending.empty() && av_packet->size > 0) {
-        auto &pending = session.hevc_metadata_pending;
-        const auto match = std::ranges::find(pending, av_packet->pts, &avcodec_encode_session_t::hevc_metadata_t::pts);
+      if (!session.dynamic_hdr_metadata_pending.empty() && av_packet->size > 0) {
+        auto &pending = session.dynamic_hdr_metadata_pending;
+        const auto match = std::ranges::find(pending, av_packet->pts, &avcodec_encode_session_t::dynamic_hdr_metadata_t::pts);
         if (match != pending.end()) {
           const auto size = static_cast<std::size_t>(av_packet->size);
           const bool dolby = match->dolby_scene.has_value();
-          const auto access_unit = dolby ?
-            dolby_vision::insert_hevc({av_packet->data, size}, *match->dolby_scene, session.dolby_mastering, av_packet->flags & AV_PKT_FLAG_KEY) :
-            hdr10plus::insert_hevc({av_packet->data, size}, match->hdr10plus);
+          std::optional<std::vector<std::uint8_t>> access_unit;
+          if (dolby) {
+            access_unit = dolby_vision::insert_hevc(
+              {av_packet->data, size}, *match->dolby_scene, session.dolby_mastering, av_packet->flags & AV_PKT_FLAG_KEY
+            );
+          } else if (ctx->codec_id == AV_CODEC_ID_AV1) {
+            access_unit = hdr10plus::insert_av1({av_packet->data, size}, match->hdr10plus);
+          } else {
+            access_unit = hdr10plus::insert_hevc({av_packet->data, size}, match->hdr10plus);
+          }
           pending.erase(match);
           if (access_unit && access_unit->size() <= std::numeric_limits<int>::max() &&
               av_grow_packet(av_packet, static_cast<int>(access_unit->size() - size)) == 0) {
             std::ranges::copy(*access_unit, av_packet->data);
-            if (!session.hevc_metadata_sent) {
-              BOOST_LOG(info) << (dolby ?
-                "Streaming HEVC Dolby Vision Profile 8.1 with Game content metadata." :
-                "Streaming HEVC HDR10+ with per-frame Profile A metadata.");
-              session.hevc_metadata_sent = true;
+            if (!session.dynamic_hdr_metadata_sent) {
+              if (dolby) {
+                BOOST_LOG(info) << "Streaming HEVC Dolby Vision Profile 8.1 with Game content metadata.";
+              } else {
+                BOOST_LOG(info) << "Streaming " << avcodec_get_name(ctx->codec_id)
+                                << " HDR10+ with per-frame Profile A metadata.";
+              }
+              session.dynamic_hdr_metadata_sent = true;
             }
           }
         }
@@ -1646,6 +1664,43 @@ namespace video {
     }
 
     return -1;
+  }
+
+  static void apply_game_hdr_metadata(SS_HDR_METADATA &metadata, std::uint16_t target_peak) {
+    if (target_peak) {
+      metadata.maxDisplayLuminance = target_peak;
+      metadata.maxContentLightLevel = std::min(metadata.maxContentLightLevel, target_peak);
+      metadata.maxFrameAverageLightLevel = std::min(metadata.maxFrameAverageLightLevel, target_peak);
+      metadata.maxFullFrameLuminance = std::min(metadata.maxFullFrameLuminance, target_peak);
+    }
+  }
+
+  static hdr_info_t prepare_hdr_info(platf::display_t &display, platf::encode_device_t &device, const config_t &config) {
+    auto hdr_info = std::make_unique<hdr_info_raw_t>(false);
+    if (!colorspace_is_hdr(device.colorspace)) {
+      return hdr_info;
+    }
+    if (!display.get_hdr_metadata(hdr_info->metadata)) {
+      BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
+      return hdr_info;
+    }
+    hdr_info->enabled = true;
+    const auto target = config.game_hdr_peak_nits;
+    const auto source = std::max(hdr_info->metadata.maxDisplayLuminance, hdr_info->metadata.maxContentLightLevel);
+    if (!target) {
+      return hdr_info;
+    }
+    if (source == 0 || source > 10000) {
+      BOOST_LOG(info) << "Game HDR tone mapping needs a valid source peak";
+    } else if (source <= target) {
+      BOOST_LOG(info) << "Game HDR source peak " << source << " nits already fits the " << target << "-nit client display";
+    } else if (device.enable_game_hdr_mapping(source, target)) {
+      apply_game_hdr_metadata(hdr_info->metadata, device.game_hdr_output_peak_nits);
+      BOOST_LOG(info) << "Applying game HDR tone mapping from " << source << " to " << target << " nits";
+    } else {
+      BOOST_LOG(info) << "Game HDR tone mapping requires PQ RGB10 capture with VA-API";
+    }
+    return hdr_info;
   }
 
   std::unique_ptr<avcodec_encode_session_t> make_avcodec_encode_session(
@@ -1966,8 +2021,9 @@ namespace video {
 
     // Attach HDR metadata to the AVFrame and reuse it for Dolby Vision Level 6.
     dolby_vision::mastering_t dolby_mastering;
+    bool has_mastering_metadata = false;
+    SS_HDR_METADATA hdr_metadata {};
     if (colorspace_is_hdr(colorspace)) {
-      SS_HDR_METADATA hdr_metadata;
       if (disp->get_hdr_metadata(hdr_metadata)) {
         if (hdr_metadata.maxDisplayLuminance > 0 && hdr_metadata.maxDisplayLuminance <= 10000) {
           dolby_mastering = {
@@ -1977,6 +2033,7 @@ namespace video {
             hdr_metadata.maxFrameAverageLightLevel
           };
         }
+        apply_game_hdr_metadata(hdr_metadata, encode_device->game_hdr_output_peak_nits);
         auto mdm = av_mastering_display_metadata_create_side_data(frame.get());
 
         mdm->display_primaries[0][0] = av_make_q(hdr_metadata.displayPrimaries[0].x, 50000);
@@ -1994,6 +2051,7 @@ namespace video {
 
         mdm->has_luminance = hdr_metadata.maxDisplayLuminance != 0 ? 1 : 0;
         mdm->has_primaries = hdr_metadata.displayPrimaries[0].x != 0 ? 1 : 0;
+        has_mastering_metadata = mdm->has_luminance && mdm->has_primaries;
 
         if (hdr_metadata.maxContentLightLevel != 0 || hdr_metadata.maxFrameAverageLightLevel != 0) {
           auto clm = av_content_light_metadata_create_side_data(frame.get());
@@ -2026,10 +2084,27 @@ namespace video {
     }
 
     encode_device_final->apply_colorspace();
-    if ((config.hevc_hdr10plus || config.hevc_dolby_vision) && !config.encoder_probe &&
-        ctx->codec_id == AV_CODEC_ID_HEVC &&
-        (!colorspace_is_hdr(colorspace) || !encode_device_final->enable_hevc_dynamic_metadata(config.hevc_dolby_vision))) {
-      BOOST_LOG(info) << "HEVC dynamic metadata is unavailable with the current capture and encoder. Streaming the base video mode.";
+    const bool hevc_dynamic_hdr = ctx->codec_id == AV_CODEC_ID_HEVC && (config.hevc_hdr10plus || config.hevc_dolby_vision);
+    const bool av1_dynamic_hdr = ctx->codec_id == AV_CODEC_ID_AV1 && config.av1_hdr10plus;
+    if (!config.encoder_probe && (hevc_dynamic_hdr || av1_dynamic_hdr)) {
+      // VA-API serializes the AV1 mastering display OBU from this frame's side data.
+      std::string_view fallback_reason;
+      if (!colorspace_is_hdr(colorspace)) {
+        fallback_reason = "capture is not HDR";
+      } else if (av1_dynamic_hdr && !has_mastering_metadata) {
+        fallback_reason = "AV1 requires mastering display primaries and peak luminance";
+        BOOST_LOG(info) << "HDR mastering display metadata: peak luminance " << hdr_metadata.maxDisplayLuminance
+                        << " nits, first primary x " << hdr_metadata.displayPrimaries[0].x << "/50000.";
+      } else if (av1_dynamic_hdr && (ctx->color_range != AVCOL_RANGE_MPEG || ctx->color_primaries != AVCOL_PRI_BT2020 ||
+                                    ctx->colorspace != AVCOL_SPC_BT2020_NCL)) {
+        fallback_reason = "AV1 requires a limited-range BT.2020 non-constant-luminance base layer";
+      } else if (!encode_device_final->enable_dynamic_hdr_metadata(config.hevc_dolby_vision)) {
+        fallback_reason = "the capture or encoder could not initialize per-frame HDR metadata";
+      }
+
+      if (!fallback_reason.empty()) {
+        BOOST_LOG(info) << "Dynamic HDR metadata is unavailable (" << fallback_reason << "). Streaming the base video mode.";
+      }
     }
 
     int64_t intra_refresh_frames = 0;
@@ -2466,15 +2541,7 @@ namespace video {
     ctx.touch_port_events->raise(make_port(disp, ctx.config));
 
     // Update client with our current HDR display state
-    hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
-    if (colorspace_is_hdr(encode_device->colorspace)) {
-      if (disp->get_hdr_metadata(hdr_info->metadata)) {
-        hdr_info->enabled = true;
-      } else {
-        BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
-      }
-    }
-    ctx.hdr_events->raise(std::move(hdr_info));
+    ctx.hdr_events->raise(prepare_hdr_info(*disp, *encode_device, ctx.config));
 
     auto session = make_encode_session(disp, encoder, ctx.config, img.width, img.height, std::move(encode_device));
     if (!session) {
@@ -2727,15 +2794,7 @@ namespace video {
       touch_port_event->raise(make_port(display.get(), config));
 
       // Update client with our current HDR display state
-      hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
-      if (colorspace_is_hdr(encode_device->colorspace)) {
-        if (display->get_hdr_metadata(hdr_info->metadata)) {
-          hdr_info->enabled = true;
-        } else {
-          BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
-        }
-      }
-      hdr_event->raise(std::move(hdr_info));
+      hdr_event->raise(prepare_hdr_info(*display, *encode_device, config));
 
       encode_run(
         frame_nr,

@@ -129,6 +129,10 @@ namespace net {
     return on_link(to_raw_address(addr), links) ? LAN : WAN;
   }
 
+  bool paired_client_origin_allowed(bool allow_direct_internet, const ip::address &peer) {
+    return allow_direct_internet || from_address(addr_to_normalized_string(peer)) != WAN;
+  }
+
   std::vector<interface_address_t> interface_addresses() {
     std::vector<interface_address_t> result;
     ifaddrs *list = nullptr;
@@ -221,6 +225,16 @@ namespace net {
     } else {
       return config::stream.wan_encryption_mode;
     }
+  }
+
+  std::string_view media_encryption_rejection(int mode, bool encrypted_video, bool encrypted_audio) {
+    if (mode == config::ENCRYPTION_MODE_NEVER && encrypted_video) {
+      return "the host disables video encryption for this connection"sv;
+    }
+    if (mode == config::ENCRYPTION_MODE_MANDATORY && (!encrypted_video || !encrypted_audio)) {
+      return "the host requires both video and audio encryption for this connection"sv;
+    }
+    return {};
   }
 
   host_t host_create(af_e af, ENetAddress &addr, std::uint16_t port, boost::system::error_code *error_out) {
@@ -318,7 +332,7 @@ namespace net {
     return true;
   }
 
-  void configure_listener(af_e af, int socket, boost::system::error_code &ec) {
+  void configure_listener(af_e af, boost::asio::ip::udp::socket::native_handle_type socket, boost::system::error_code &ec) {
     ec.clear();
     if (af == BOTH) {
       const int v6_only = 0;
