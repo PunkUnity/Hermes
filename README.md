@@ -205,15 +205,22 @@ source lives at <https://github.com/MrOz59/Hermes-KMS>.
 >
 > | Hermes | Hermes-KMS |
 > |:-------|:-----------|
-> | 0.6.0 (latest release) | the `v0.4.0` tag |
-> | nightly | `main` (recommended) or `v0.4.0` |
+> | 0.8.0 (latest release) | `v0.5.0` (recommended) or `v0.4.1` |
+> | nightly | `v0.5.0` (recommended) or `main` |
+> | 0.6.0 | the `v0.4.0` tag only |
 >
-> The driver's `main` grants the render node read-only access, which is what
-> keeps Chromium, Discord and other Electron apps from freezing when Hermes-KMS
-> registers before the real GPU. Hermes 0.6.0 still opens the node read-write,
-> so that policy refuses it with `EACCES`: stay on `v0.4.0` until you move to a
-> nightly or the next release. Both driver versions provide UAPI 14, which
-> HDR10 needs.
+> `v0.5.0` carries descriptor-handling fixes that `v0.4.1` lacks, advertises
+> HDR10 by default and adds UAPI 15, which nightlies use to give a client that
+> asked for SDR an SDR-only virtual display. Hermes 0.8.0 knows UAPI 14: with
+> `v0.5.0` its streaming preflight notes that the driver is newer, which is
+> expected. With `v0.4.1`, HDR10 needs the `hdr_enable=1 color_depth=10`
+> module options.
+>
+> Since `v0.4.1` the driver grants the render node read-only access, which is
+> what keeps Chromium, Discord and other Electron apps from freezing when
+> Hermes-KMS registers before the real GPU. Hermes 0.6.0 still opens the node
+> read-write, so that policy refuses it with `EACCES`: stay on `v0.4.0` until
+> you move to a newer Hermes.
 
 **Option A — DKMS from a clone** (any distro with `dkms` and kernel headers):
 
@@ -383,7 +390,7 @@ curl -fsSL https://raw.githubusercontent.com/MrOz59/Hermes/main/scripts/install.
 It installs Hermes for Arch/CachyOS, Ubuntu 24.04/26.04 or Fedora 43/44/45
 (Fedora 45 packages start with Hermes 0.8.0), then
 offers the matching [Hermes-KMS](#installing-the-hermes-kms-driver)
-v0.4.1 driver from its published release assets, verified against SHA-256
+v0.5.0 driver from its published release assets, verified against SHA-256
 checksums. The Fedora driver packages are `noarch` DKMS packages with generic
 dependencies, so a Fedora release without its own build uses the checksummed
 package of another Fedora release; elsewhere, where no native driver package
@@ -506,7 +513,7 @@ the same. `--yes` approves normal existing-component upgrades but never
 authorizes a downgrade or service interruption.
 
 Only components that were already installed are considered: the Hermes host,
-Hermes-KMS (pinned to its compatible v0.4.1 release), the patched Gamescope,
+Hermes-KMS (pinned to its compatible v0.5.0 release), the patched Gamescope,
 and optionally EVDI. If Hermes-KMS is present but DKMS is missing for the
 current kernel, the updater offers an **opt-in repair** using the registered
 driver source. For a driver installed from `main` by the installer, rerun the

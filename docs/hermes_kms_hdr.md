@@ -40,7 +40,8 @@ decoder support it.
 
 An installed driver update takes effect after reboot. The earlier 0.4.0 and
 0.4.1 releases need explicit `hdr_enable=1 color_depth=10` module options to
-offer HDR. A new build uses automatic depth with HDR advertisement enabled.
+offer HDR. From 0.5.0 the driver uses automatic depth with HDR advertisement
+enabled.
 Local module options can override those defaults. The older EVDI backend
 provides SDR virtual displays.
 

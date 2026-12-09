@@ -87,6 +87,7 @@ const sidebars: SidebarsConfig = {
       items: [
         kms('docs/configfs'),
         kms('docs/hdr-capture'),
+        kms('docs/compositors'),
         { type: 'ref', id: 'docs/hermes_kms_hdr' },
         { type: 'ref', id: 'docs/detached-sessions' },
       ],
@@ -99,7 +100,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Releases and roadmap',
-      items: [kms('docs/releases/v0.4.1'), kms('CHANGELOG'), kms('docs/roadmap')],
+      items: [kms('docs/releases/v0.5.0'), kms('docs/releases/v0.4.1'), kms('CHANGELOG'), kms('docs/roadmap')],
     },
   ],
   developers: [
