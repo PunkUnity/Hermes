@@ -159,7 +159,7 @@ sudo usermod -aG input $USER
 ```
 
 ### Hermes-KMS virtual display
-Hermes-KMS is opt-in (`virtual_display_backend = hermes_kms`) and labeled experimental; EVDI is the default. The
+Hermes-KMS is used by the default `virtual_display_backend = auto` when its driver is ready, or pinned with `hermes_kms`; it is labeled experimental. The
 driver has to match the Hermes build — see the pairing table in the
 [README](https://github.com/MrOz59/Hermes/blob/e1cbddf53a55578d5d750541219782fa0b29838f/README.md#installing-the-hermes-kms-driver).
 

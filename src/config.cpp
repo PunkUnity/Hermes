@@ -196,7 +196,7 @@ namespace config {
     {},  // encoder
     {},  // adapter_name
     {},  // output_name
-    "evdi"s,  // virtual_display_backend
+    "auto"s,  // virtual_display_backend
     false,  // hermes_kms_multi_output
     false,  // hermes_kms_isolated_sessions
     "auto"s,  // gamescope_backend

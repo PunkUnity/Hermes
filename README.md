@@ -130,8 +130,8 @@ driver:
 
 | Value | Backend |
 |:------|:--------|
-| `auto` | Hermes-KMS when its driver is loaded and ready, otherwise EVDI, otherwise none. The log names the backend it picked and why. |
-| `evdi` | **Default.** EVDI, the stable backend. |
+| `auto` | **Default.** Hermes-KMS when its driver is loaded and ready, otherwise EVDI, otherwise none. The log names the backend it picked and why. |
+| `evdi` | EVDI, the stable backend. Set it to stay on EVDI even with Hermes-KMS installed. |
 | `hermes_kms` | Hermes-KMS, zero-copy. Labeled experimental for now, and the only backend for the features listed below. |
 | `none` | No virtual-display device: stream an output the session already has, such as a headless compositor. `headless` is accepted as an older spelling. |
 

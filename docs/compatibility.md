@@ -453,9 +453,9 @@ A zero-copy NVIDIA path is being explored in
 
 ## Virtual display backends
 
-`virtual_display_backend` selects one. EVDI is the default; Hermes-KMS is
-opt-in and labeled experimental for now, and is expected to become the default
-once it leaves that status.
+`virtual_display_backend` selects one. The default, `auto`, uses Hermes-KMS
+when its driver is loaded and ready and EVDI otherwise; set `evdi` or
+`hermes_kms` to pin one. Hermes-KMS is labeled experimental for now.
 
 ### Hermes-KMS (experimental, opt-in)
 

@@ -1384,7 +1384,7 @@ You need to use the id value inside the parenthesis, e.g. `1`.
         <td colSpan={2}>
 
 Selects which Linux virtual-display driver Hermes uses for new virtual-display sessions:
-<code>auto</code>, <code>evdi</code> (stable default), <code>hermes_kms</code> (zero-copy,
+<code>auto</code> (default), <code>evdi</code> (stable), <code>hermes_kms</code> (zero-copy,
 experimental), or <code>none</code>.
 
 <code>auto</code> uses Hermes-KMS when its driver is loaded, offers the interface version
@@ -1413,7 +1413,7 @@ case. It also stops Hermes reporting readiness problems for a driver that host n
     </tr>
     <tr>
         <td>Default</td>
-        <td colSpan={2}>`evdi`</td>
+        <td colSpan={2}>`auto`</td>
     </tr>
     <tr>
         <td>Example</td>

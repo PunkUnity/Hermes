@@ -270,16 +270,18 @@ include compatibility information for Hermes 0.6.0.
 
 A virtual display needs a kernel module, installed separately from Hermes:
 
-- **EVDI** — the default `virtual_display_backend` and the stable backend. On
+- **EVDI** — the stable backend, and what the default `virtual_display_backend
+  = auto` uses when Hermes-KMS is not ready. On
   Arch it lives in the AUR (`paru -S evdi`), not the official repositories, so
   no package depends on it.
-- **Hermes-KMS** (zero-copy, opt-in with `virtual_display_backend = hermes_kms`,
-  labeled experimental for now) — <https://github.com/MrOz59/Hermes-KMS>,
+- **Hermes-KMS** (zero-copy, used by `auto` whenever its driver is loaded and
+  ready, or pinned with `virtual_display_backend = hermes_kms`; labeled
+  experimental for now) — <https://github.com/MrOz59/Hermes-KMS>,
   installed through DKMS. Hermes 0.6.0 needs the driver's `v0.4.0` tag; a
   nightly works with `v0.4.0` or `main`.
   [The overview](https://github.com/MrOz59/Hermes/blob/e1cbddf53a55578d5d750541219782fa0b29838f/README.md#installing-the-hermes-kms-driver) covers the
-  install and the `initial_enabled=0` module option it needs. Hermes does not
-  fall back to EVDI on its own when Hermes-KMS is selected but unavailable.
+  install and the `initial_enabled=0` module option it needs. Pinned with
+  `hermes_kms`, Hermes does not fall back to EVDI when the driver is unavailable.
 
 Several features exist only on Hermes-KMS: zero-copy capture on AMD/Intel,
 HDR10 on a virtual display, multi-output, independent sessions and streaming

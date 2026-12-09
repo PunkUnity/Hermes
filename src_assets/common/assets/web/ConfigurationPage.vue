@@ -128,7 +128,7 @@ export default defineComponent({
             "auto_capture_sink": "enabled",
             "adapter_name": "",
             "output_name": "",
-            "virtual_display_backend": "evdi",
+            "virtual_display_backend": "auto",
             "hermes_kms_multi_output": "disabled",
             "hermes_kms_isolated_sessions": "disabled",
             "gamescope_backend": "auto",
