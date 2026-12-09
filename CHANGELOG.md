@@ -21,6 +21,7 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
 - Allow touch and keyboard reordering of apps and make it possible to drop an app at either end of the list.
 - Keep a requested SDR stream in SDR when the login screen hands a Hermes-KMS display to KDE Plasma.
 - Let the installer replace same-base Fedora Hermes-KMS packages with local RPMs built from the selected development commit, including the optional broker when installed.
+- Stop the Arch package from warning that EVDI could not be loaded on hosts that use Hermes-KMS, and from printing a modprobe FATAL line where EVDI isn't installed. With no virtual display driver at all, it now points to Hermes-KMS first and EVDI as the alternative.
 
 ### Added
 
