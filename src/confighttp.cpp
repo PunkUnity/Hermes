@@ -2485,6 +2485,13 @@ namespace confighttp {
       if (const auto note = hermes_kms_newer_note(kms); !note.empty()) {
         message += ' ' + note;
       }
+      if (backend.automatic && VDISPLAY::evdiSessionFallbackAvailable()) {
+        message += " EVDI is loaded too: a session whose Hermes-KMS output does not come up streams on EVDI.";
+      }
+      if (const auto fallback = VDISPLAY::lastEvdiSessionFallback(); !fallback.empty()) {
+        status = "warn";
+        message += ' ' + fallback;
+      }
       add("hermes_kms", status, std::move(message));
     } else if (backend.active == "evdi" && backend.automatic) {
       add("hermes_kms", "ok",

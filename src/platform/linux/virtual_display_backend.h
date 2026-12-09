@@ -153,4 +153,14 @@ namespace VDISPLAY::backend_selection {
     };
   }
 
+  /**
+   * @brief Whether a session whose Hermes-KMS output never came up may retry on EVDI.
+   *
+   * Only when `auto` picked Hermes-KMS: someone who named hermes_kms asked not
+   * to be moved, and a host without EVDI has nothing to move to.
+   */
+  inline bool session_may_fall_back_to_evdi(const selection_t &selection, bool evdi_ready) {
+    return selection.automatic && selection.backend == backend_e::hermes_kms && evdi_ready;
+  }
+
 }  // namespace VDISPLAY::backend_selection

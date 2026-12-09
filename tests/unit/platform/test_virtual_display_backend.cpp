@@ -107,6 +107,20 @@ TEST(VirtualDisplayBackendSelection, UnsetOrInvalidEnvironmentLeavesTheConfigura
   EXPECT_EQ(invalid.ignored_environment, "kms");
 }
 
+TEST(VirtualDisplayBackendSelection, OnlyAutoOnHermesKmsFallsBackToEvdiPerSession) {
+  // auto picked Hermes-KMS and EVDI is there: a session whose output never
+  // came up may retry on EVDI.
+  EXPECT_TRUE(selection::session_may_fall_back_to_evdi(selection::select("auto", host(true, true)), true));
+  // Nothing to fall back to.
+  EXPECT_FALSE(selection::session_may_fall_back_to_evdi(selection::select("auto", host(true, false)), false));
+  // Named hermes_kms means stay on Hermes-KMS, even with EVDI installed.
+  EXPECT_FALSE(selection::session_may_fall_back_to_evdi(selection::select("hermes_kms", host(true, true)), true));
+  // Already on EVDI, or on nothing: there is no Hermes-KMS session to rescue.
+  EXPECT_FALSE(selection::session_may_fall_back_to_evdi(selection::select("auto", host(false, true)), true));
+  EXPECT_FALSE(selection::session_may_fall_back_to_evdi(selection::select("evdi", host(true, true)), true));
+  EXPECT_FALSE(selection::session_may_fall_back_to_evdi(selection::select("none", host(true, true)), true));
+}
+
 TEST(VirtualDisplayBackendSelection, KeysAreTheSettingValues) {
   EXPECT_EQ(selection::key(selection::backend_e::hermes_kms), "hermes_kms");
   EXPECT_EQ(selection::key(selection::backend_e::evdi), "evdi");

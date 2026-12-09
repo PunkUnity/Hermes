@@ -143,7 +143,10 @@ On nightly builds, a session that asks for a virtual display fails to start
 when that display cannot be set up — no working driver, a display created
 without a name, or a compositor that does not activate the output — instead of
 streaming a physical monitor ([#58](https://github.com/MrOz59/Hermes/pull/58)).
-Sessions that do not ask for a virtual display are unaffected.
+Sessions that do not ask for a virtual display are unaffected. Under `auto`, a
+session whose Hermes-KMS output cannot be claimed or is not activated by the
+compositor is retried once on EVDI when EVDI is loaded too; the log and the
+diagnostics readiness report say when that happened.
 
 Each app's `virtual-display-layout` field in `apps.json` decides where its
 virtual display sits: `auto` (follow the global "Use the Virtual Display

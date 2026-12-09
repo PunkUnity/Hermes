@@ -45,16 +45,20 @@ using namespace std::literals;
 
 namespace rtsp_stream {
 #if defined(__linux__) && defined(HERMES_BUILD_VAAPI)
+  // HDR10+ statistics come from Hermes-KMS frames; a session that fell back
+  // to EVDI has none, whatever the host's backend is.
   static bool can_request_hevc_hdr10plus(const launch_session_t &session) {
-    return session.enable_hdr && video::hevc_hdr10plus_status() == "available";
+    return session.enable_hdr && !session.virtual_display_evdi_fallback &&
+           video::hevc_hdr10plus_status() == "available";
   }
 
   static bool can_request_av1_hdr10plus(const launch_session_t &session) {
-    return session.enable_hdr && video::av1_hdr10plus_status() == "available";
+    return session.enable_hdr && !session.virtual_display_evdi_fallback &&
+           video::av1_hdr10plus_status() == "available";
   }
 
   static bool supports_kms_hevc_hdr(const launch_session_t &session) {
-    return session.enable_hdr && VDISPLAY::hermesKmsBackendSelected() &&
+    return session.enable_hdr && !session.virtual_display_evdi_fallback && VDISPLAY::hermesKmsBackendSelected() &&
            video::active_hevc_mode == 3 && video::get_encoder_status().encoder == "vaapi";
   }
 

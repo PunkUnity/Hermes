@@ -3935,18 +3935,35 @@ exec "$@"
                              "Select Auto or Exclusive in this application's Virtual Display Layout to disable them.";
         }
 
-        std::string vdisplayName = VDISPLAY::createVirtualDisplay(
-          device_uuid_str.c_str(),
-          device_name.c_str(),
-          render_width,
-          render_height,
-          target_fps,
-          launch_session->display_guid,
-          std::nullopt,
-          linux_virtual_display_layout(vd_layout),
-          false,
-          launch_session->enable_hdr
-        );
+        const auto create_display = [&](bool evdi_fallback) {
+          return VDISPLAY::createVirtualDisplay(
+            device_uuid_str.c_str(),
+            device_name.c_str(),
+            render_width,
+            render_height,
+            target_fps,
+            launch_session->display_guid,
+            std::nullopt,
+            linux_virtual_display_layout(vd_layout),
+            false,
+            launch_session->enable_hdr,
+            evdi_fallback
+          );
+        };
+        const auto apply_requested_mode = [&](const std::string &name) {
+          // Don't change display settings when no params are given
+          if (launch_session->width && launch_session->height && launch_session->fps) {
+            // Apply display settings
+            const int mode_result = VDISPLAY::changeDisplaySettings(name.c_str(), render_width, render_height, target_fps);
+            if (mode_result != 0) {
+              // Capture follows the display's active mode when mode setting fails.
+              BOOST_LOG(warning) << "Virtual display did not reach "sv << render_width << 'x' << render_height
+                                 << "; streaming the display's active mode instead."sv;
+            }
+          }
+        };
+
+        std::string vdisplayName = create_display(false);
 
         // No matter we get the display name or not, the virtual display might still be created.
         // We need to track it properly to remove the display when the session terminates.
@@ -3954,25 +3971,41 @@ exec "$@"
 
         if (!vdisplayName.empty()) {
           BOOST_LOG(info) << "Virtual Display created at " << vdisplayName;
-
-          // Don't change display settings when no params are given
-          if (launch_session->width && launch_session->height && launch_session->fps) {
-            // Apply display settings
-            const int mode_result = VDISPLAY::changeDisplaySettings(vdisplayName.c_str(), render_width, render_height, target_fps);
-            if (mode_result != 0) {
-              // Capture follows the display's active mode when mode setting fails.
-              BOOST_LOG(warning) << "Virtual display did not reach "sv << render_width << 'x' << render_height
-                                 << "; streaming the display's active mode instead."sv;
-            }
-          }
+          apply_requested_mode(vdisplayName);
 
           // Some Wayland compositors expose the DRM connector but cannot add it
           // to their output layout; encoding that untouched virtual buffer
           // yields a black stream while audio continues normally. Streaming a
           // physical monitor instead would hand the client the host desktop it
           // asked to be kept away from, so the launch fails here.
-          if (!VDISPLAY::activateVirtualDisplayOutput(vdisplayName)) {
-            const char *backend_label = VDISPLAY::isHermesKmsDisplay(vdisplayName) ? "Hermes-KMS" : "EVDI";
+          bool activated = VDISPLAY::activateVirtualDisplayOutput(vdisplayName);
+          const char *backend_label = VDISPLAY::isHermesKmsDisplay(vdisplayName) ? "Hermes-KMS" : "EVDI";
+
+          // Under auto, a Hermes-KMS output the compositor never took is not
+          // the end of the session when EVDI is loaded beside it: the session
+          // gets an EVDI display instead, still never a physical monitor. Not
+          // when nobody is logged in - no backend changes that.
+          if (!activated && VDISPLAY::isHermesKmsDisplay(vdisplayName) &&
+              VDISPLAY::graphicalSessionPresent() != false && VDISPLAY::evdiSessionFallbackAvailable()) {
+            const auto kms_name = vdisplayName;
+            VDISPLAY::removeVirtualDisplay(launch_session->display_guid);
+            if (auto evdi_name = create_display(true); !evdi_name.empty()) {
+              vdisplayName = std::move(evdi_name);
+              backend_label = "EVDI";
+              BOOST_LOG(info) << "Virtual Display created at " << vdisplayName << " on EVDI";
+              apply_requested_mode(vdisplayName);
+              activated = VDISPLAY::activateVirtualDisplayOutput(vdisplayName);
+              if (activated) {
+                VDISPLAY::noteEvdiSessionFallback("the compositor did not activate " + kms_name);
+                launch_session->virtual_display_evdi_fallback = true;
+              }
+            } else {
+              BOOST_LOG(error) << "The compositor did not activate Hermes-KMS output " << kms_name
+                               << ", and an EVDI display could not be created in its place.";
+            }
+          }
+
+          if (!activated) {
             if (VDISPLAY::graphicalSessionPresent() == false) {
               // This app joins the host's desktop (its layout is extend,
               // mirror, primary or exclusive), and nobody is logged into one.

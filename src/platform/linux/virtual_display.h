@@ -219,6 +219,22 @@ namespace VDISPLAY {
   bool evdiBackendSelected();
 
   /**
+   * @brief Whether a session whose Hermes-KMS output does not come up may be
+   *        retried on EVDI: auto picked Hermes-KMS and EVDI is loaded.
+   */
+  bool evdiSessionFallbackAvailable();
+
+  /**
+   * @brief Record that a session left Hermes-KMS for EVDI, for the log and the
+   *        readiness report.
+   * @param why What failed, in a clause.
+   */
+  void noteEvdiSessionFallback(const std::string &why);
+
+  /** The last session fallback to EVDI, as a sentence; empty when there was none. */
+  std::string lastEvdiSessionFallback();
+
+  /**
    * @brief Initialize the virtual display driver.
    * @return DRIVER_STATUS indicating the result of initialization.
    */
@@ -302,6 +318,9 @@ namespace VDISPLAY {
    * @param hdr Whether the client requested HDR. For an SDR stream, a
    *        Hermes-KMS output managed by the greeter or an isolated
    *        compositor is connected SDR-only when the driver supports it.
+   * @param evdi_fallback Create the display on EVDI although auto picked
+   *        Hermes-KMS, for a session whose Hermes-KMS output did not come up.
+   *        Ignored unless evdiSessionFallbackAvailable().
    * @return The name of the created virtual display, or empty string on failure.
    */
   std::string createVirtualDisplay(
@@ -314,7 +333,8 @@ namespace VDISPLAY {
     std::optional<uid_t> session_owner_uid = std::nullopt,
     virtual_display_layout_e layout = virtual_display_layout_e::extend,
     bool isolated_session = false,
-    bool hdr = false
+    bool hdr = false,
+    bool evdi_fallback = false
   );
 
   /**
