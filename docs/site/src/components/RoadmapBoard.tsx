@@ -6,7 +6,7 @@ type Status = 'Planned' | 'In review' | 'Draft PR' | 'Experimental' | 'Research'
 type Item = { title: string, area: Area, status: Status, detail: string, links?: Link[] }
 type Lane = { key: string, title: string, summary: string, items: Item[] }
 
-const repo = { hermes: 'MrOz59/Hermes', hestia: 'MrOz59/hestia-rs', kms: 'MrOz59/Hermes-KMS' }
+const repo = { hermes: 'Open-Pantheon/Hermes', hestia: 'Open-Pantheon/hestia', kms: 'Open-Pantheon/Hermes-KMS' }
 const gh = (r: keyof typeof repo, n: number, kind: 'issues' | 'pull' = 'issues'): Link => ({
   label: `${r === 'hermes' ? '' : r === 'hestia' ? 'hestia-rs ' : 'KMS '}#${n}`,
   href: `https://github.com/${repo[r]}/${kind}/${n}`,

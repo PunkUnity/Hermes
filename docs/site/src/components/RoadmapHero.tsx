@@ -1,23 +1,6 @@
 import type {ReactNode} from 'react'
 import styles from './RoadmapHero.module.css'
 
-const links = [
-  { label: 'Documentation', href: 'https://mroz59.github.io/Hermes/' },
-  { label: 'Roadmap discussion #57', href: 'https://github.com/MrOz59/Hermes/issues/57' },
-  { label: 'Hermes', href: 'https://github.com/MrOz59/Hermes' },
-  { label: 'Hestia RS', href: 'https://github.com/MrOz59/hestia-rs' },
-  { label: 'Hermes-KMS', href: 'https://github.com/MrOz59/Hermes-KMS' },
-  { label: 'Hestia for Android', href: 'https://github.com/MrOz59/hestia-android' },
-]
-
-export function RoadmapLinks() {
-  return (
-    <nav className={styles.links} aria-label="Project links">
-      {links.map((l) => <a key={l.href} href={l.href}>{l.label}</a>)}
-    </nav>
-  )
-}
-
 type Theme = { title: string, why: string, items: string[] }
 
 const themes: Theme[] = [

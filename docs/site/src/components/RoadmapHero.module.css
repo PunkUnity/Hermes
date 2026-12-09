@@ -5,29 +5,6 @@
   font-weight: 600;
 }
 
-.links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .4rem;
-  margin: .5rem 0 2rem;
-}
-
-.links a {
-  padding: .2rem .7rem;
-  border: 1px solid var(--hermes-accent-border);
-  border-radius: 999px;
-  background: var(--hermes-accent-surface);
-  font-size: .85rem;
-  font-weight: 600;
-  text-decoration: none;
-  transition: background .15s ease, color .15s ease;
-}
-
-.links a:hover {
-  background: var(--ifm-color-primary);
-  color: var(--ifm-background-color);
-}
-
 .themes {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));

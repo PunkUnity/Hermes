@@ -8,7 +8,7 @@ mdx:
 ---
 
 import RoadmapBoard from './site/src/components/RoadmapBoard';
-import {RoadmapLinks, PriorityOrder, Themes, Lead} from './site/src/components/RoadmapHero';
+import {PriorityOrder, Themes, Lead} from './site/src/components/RoadmapHero';
 
 # Roadmap
 
@@ -19,9 +19,7 @@ each frame to the encoder without a copy, and Hestia RS the client you play on.
 This page shows where they're heading; what already works is in
 [Hermes status](product-roadmap.md) and [Compatibility](compatibility.md).
 Everything here is open for discussion on
-[#57](https://github.com/MrOz59/Hermes/issues/57).
-
-<RoadmapLinks />
+[#57](https://github.com/Open-Pantheon/Hermes/issues/57).
 
 ## Where we're going
 
@@ -43,17 +41,17 @@ can try or comment on today.
 ### Hermes
 
 **Now.** Make every stream start and stay smooth: the first-frame wait in
-[#210](https://github.com/MrOz59/Hermes/issues/210), HDR lag at high bitrates
-in [#56](https://github.com/MrOz59/Hermes/issues/56), and repeated keys when
-typing quickly in [#157](https://github.com/MrOz59/Hermes/issues/157). Bring
+[#210](https://github.com/Open-Pantheon/Hermes/issues/210), HDR lag at high bitrates
+in [#56](https://github.com/Open-Pantheon/Hermes/issues/56), and repeated keys when
+typing quickly in [#157](https://github.com/Open-Pantheon/Hermes/issues/157). Bring
 Hermes and Hermes-KMS together as one install
-([#44](https://github.com/MrOz59/Hermes/issues/44)), restore login-screen
+([#44](https://github.com/Open-Pantheon/Hermes/issues/44)), restore login-screen
 streaming with Hermes-KMS 0.4.1
-([#191](https://github.com/MrOz59/Hermes/issues/191)), verify Steam Deck and
-image-based distributions ([#2](https://github.com/MrOz59/Hermes/issues/2)),
-and finish dual-stack IPv6 ([#195](https://github.com/MrOz59/Hermes/issues/195)).
-Controller state for launchers ([#179](https://github.com/MrOz59/Hermes/issues/179))
-is already in review as [#183](https://github.com/MrOz59/Hermes/pull/183).
+([#191](https://github.com/Open-Pantheon/Hermes/issues/191)), verify Steam Deck and
+image-based distributions ([#2](https://github.com/Open-Pantheon/Hermes/issues/2)),
+and finish dual-stack IPv6 ([#195](https://github.com/Open-Pantheon/Hermes/issues/195)).
+Controller state for launchers ([#179](https://github.com/Open-Pantheon/Hermes/issues/179))
+is already in review as [#183](https://github.com/Open-Pantheon/Hermes/pull/183).
 
 **Next.**
 
@@ -69,8 +67,8 @@ is already in review as [#183](https://github.com/MrOz59/Hermes/pull/183).
 - **More per-device settings.** Each paired device already keeps its display
   mode and permissions; controller type and mouse behaviour come next.
 - **NVIDIA without the extra copy**, in draft as
-  [#66](https://github.com/MrOz59/Hermes/pull/66) and
-  [Hermes-KMS #15](https://github.com/MrOz59/Hermes-KMS/pull/15).
+  [#66](https://github.com/Open-Pantheon/Hermes/pull/66) and
+  [Hermes-KMS #15](https://github.com/Open-Pantheon/Hermes-KMS/pull/15).
 
 **Later.** Vulkan Video encoding for H.264, HEVC and AV1. Portal capture for
 existing GNOME and other desktops. Shared sessions, where a second device joins
@@ -90,10 +88,10 @@ work is about how the stream feels in your hands:
 - **More platforms.** A polished Linux desktop client first, then Windows,
   macOS and iOS.
 
-Longer term, [hestia-rs #33](https://github.com/MrOz59/hestia-rs/issues/33)
+Longer term, [hestia-rs #33](https://github.com/Open-Pantheon/hestia/issues/33)
 plans a QUIC transport with GameStream kept as the fallback; the first
 evaluation of QUIC datagrams and path migration landed in
-[hestia-rs #96](https://github.com/MrOz59/hestia-rs/pull/96). The client's own
+[hestia-rs #96](https://github.com/Open-Pantheon/hestia/pull/96). The client's own
 plan is in the [Hestia RS roadmap](/companions/hestia-rs/roadmap).
 
 ### Hermes-KMS
@@ -109,7 +107,7 @@ Its [own roadmap](/companions/hermes-kms/roadmap) lists what comes next:
 
 ### Exploring
 
-- **PyroWave for wired LAN** ([#53](https://github.com/MrOz59/Hermes/issues/53)).
+- **PyroWave for wired LAN** ([#53](https://github.com/Open-Pantheon/Hermes/issues/53)).
   It encodes in a fraction of a millisecond but needs several hundred megabits
   per second. It stays an option until fair benchmarks against HEVC and AV1
   show where it wins.
@@ -178,13 +176,13 @@ and kept only what passes the test above.
 
 ## Get involved
 
-- **Weigh in on [#57](https://github.com/MrOz59/Hermes/issues/57).** What's your
+- **Weigh in on [#57](https://github.com/Open-Pantheon/Hermes/issues/57).** What's your
   biggest problem today? Is anything ranked too high or too low?
 - **Test on your hardware.** A report from an untested distribution, desktop
   or GPU on the [compatibility](compatibility.md) page is one of the most
   useful things you can send.
 - **Pick something up.** Issues labelled
-  [help wanted](https://github.com/MrOz59/Hermes/labels/help%20wanted) are a good
+  [help wanted](https://github.com/Open-Pantheon/Hermes/labels/help%20wanted) are a good
   place to start.
 
 ---
