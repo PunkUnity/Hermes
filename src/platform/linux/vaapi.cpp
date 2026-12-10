@@ -476,7 +476,7 @@ namespace va {
       return 0;
     }
 
-    int init(int in_width, int in_height, file_t &&render_device, int offset_x, int offset_y, bool pq_rgb10) {
+    int init(int in_width, int in_height, file_t &&render_device, int offset_x, int offset_y, bool pq_rgb) {
       if (va_t::init(in_width, in_height, std::move(render_device))) {
         return -1;
       }
@@ -485,12 +485,12 @@ namespace va {
 
       this->offset_x = offset_x;
       this->offset_y = offset_y;
-      this->pq_rgb10 = pq_rgb10;
+      this->pq_rgb = pq_rgb;
       return 0;
     }
 
     bool enable_game_hdr_mapping(std::uint16_t source_peak, std::uint16_t target_peak) override {
-      if (!pq_rgb10) {
+      if (!pq_rgb) {
         return false;
       }
       game_hdr_source_peak_nits = source_peak;
@@ -506,8 +506,8 @@ namespace va {
     }
 
     bool enable_dynamic_hdr_metadata(bool dolby_vision) override {
-      if (!pq_rgb10 || sws.in_width != sws.out_width || sws.in_height != sws.out_height) {
-        BOOST_LOG(info) << "Dynamic HDR metadata requires unscaled full-range RGB10 PQ capture on Hermes-KMS.";
+      if (!pq_rgb || sws.in_width != sws.out_width || sws.in_height != sws.out_height) {
+        BOOST_LOG(info) << "Dynamic HDR metadata requires unscaled full-range RGB PQ capture on Hermes-KMS.";
         return false;
       }
       if (!gl::ctx.VERSION_4_3) {
@@ -579,7 +579,7 @@ namespace va {
     egl::rgb_t rgb;
 
     int offset_x, offset_y;
-    bool pq_rgb10 {false};
+    bool pq_rgb {false};
     std::uint16_t game_hdr_source_peak_nits {};
   };
 
@@ -784,10 +784,10 @@ namespace va {
     return capability;
   }
 
-  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, file_t &&card, int offset_x, int offset_y, bool vram, bool pq_rgb10) {
+  std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, file_t &&card, int offset_x, int offset_y, bool vram, bool pq_rgb) {
     if (vram) {
       auto egl = std::make_unique<va::va_vram_t>();
-      if (egl->init(width, height, std::move(card), offset_x, offset_y, pq_rgb10)) {
+      if (egl->init(width, height, std::move(card), offset_x, offset_y, pq_rgb)) {
         return nullptr;
       }
 

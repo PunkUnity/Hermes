@@ -643,6 +643,12 @@ namespace platf {
       return fourcc == DRM_FORMAT_XRGB8888 || fourcc == DRM_FORMAT_ARGB8888 || hermes_ten_bit_format(fourcc);
     }
 
+    /// Formats whose texels the VAAPI path can read as full-range PQ RGB for
+    /// per-frame HDR statistics: 8-bit BGRA or packed 10-bit RGB.
+    constexpr bool hermes_pq_statistics_format(uint32_t fourcc) {
+      return fourcc == DRM_FORMAT_XRGB8888 || fourcc == DRM_FORMAT_ARGB8888 || hermes_ten_bit_format(fourcc);
+    }
+
     /**
      * Blend the premultiplied ARGB8888 cursor into a CPU-copied frame.
      * @param fourcc Format of the frame. In a 10-bit frame each 8-bit cursor
@@ -2411,8 +2417,12 @@ namespace platf {
 #ifdef HERMES_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
           // Encode on the real GPU, importing the Hermes DMA-BUFs (vram=true).
-          const bool pq_rgb10 = source_color.supported() && source_color.pq() && hermes_ten_bit_format(source_fourcc);
-          return va::make_avcodec_encode_device(width, height, dup(encode_render_fd.el), img_offset_x, img_offset_y, true, pq_rgb10);
+          // KWin composites a secondary display device such as Hermes-KMS
+          // through its CPU-copy path, which only produces 8-bit buffers, so
+          // HDR scanout can be 8-bit PQ. The PQ statistics read normalized
+          // texels and work at either depth.
+          const bool pq_rgb = source_color.supported() && source_color.pq() && hermes_pq_statistics_format(source_fourcc);
+          return va::make_avcodec_encode_device(width, height, dup(encode_render_fd.el), img_offset_x, img_offset_y, true, pq_rgb);
         }
 #endif
 #ifdef HERMES_BUILD_CUDA

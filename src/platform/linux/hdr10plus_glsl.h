@@ -1,6 +1,6 @@
 /**
  * @file src/platform/linux/hdr10plus_glsl.h
- * @brief Reduce a full-range RGB10 PQ image without reading the image back.
+ * @brief Reduce a full-range RGB PQ image (8- or 10-bit) without reading the image back.
  */
 #pragma once
 
