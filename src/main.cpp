@@ -22,6 +22,7 @@
 #include "main.h"
 #include "nvhttp.h"
 #include "process.h"
+#include "session_handoff.h"
 #include "system_tray.h"
 #include "upnp.h"
 #include "uuid.h"
@@ -254,6 +255,18 @@ int main(int argc, char *argv[]) {
   // is that they find out from a black stream.
   VDISPLAY::logSessionAssessment();
   platf::prelogin::log_report();
+
+  // A Hermes streaming the login screen may be stopped once somebody logs in;
+  // its clients are then told to reconnect to the Hermes of that session.
+  const bool started_before_login = session_handoff::started_before_login(
+    VDISPLAY::inLoginSession(),
+    VDISPLAY::windowSystemAttached(),
+    VDISPLAY::graphicalSessionPresent()
+  );
+  session_handoff::init(started_before_login, &VDISPLAY::graphicalSessionPresent);
+  if (started_before_login) {
+    BOOST_LOG(info) << "Started before login: if a user session takes over, clients are asked to reconnect to it."sv;
+  }
 
   reed_solomon_init();
   auto input_deinit_guard = input::init();

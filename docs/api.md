@@ -231,3 +231,33 @@ Requires the `server_cmd` permission.
 
 ### POST /api/hestia/v1/commands/run
 Run one of those server commands by name. Requires the `server_cmd` permission.
+
+## Control stream extensions
+
+Messages Hermes sends on the encrypted control stream besides the ones every
+Sunshine-family host sends. Clients that do not know a message type ignore it,
+as moonlight-common-c does.
+
+### Session handoff (0x4800)
+
+Sent by a Hermes that started with nobody logged in (a service of the user
+manager with no display server and no graphical session at startup) when it is
+stopping and logind now reports a graphical session for its user: somebody has
+logged in, and the Hermes of that session is starting, typically because the
+pre-login unit conflicts with `hermes.service`. It is sent once per stream,
+right before the usual graceful termination (`0x80030023`), on the same
+reliable channel. The payload is four bytes:
+
+| Offset | Size | Value |
+|--------|------|-------|
+| 0 | 1 | Version, `1`. |
+| 1 | 1 | Reason. `1`: a logged-in session is taking over from this pre-login host. |
+| 2 | 2 | Little-endian seconds a client should keep trying to reach the host again before giving up (currently 45). |
+
+A client that receives it before the termination should keep its stream
+screen, wait for the host's ports to answer again, and launch the same app with
+the same settings through a fresh session prepare and launch. The pre-login
+Hermes is already gone by then, so releasing its Hestia session is not needed.
+A client that ignores it sees the stream end as before. The handoff is not
+advertised in `GET /api/hestia/v1/capabilities`: the shipped schema does not
+allow new feature keys, and the message itself is the signal.

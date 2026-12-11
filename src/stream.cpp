@@ -40,6 +40,7 @@ extern "C" {
 #include "platform/common.h"
 #include "process.h"
 #include "session_activity_counter.h"
+#include "session_handoff.h"
 #include "stream.h"
 #include "stream_history.h"
 #include "sync.h"
@@ -174,6 +175,13 @@ namespace stream {
     control_header_v2 header;
 
     std::uint32_t ec;
+  };
+
+  // Hermes protocol extension, see session_handoff.h.
+  struct control_session_handoff_t {
+    control_header_v2 header;
+
+    session_handoff::payload_t payload;
   };
 
   struct control_rumble_t {
@@ -1522,12 +1530,36 @@ namespace stream {
     std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
       encrypted_payload;
 
+    // A Hermes that streamed the login screen and is stopping because somebody
+    // logged in says so first: the Hermes of their session is on its way, and
+    // a client that understands the notice reconnects to it. Older clients
+    // ignore the unknown message and see the usual graceful end.
+    const bool handoff = session_handoff::login_handoff_now(shutdown_event->peek());
+    control_session_handoff_t handoff_plaintext {};
+    handoff_plaintext.header.type = session_handoff::control_message_type;
+    handoff_plaintext.header.payloadLength = sizeof(handoff_plaintext.payload);
+    handoff_plaintext.payload = session_handoff::encode(session_handoff::reason_e::login, session_handoff::reconnect_window);
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(handoff_plaintext)) + crypto::cipher::tag_size>
+      encrypted_handoff;
+
     auto lg = server->_sessions.lock();
+    if (handoff && !server->_sessions->empty()) {
+      BOOST_LOG(info) << "A user session is taking over from this pre-login Hermes; asking clients to reconnect to it"sv;
+    }
     for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
       auto session = *pos;
 
       // We may not have gotten far enough to have an ENet connection yet
       if (session->control.peer) {
+        if (handoff) {
+          // Same reliable channel as the termination, so it arrives first.
+          auto notice = encode_control(session, util::view(handoff_plaintext), encrypted_handoff);
+          if (server->send(notice, session->control.peer)) {
+            TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+            BOOST_LOG(warning) << "Couldn't send the handoff notice to ["sv << addr << ':' << port << ']';
+          }
+        }
+
         auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
 
         if (server->send(payload, session->control.peer)) {
