@@ -883,21 +883,21 @@ namespace video {
   static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *) {
     avcodec_buffer_t device;
     const auto &adapter = config::video.adapter_name;
-    int error;
+    int result;
     if (adapter.starts_with("/dev/dri/")) {
       avcodec_buffer_t drm;
-      error = av_hwdevice_ctx_create(&drm, AV_HWDEVICE_TYPE_DRM, adapter.c_str(), nullptr, 0);
-      if (error >= 0) {
-        error = av_hwdevice_ctx_create_derived(&device, AV_HWDEVICE_TYPE_VULKAN, drm.get(), 0);
+      result = av_hwdevice_ctx_create(&drm, AV_HWDEVICE_TYPE_DRM, adapter.c_str(), nullptr, 0);
+      if (result >= 0) {
+        result = av_hwdevice_ctx_create_derived(&device, AV_HWDEVICE_TYPE_VULKAN, drm.get(), 0);
       }
     } else {
-      error = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.empty() ? nullptr : adapter.c_str(), nullptr, 0);
+      result = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.empty() ? nullptr : adapter.c_str(), nullptr, 0);
     }
 
-    if (error < 0) {
+    if (result < 0) {
       char message[AV_ERROR_MAX_STRING_SIZE] {};
-      BOOST_LOG(error) << "Couldn't open the Vulkan Video device: "sv << av_make_error_string(message, sizeof(message), error);
-      return error;
+      BOOST_LOG(error) << "Couldn't open the Vulkan Video device: "sv << av_make_error_string(message, sizeof(message), result);
+      return result;
     }
     return device;
   }
@@ -911,7 +911,7 @@ namespace video {
       AV_PIX_FMT_NV12, AV_PIX_FMT_P010, AV_PIX_FMT_NONE, AV_PIX_FMT_NONE,
       vulkan_init_device
     ),
-    {},  // AV1
+    {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "av1_vulkan"s},
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "hevc_vulkan"s},
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "h264_vulkan"s},
     PARALLEL_ENCODING | SINGLE_SLICE_ONLY
@@ -2157,8 +2157,10 @@ namespace video {
       auto software_encode_device = std::make_unique<avcodec_software_encode_device_t>();
       const auto input_format = encode_device->host_input_format;
 
-      if (ctx->pix_fmt == AV_PIX_FMT_VULKAN && config.dynamicRange && !config.encoder_probe &&
-          (!colorspace_is_hdr(colorspace) || input_format == AV_PIX_FMT_BGR0)) {
+      // An HDR request can legitimately fall back to 10-bit SDR during a
+      // pre-login session. Reject an HDR signal sourced from 8-bit RGB.
+      if (ctx->pix_fmt == AV_PIX_FMT_VULKAN && colorspace_is_hdr(colorspace) &&
+          !config.encoder_probe && input_format == AV_PIX_FMT_BGR0) {
         BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
         return nullptr;
       }
@@ -3052,8 +3054,7 @@ namespace video {
     probe_saw_intra_refresh = false;
 
     auto test_hevc = active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
-    auto test_av1 = !encoder.av1.name.empty() &&
-                    (active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY)));
+    auto test_av1 = active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
 
     encoder.h264.capabilities.set();
     encoder.hevc.capabilities.set();

@@ -602,7 +602,8 @@ jobs:
           runuser -u builder -- git -C "$sdk/source" submodule update --init --recursive
           runuser -u builder -- cmake -S "$sdk/source" -B "$sdk/build" -G Ninja \
             -DBUILD_ALL=OFF -DBUILD_FFMPEG=ON -DBUILD_FFMPEG_VULKAN=ON \
-            -DBUILD_FFMPEG_CUDA_LLVM=OFF -DCMAKE_INSTALL_PREFIX="$sdk/install" \
+            -DBUILD_FFMPEG_CUDA_LLVM=OFF -DFFMPEG_EXTRA_CONFIGURE=--enable-libdrm \
+            -DCMAKE_INSTALL_PREFIX="$sdk/install" \
             -DPARALLEL_BUILDS="$(nproc)"
           runuser -u builder -- cmake --build "$sdk/build"
           runuser -u builder -- cmake --install "$sdk/build"
@@ -610,6 +611,9 @@ jobs:
           nm -g --defined-only "$prefix/lib/libavcodec.a" > "$sdk/encoder-symbols.txt"
           grep -Eq '[[:space:]]ff_h264_vulkan_encoder$' "$sdk/encoder-symbols.txt"
           grep -Eq '[[:space:]]ff_hevc_vulkan_encoder$' "$sdk/encoder-symbols.txt"
+          grep -Eq '[[:space:]]ff_av1_vulkan_encoder$' "$sdk/encoder-symbols.txt"
+          nm -g --defined-only "$prefix/lib/libavutil.a" > "$sdk/device-symbols.txt"
+          grep -Eq '[[:space:]]ff_hwcontext_type_drm$' "$sdk/device-symbols.txt"
           printf 'HERMES_MCPP_FFMPEG_PREFIX=%s\n' "$prefix" >> "$GITHUB_ENV"
 
       - name: Build package with makepkg

@@ -3030,10 +3030,10 @@ its standard encoders if Vulkan fails validation and includes the failure
 in its encoder diagnostics.
 
 The alpha uses system-memory capture and uploads NV12 for SDR or P010 for
-HDR10 to the Vulkan encoder. HDR10 requires HEVC Main10 encoding and an
-active full-range 10-bit PQ scanout on Hermes-KMS. Existing HDR10+ support
-continues through the VA-API backend. The alpha keeps the current display
-backend selection.
+HDR10 to the Vulkan encoder. HDR10 requires an active full-range 10-bit PQ
+scanout on Hermes-KMS and a GPU that passes the HEVC Main10 or AV1 10-bit
+encode probe. HDR10+ and Dolby Vision Profile 8.1 continue through VA-API.
+The alpha keeps the current display backend selection.
 
 The bundled FFmpeg revision in standard packages has Vulkan disabled.
 Build with a compatible static Open-Pantheon build-deps SDK compiled with
