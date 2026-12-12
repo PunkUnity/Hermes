@@ -3003,7 +3003,7 @@ virtual displays in e.g. Hyprland using this method.
         <td colSpan={2}>`encoder = nvenc`</td>
     </tr>
     <tr>
-        <td rowSpan={3}>Choices</td>
+        <td rowSpan={4}>Choices</td>
         <td>nvenc</td>
         <td>For NVIDIA graphics cards</td>
     </tr>
@@ -3012,11 +3012,38 @@ virtual displays in e.g. Hyprland using this method.
         <td>Use Linux VA-API (AMD, Intel)</td>
     </tr>
     <tr>
+        <td>vulkan</td>
+        <td>Opt-in Linux Vulkan Video alpha for H.264 and HEVC</td>
+    </tr>
+    <tr>
         <td>software</td>
         <td>Encoding occurs on the CPU</td>
     </tr>
   </tbody>
 </table>
+
+#### Vulkan Video alpha
+
+Select **Vulkan Video (alpha)** under **Advanced → Encoder**, or set
+`encoder = vulkan`. Auto still probes the standard encoders. Hermes tries
+its standard encoders if Vulkan fails validation and includes the failure
+in its encoder diagnostics.
+
+The alpha uses system-memory capture and uploads NV12 for SDR or P010 for
+HDR10 to the Vulkan encoder. HDR10 requires HEVC Main10 encoding and an
+active full-range 10-bit PQ scanout on Hermes-KMS. Existing HDR10+ support
+continues through the VA-API backend. The alpha keeps the current display
+backend selection.
+
+The bundled FFmpeg revision in standard packages has Vulkan disabled.
+Build with a compatible static Open-Pantheon build-deps SDK compiled with
+`BUILD_FFMPEG_VULKAN=ON`. Set `HERMES_MCPP_FFMPEG_PREFIX` to the absolute
+path containing the SDK's `include` and `lib` directories before running
+the normal package build. The prefix must include matching FFmpeg and
+libcbs headers and archives, plus static x264, x265 and SVT-AV1 libraries.
+For GPU selection, leave the adapter blank for FFmpeg's default or specify
+a Vulkan device index or name. An explicit DRM render node requires an
+FFmpeg build with DRM device support.
 
 ## NVIDIA NVENC Encoder
 

@@ -67,7 +67,6 @@ include_dirs = [
     "../../third-party/moonlight-common-c/enet/include",
     "../../third-party/nanors",
     "../../third-party/nanors/deps/obl",
-    "../../third-party/build-deps/dist/Linux-x86_64/include",
     "../../third-party/glad/include",
     "../../.toolchain/linux-headers-7.3.5/include",
     "../../.toolchain/boost",

@@ -136,6 +136,18 @@ namespace video {
       // If frame is not a software frame, it means we still need to transfer from main memory
       // to vram memory
       if (frame->hw_frames_ctx) {
+        // Vulkan may keep the input image referenced after send_frame().
+        // Get a new image from its pool before uploading over a shared one.
+        if (frame->format == AV_PIX_FMT_VULKAN && !av_frame_is_writable(frame)) {
+          avcodec_frame_t next {av_frame_alloc()};
+          if (!next || av_hwframe_get_buffer(frame->hw_frames_ctx, next.get(), 0) < 0 ||
+              av_frame_copy_props(next.get(), frame) < 0) {
+            BOOST_LOG(error) << "Couldn't allocate a writable Vulkan input frame"sv;
+            return -1;
+          }
+          av_frame_unref(frame);
+          av_frame_move_ref(frame, next.get());
+        }
         auto status = av_hwframe_transfer_data(frame, sw_frame.get(), 0);
         if (status < 0) {
           char string[AV_ERROR_MAX_STRING_SIZE];
@@ -172,15 +184,17 @@ namespace video {
     /**
      * When preserving aspect ratio, ensure that padding is black
      */
-    void prefill() {
+    int prefill() {
       auto frame = sw_frame ? sw_frame.get() : this->frame;
-      av_frame_get_buffer(frame, 0);
-      av_frame_make_writable(frame);
+      if (av_frame_get_buffer(frame, 0) < 0 || av_frame_make_writable(frame) < 0) {
+        return -1;
+      }
       ptrdiff_t linesize[4] = {frame->linesize[0], frame->linesize[1], frame->linesize[2], frame->linesize[3]};
-      av_image_fill_black(frame->data, linesize, (AVPixelFormat) frame->format, frame->color_range, frame->width, frame->height);
+      return av_image_fill_black(frame->data, linesize, (AVPixelFormat) frame->format, frame->color_range, frame->width, frame->height);
     }
 
-    int init(int in_width, int in_height, AVFrame *frame, AVPixelFormat format, bool hardware) {
+    int init(int in_width, int in_height, AVFrame *frame, AVPixelFormat format, bool hardware,
+             AVPixelFormat input_format = AV_PIX_FMT_BGR0) {
       // If the device used is hardware, yet the image resides on main memory
       if (hardware) {
         sw_frame.reset(av_frame_alloc());
@@ -188,12 +202,16 @@ namespace video {
         sw_frame->width = frame->width;
         sw_frame->height = frame->height;
         sw_frame->format = format;
+        sw_frame->color_range = frame->color_range;
       } else {
         this->frame = frame;
       }
 
       // Fill aspect ratio padding in the destination frame
-      prefill();
+      if (prefill() < 0) {
+        BOOST_LOG(error) << "Couldn't initialize the software input frame"sv;
+        return -1;
+      }
 
       auto out_width = frame->width;
       auto out_height = frame->height;
@@ -202,11 +220,18 @@ namespace video {
       auto scalar = std::fminf((float) out_width / in_width, (float) out_height / in_height);
       out_width = in_width * scalar;
       out_height = in_height * scalar;
+      if (frame->format == AV_PIX_FMT_VULKAN) {
+        out_width &= ~1;
+        out_height &= ~1;
+        if (!out_width || !out_height) {
+          return -1;
+        }
+      }
 
       sws_input_frame.reset(av_frame_alloc());
       sws_input_frame->width = in_width;
       sws_input_frame->height = in_height;
-      sws_input_frame->format = AV_PIX_FMT_BGR0;
+      sws_input_frame->format = input_format;
 
       sws_output_frame.reset(av_frame_alloc());
       sws_output_frame->width = out_width;
@@ -216,6 +241,10 @@ namespace video {
       // Result is always positive
       offsetW = (frame->width - out_width) / 2;
       offsetH = (frame->height - out_height) / 2;
+      if (frame->format == AV_PIX_FMT_VULKAN) {
+        offsetW &= ~1;
+        offsetH &= ~1;
+      }
 
       sws.reset(sws_alloc_context());
       if (!sws) {
@@ -850,6 +879,43 @@ namespace video {
     PARALLEL_ENCODING
   };
 
+
+  static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *) {
+    avcodec_buffer_t device;
+    const auto &adapter = config::video.adapter_name;
+    int error;
+    if (adapter.starts_with("/dev/dri/")) {
+      avcodec_buffer_t drm;
+      error = av_hwdevice_ctx_create(&drm, AV_HWDEVICE_TYPE_DRM, adapter.c_str(), nullptr, 0);
+      if (error >= 0) {
+        error = av_hwdevice_ctx_create_derived(&device, AV_HWDEVICE_TYPE_VULKAN, drm.get(), 0);
+      }
+    } else {
+      error = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.empty() ? nullptr : adapter.c_str(), nullptr, 0);
+    }
+
+    if (error < 0) {
+      char message[AV_ERROR_MAX_STRING_SIZE] {};
+      BOOST_LOG(error) << "Couldn't open the Vulkan Video device: "sv << av_make_error_string(message, sizeof(message), error);
+      return error;
+    }
+    return device;
+  }
+
+  // The alpha stages frames in host memory. The encoder probe decides which
+  // Vulkan profiles the linked FFmpeg and the selected physical device can run.
+  static encoder_t vulkan {
+    "vulkan"sv,
+    std::make_unique<encoder_platform_formats_avcodec>(
+      AV_HWDEVICE_TYPE_VULKAN, AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_VULKAN,
+      AV_PIX_FMT_NV12, AV_PIX_FMT_P010, AV_PIX_FMT_NONE, AV_PIX_FMT_NONE,
+      vulkan_init_device
+    ),
+    {},  // AV1
+    {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "hevc_vulkan"s},
+    {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "h264_vulkan"s},
+    PARALLEL_ENCODING | SINGLE_SLICE_ONLY
+  };
 
   static const std::vector<encoder_t *> encoders {
     &nvenc,
@@ -1756,8 +1822,16 @@ namespace video {
     avcodec_ctx_t ctx;
     for (int retries = 0; retries < 2; retries++) {
       ctx.reset(avcodec_alloc_context3(codec));
+      if (!ctx) {
+        return nullptr;
+      }
       ctx->width = config.width;
       ctx->height = config.height;
+      if (platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN &&
+          ((ctx->width & 1) || (ctx->height & 1))) {
+        BOOST_LOG(error) << "Vulkan Video requires even dimensions for 4:2:0 encoding."sv;
+        return nullptr;
+      }
       ctx->time_base = AVRational {1, config.framerate};
       ctx->framerate = AVRational {config.framerate, 1};
 
@@ -1855,6 +1929,9 @@ namespace video {
         {
           avcodec_buffer_t frame_ref {av_hwframe_ctx_alloc(encoding_stream_context.get())};
 
+          if (!frame_ref) {
+            return nullptr;
+          }
           auto frame_ctx = (AVHWFramesContext *) frame_ref->data;
           frame_ctx->format = ctx->pix_fmt;
           frame_ctx->sw_format = sw_fmt;
@@ -2010,6 +2087,9 @@ namespace video {
     }
 
     avcodec_frame_t frame {av_frame_alloc()};
+    if (!frame) {
+      return nullptr;
+    }
     frame->format = ctx->pix_fmt;
     frame->width = ctx->width;
     frame->height = ctx->height;
@@ -2075,8 +2155,14 @@ namespace video {
 
     if (!encode_device->data) {
       auto software_encode_device = std::make_unique<avcodec_software_encode_device_t>();
+      const auto input_format = encode_device->host_input_format;
 
-      if (software_encode_device->init(width, height, frame.get(), sw_fmt, hardware)) {
+      if (ctx->pix_fmt == AV_PIX_FMT_VULKAN && config.dynamicRange && !config.encoder_probe &&
+          (!colorspace_is_hdr(colorspace) || input_format == AV_PIX_FMT_BGR0)) {
+        BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
+        return nullptr;
+      }
+      if (software_encode_device->init(width, height, frame.get(), sw_fmt, hardware, input_format)) {
         return nullptr;
       }
       software_encode_device->colorspace = colorspace;
@@ -2923,8 +3009,9 @@ namespace video {
     session->request_idr_frame();
 
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
-    while (!packets->peek()) {
-      if (encode(1, *session, packets, nullptr, {})) {
+    for (int attempt = 0; !packets->peek(); ++attempt) {
+      if (attempt == 10 || encode(1, *session, packets, nullptr, {})) {
+        BOOST_LOG(error) << "Encoder probe did not produce a packet."sv;
         return -1;
       }
     }
@@ -2965,7 +3052,8 @@ namespace video {
     probe_saw_intra_refresh = false;
 
     auto test_hevc = active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
-    auto test_av1 = active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
+    auto test_av1 = !encoder.av1.name.empty() &&
+                    (active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY)));
 
     encoder.h264.capabilities.set();
     encoder.hevc.capabilities.set();
@@ -3260,7 +3348,9 @@ namespace video {
     result.height = disp->height;
     result.framerate = config.framerate;
     result.encoder = encoder.name;
-    result.gpu = platf::encode_gpu_description(encoder.platform_formats->dev_type == platf::mem_type_e::cuda);
+    result.gpu = encoder.name == vulkan.name ?
+                   (config::video.adapter_name.empty() ? "Vulkan device selected by FFmpeg"s : config::video.adapter_name) :
+                   platf::encode_gpu_description(encoder.platform_formats->dev_type == platf::mem_type_e::cuda);
 
     // One real frame. Capture backends call back on every poll, with
     // frame_captured false when nothing changed, so a deadline here ends it.
@@ -3384,6 +3474,10 @@ namespace video {
 
   int probe_encoders() {
     auto encoder_list = encoders;
+    std::vector<encoder_attempt_t> rejected_attempts;
+    if (config::video.encoder == vulkan.name) {
+      encoder_list.insert(encoder_list.begin(), &vulkan);
+    }
 
     // If we already have a good encoder, check to see if another probe is required
     if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
@@ -3428,6 +3522,9 @@ namespace video {
         if (encoder->name == config::video.encoder) {
           // Remove the encoder from the list entirely if it fails validation
           if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+            if (encoder == &vulkan) {
+              rejected_attempts.push_back({"vulkan", false, "probe_failed"});
+            }
             pos = encoder_list.erase(pos);
             break;
           }
@@ -3484,7 +3581,6 @@ namespace video {
     // If no encoder was specified or the specified encoder was unusable, keep trying
     // the remaining encoders until we find one that passes validation. Record each
     // hardware encoder we reject here so diagnostics can explain a software fallback.
-    std::vector<encoder_attempt_t> rejected_attempts;
     if (chosen_encoder == nullptr) {
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
@@ -3693,6 +3789,8 @@ namespace video {
         return platf::mem_type_e::vaapi;
       case AV_HWDEVICE_TYPE_CUDA:
         return platf::mem_type_e::cuda;
+      case AV_HWDEVICE_TYPE_VULKAN:
+        return platf::mem_type_e::vulkan;
       case AV_HWDEVICE_TYPE_NONE:
         return platf::mem_type_e::system;
       default:

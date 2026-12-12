@@ -74,8 +74,15 @@ namespace {
       hermes::build::add_wayland_protocol(scanner.c_str(), input.c_str(), out.c_str());
     }
   }
+  fs::path ffmpeg_prefix(const fs::path &root) {
+    const auto override = fs::path(hermes::build::configured_path("HERMES_MCPP_FFMPEG_PREFIX"));
+    return override.empty() ? root / "third-party/build-deps/dist/Linux-x86_64" : override;
+  }
+
   void link_codec_and_boost_archives(const fs::path &root) {
-    const auto ffmpeg = root / "third-party/build-deps/dist/Linux-x86_64/lib";
+    const auto prefix = ffmpeg_prefix(root);
+    const auto ffmpeg = prefix / "lib";
+    mcpp::include_dir((prefix / "include").c_str());
     const auto boost = root / ".toolchain/boost/stage/lib";
 
     // The distro's search path can also contain Boost and FFmpeg archives.
@@ -89,10 +96,11 @@ namespace {
            "libSvtAv1Enc.a",
            "libx264.a",
            "libx265.a",
-           "libhdr10plus.a",
          }) {
       mcpp::link_flag((ffmpeg / archive).c_str());
     }
+    // HDR10+ serialization is an independent archive from the bundled SDK.
+    mcpp::link_flag((root / "third-party/build-deps/dist/Linux-x86_64/lib/libhdr10plus.a").c_str());
     for (const char *archive : {
            "libboost_filesystem.a",
            "libboost_locale.a",
@@ -152,7 +160,7 @@ namespace {
     action.arg(nvcc.c_str()).arg("-ccbin").arg(host_cxx.c_str())
       .arg("-std=c++20").arg("-DHERMES_BUILD_CUDA").arg("-Xcompiler=-fPIC")
       .arg("-I").arg(root.c_str()).arg("-I").arg((root / "third-party/nvfbc").c_str())
-      .arg("-I").arg((root / "third-party/build-deps/dist/Linux-x86_64/include").c_str())
+      .arg("-I").arg((ffmpeg_prefix(root) / "include").c_str())
       .arg("-MD").arg("-MF").arg(depfile.c_str())
       .arg("-c").arg(source.c_str()).arg("-o").arg(obj.c_str())
       .input(nvcc.c_str()).input(host_cxx.c_str()).input(source.c_str()).output(obj.c_str());
