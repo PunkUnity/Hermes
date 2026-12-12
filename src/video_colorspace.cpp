@@ -5,11 +5,16 @@
 // this include
 #include "video_colorspace.h"
 
+#include <cstring>
+
 // local includes
 #include "logging.h"
+#include "platform/linux/cuda_pixel.h"
 #include "video.h"
 
 extern "C" {
+#include <libavutil/frame.h>
+#include <libavutil/intreadwrite.h>
 #include <libswscale/swscale.h>
 }
 
@@ -286,5 +291,37 @@ namespace video {
     }
 
     return result;
+  }
+  void rgb10_to_p010(const std::uint8_t *rgb, int stride, bool bgr, AVFrame &output, const sunshine_colorspace_t &colorspace) {
+    using namespace cuda::pixel;
+    matrix_t matrix;
+    static_assert(sizeof(matrix) == sizeof(color_t));
+    std::memcpy(&matrix, new_color_vectors_from_colorspace(colorspace), sizeof(matrix));
+
+    const auto layout = bgr ? layout_e::bgr10 : layout_e::rgb10;
+    const auto p010 = [](const vec4_t &row, rgb_t sample) {
+      return store<std::uint16_t>(quantize(encode(row, sample), 1023));
+    };
+    for (int y = 0; y < output.height; y += 2) {
+      const auto *top = rgb + y * stride;
+      const auto *bottom = top + stride;
+      auto *y_top = output.data[0] + y * output.linesize[0];
+      auto *y_bottom = y_top + output.linesize[0];
+      auto *uv = output.data[1] + (y / 2) * output.linesize[1];
+
+      for (int x = 0; x < output.width; x += 2) {
+        const auto tl = unpack(layout, AV_RL32(top + x * 4));
+        const auto tr = unpack(layout, AV_RL32(top + x * 4 + 4));
+        const auto bl = unpack(layout, AV_RL32(bottom + x * 4));
+        const auto br = unpack(layout, AV_RL32(bottom + x * 4 + 4));
+        const auto chroma = average(tl, tr, bl, br);
+        AV_WL16(y_top + x * 2, p010(matrix.y, tl));
+        AV_WL16(y_top + x * 2 + 2, p010(matrix.y, tr));
+        AV_WL16(y_bottom + x * 2, p010(matrix.y, bl));
+        AV_WL16(y_bottom + x * 2 + 2, p010(matrix.y, br));
+        AV_WL16(uv + x * 2, p010(matrix.u, chroma));
+        AV_WL16(uv + x * 2 + 2, p010(matrix.v, chroma));
+      }
+    }
   }
 }  // namespace video

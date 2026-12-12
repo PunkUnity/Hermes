@@ -105,16 +105,26 @@ namespace video {
       // If we need to add aspect ratio padding, we need to scale into an intermediate output buffer
       bool requires_padding = (sw_frame->width != sws_output_frame->width || sw_frame->height != sws_output_frame->height);
 
-      // Setup the input frame using the caller's img_t
-      sws_input_frame->data[0] = img.data;
-      sws_input_frame->linesize[0] = img.row_pitch;
+      const bool packed_hdr = pq_input_format != AV_PIX_FMT_NONE;
+      const bool requires_scaling = sws_input_frame->width != sws_output_frame->width ||
+                                    sws_input_frame->height != sws_output_frame->height;
+      if (packed_hdr) {
+        // libswscale's packed RGB10 conversion can overshoot limited-range
+        // reference white. Use the same code-value matrix as the GPU path.
+        auto &p010 = requires_scaling || requires_padding ? *sws_input_frame : *sw_frame;
+        rgb10_to_p010(img.data, img.row_pitch, pq_input_format == AV_PIX_FMT_X2BGR10LE, p010, colorspace);
+      } else {
+        sws_input_frame->data[0] = img.data;
+        sws_input_frame->linesize[0] = img.row_pitch;
+      }
 
-      // Perform color conversion and scaling to the final size
-      auto status = sws_scale_frame(sws.get(), requires_padding ? sws_output_frame.get() : sw_frame.get(), sws_input_frame.get());
-      if (status < 0) {
-        char string[AV_ERROR_MAX_STRING_SIZE];
-        BOOST_LOG(error) << "Couldn't scale frame: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);
-        return -1;
+      if (!packed_hdr || requires_scaling || requires_padding) {
+        auto status = sws_scale_frame(sws.get(), requires_padding ? sws_output_frame.get() : sw_frame.get(), sws_input_frame.get());
+        if (status < 0) {
+          char string[AV_ERROR_MAX_STRING_SIZE];
+          BOOST_LOG(error) << "Couldn't scale frame: "sv << av_make_error_string(string, AV_ERROR_MAX_STRING_SIZE, status);
+          return -1;
+        }
       }
 
       // If we require aspect ratio padding, copy the output frame into the final padded frame
@@ -178,7 +188,10 @@ namespace video {
 
     void apply_colorspace() override {
       auto avcodec_colorspace = avcodec_colorspace_from_sunshine_colorspace(colorspace);
-      sws_setColorspaceDetails(sws.get(), sws_getCoefficients(SWS_CS_DEFAULT), 0, sws_getCoefficients(avcodec_colorspace.software_format), avcodec_colorspace.range - 1, 0, 1 << 16, 1 << 16);
+      const auto *destination = sws_getCoefficients(avcodec_colorspace.software_format);
+      const auto *source = pq_input_format == AV_PIX_FMT_NONE ? sws_getCoefficients(SWS_CS_DEFAULT) : destination;
+      const auto range = avcodec_colorspace.range - 1;
+      sws_setColorspaceDetails(sws.get(), source, pq_input_format == AV_PIX_FMT_NONE ? 0 : range, destination, range, 0, 1 << 16, 1 << 16);
     }
 
     /**
@@ -232,11 +245,26 @@ namespace video {
       sws_input_frame->width = in_width;
       sws_input_frame->height = in_height;
       sws_input_frame->format = input_format;
+      if (frame->format == AV_PIX_FMT_VULKAN && colorspace_is_hdr(colorspace) &&
+          (input_format == AV_PIX_FMT_X2RGB10LE || input_format == AV_PIX_FMT_X2BGR10LE)) {
+        if ((in_width & 1) || (in_height & 1)) {
+          BOOST_LOG(error) << "Vulkan Video P010 conversion requires an even-sized scanout."sv;
+          return -1;
+        }
+        pq_input_format = input_format;
+        sws_input_frame->format = format;
+        sws_input_frame->color_range = frame->color_range;
+        if ((in_width != frame->width || in_height != frame->height) &&
+            av_frame_get_buffer(sws_input_frame.get(), 0) < 0) {
+          return -1;
+        }
+      }
 
       sws_output_frame.reset(av_frame_alloc());
       sws_output_frame->width = out_width;
       sws_output_frame->height = out_height;
       sws_output_frame->format = format;
+      sws_output_frame->color_range = frame->color_range;
 
       // Result is always positive
       offsetW = (frame->width - out_width) / 2;
@@ -286,6 +314,7 @@ namespace video {
     avcodec_frame_t sws_input_frame;
     avcodec_frame_t sws_output_frame;
     sws_t sws;
+    AVPixelFormat pq_input_format = AV_PIX_FMT_NONE;
 
     // Offset of input image to output frame in pixels
     int offsetW;
@@ -2164,11 +2193,10 @@ namespace video {
         BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
         return nullptr;
       }
+      software_encode_device->colorspace = colorspace;
       if (software_encode_device->init(width, height, frame.get(), sw_fmt, hardware, input_format)) {
         return nullptr;
       }
-      software_encode_device->colorspace = colorspace;
-
       encode_device_final = std::move(software_encode_device);
     } else {
       encode_device_final = std::move(encode_device);

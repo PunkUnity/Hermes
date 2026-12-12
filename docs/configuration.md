@@ -3013,7 +3013,7 @@ virtual displays in e.g. Hyprland using this method.
     </tr>
     <tr>
         <td>vulkan</td>
-        <td>Opt-in Linux Vulkan Video alpha for H.264 and HEVC</td>
+        <td>Opt-in Linux Vulkan Video alpha for H.264, HEVC and AV1</td>
     </tr>
     <tr>
         <td>software</td>
@@ -3032,8 +3032,10 @@ in its encoder diagnostics.
 The alpha uses system-memory capture and uploads NV12 for SDR or P010 for
 HDR10 to the Vulkan encoder. HDR10 requires an active full-range 10-bit PQ
 scanout on Hermes-KMS and a GPU that passes the HEVC Main10 or AV1 10-bit
-encode probe. HDR10+ and Dolby Vision Profile 8.1 continue through VA-API.
-The alpha keeps the current display backend selection.
+encode probe. The conversion uses Hermes' existing color matrix and keeps
+PQ values through P010. HDR10+, Dolby Vision Profile 8.1 and game HDR tone
+mapping continue through VA-API. The alpha keeps the current display
+backend selection.
 
 The bundled FFmpeg revision in standard packages has Vulkan disabled.
 Build with a compatible static Open-Pantheon build-deps SDK compiled with
