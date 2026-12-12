@@ -1837,6 +1837,17 @@ namespace video {
     }
 
     auto colorspace = encode_device->colorspace;
+    if (platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN && !config.encoder_probe) {
+      if (disp->is_hdr() && !colorspace_is_hdr(colorspace)) {
+        BOOST_LOG(error) << "Vulkan Video needs an SDR scanout for an SDR stream."sv;
+        return nullptr;
+      }
+      const auto input_format = encode_device->host_input_format;
+      if (colorspace_is_hdr(colorspace) && input_format != AV_PIX_FMT_X2RGB10LE && input_format != AV_PIX_FMT_X2BGR10LE) {
+        BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
+        return nullptr;
+      }
+    }
     auto sw_fmt = (colorspace.bit_depth == 8 && config.chromaSamplingType == 0)  ? platform_formats->avcodec_pix_fmt_8bit :
                   (colorspace.bit_depth == 8 && config.chromaSamplingType == 1)  ? platform_formats->avcodec_pix_fmt_yuv444_8bit :
                   (colorspace.bit_depth == 10 && config.chromaSamplingType == 0) ? platform_formats->avcodec_pix_fmt_10bit :
@@ -2186,13 +2197,6 @@ namespace video {
       auto software_encode_device = std::make_unique<avcodec_software_encode_device_t>();
       const auto input_format = encode_device->host_input_format;
 
-      // An HDR request can legitimately fall back to 10-bit SDR during a
-      // pre-login session. Reject an HDR signal sourced from 8-bit RGB.
-      if (ctx->pix_fmt == AV_PIX_FMT_VULKAN && colorspace_is_hdr(colorspace) &&
-          !config.encoder_probe && input_format == AV_PIX_FMT_BGR0) {
-        BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
-        return nullptr;
-      }
       software_encode_device->colorspace = colorspace;
       if (software_encode_device->init(width, height, frame.get(), sw_fmt, hardware, input_format)) {
         return nullptr;
