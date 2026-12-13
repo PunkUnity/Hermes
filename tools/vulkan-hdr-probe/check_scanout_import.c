@@ -36,7 +36,8 @@ static bool enabled(const AVVulkanDeviceContext *vk, const char *extension) {
     return false;
 }
 
-static bool check_sync_import(const AVVulkanDeviceContext *vk, PFN_vkGetDeviceProcAddr get_proc, int dma_buf) {
+static bool check_sync_round_trip(const AVVulkanDeviceContext *vk, PFN_vkGetDeviceProcAddr get_proc, int dma_buf) {
+    const VkDevice device = vk->act_dev;
     if (!enabled(vk, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
         fprintf(stderr, "Vulkan device lacks external semaphore FD support\n");
         return false;
@@ -52,44 +53,151 @@ static bool check_sync_import(const AVVulkanDeviceContext *vk, PFN_vkGetDevicePr
             vk->inst, "vkGetPhysicalDeviceExternalSemaphoreProperties");
     get_properties(vk->phys_dev, &query, &properties);
 
-    PFN_vkImportSemaphoreFdKHR import_fd = (PFN_vkImportSemaphoreFdKHR) get_proc(vk->act_dev, "vkImportSemaphoreFdKHR");
-    if (!import_fd || !(properties.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT)) {
-        fprintf(stderr, "Vulkan device cannot import a Linux sync_file as a binary semaphore\n");
+    PFN_vkImportSemaphoreFdKHR import_fd = (PFN_vkImportSemaphoreFdKHR) get_proc(device, "vkImportSemaphoreFdKHR");
+    PFN_vkGetSemaphoreFdKHR export_fd = (PFN_vkGetSemaphoreFdKHR) get_proc(device, "vkGetSemaphoreFdKHR");
+    const VkExternalSemaphoreFeatureFlags required =
+        VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT | VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT;
+    if (!import_fd || !export_fd || (properties.externalSemaphoreFeatures & required) != required) {
+        fprintf(stderr, "Vulkan device cannot both import and export Linux sync_files\n");
         return false;
     }
 
-    // Snapshot the DMA-BUF producer fences the way the Hermes-KMS driver does
-    // for ACQUIRE_FRAME. The scratch buffer normally has no outstanding writes.
-    struct dma_buf_export_sync_file export_sync = { .flags = DMA_BUF_SYNC_READ, .fd = -1 };
+    VkQueue queue = VK_NULL_HANDLE;
+    for (int i = 0; i < vk->nb_qf; ++i) {
+        if (vk->qf[i].num > 0 && (vk->qf[i].flags & VK_QUEUE_COMPUTE_BIT)) {
+            vkGetDeviceQueue(device, vk->qf[i].idx, 0, &queue);
+            break;
+        }
+    }
+    if (queue == VK_NULL_HANDLE) {
+        fprintf(stderr, "The selected Vulkan device has no enabled compute queue\n");
+        return false;
+    }
+
+    // Snapshot the producer writes as ACQUIRE_FRAME does on live Hermes-KMS.
+    struct dma_buf_export_sync_file producer = { .flags = DMA_BUF_SYNC_READ, .fd = -1 };
     int ret;
     do {
-        ret = ioctl(dma_buf, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &export_sync);
+        ret = ioctl(dma_buf, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &producer);
     } while (ret < 0 && errno == EINTR);
     if (ret < 0) {
         perror("Export scratch DMA-BUF producer fence");
         return false;
     }
 
+    VkSemaphore ready = VK_NULL_HANDLE;
+    VkSemaphore done = VK_NULL_HANDLE;
+    int completion_fd = -1;
+    bool submitted = false;
+    bool ok = false;
+
     const VkSemaphoreCreateInfo create = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-    VkSemaphore semaphore = VK_NULL_HANDLE;
-    VkResult result = vkCreateSemaphore(vk->act_dev, &create, vk->alloc, &semaphore);
-    if (result == VK_SUCCESS) {
-        const VkImportSemaphoreFdInfoKHR import = {
-            .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
-            .semaphore = semaphore,
-            .flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
-            .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
-            .fd = export_sync.fd,
-        };
-        result = import_fd(vk->act_dev, &import);
-        vkDestroySemaphore(vk->act_dev, semaphore, vk->alloc);
-    }
+    const char *stage = "Create producer semaphore";
+    VkResult result = vkCreateSemaphore(device, &create, vk->alloc, &ready);
     if (result != VK_SUCCESS) {
-        close(export_sync.fd);
-        fprintf(stderr, "Import producer sync_file failed (%d)\n", result);
-        return false;
+        goto cleanup;
     }
-    return true;
+
+    const VkImportSemaphoreFdInfoKHR import = {
+        .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+        .semaphore = ready,
+        .flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+        .fd = producer.fd,
+    };
+    stage = "Import producer sync_file";
+    result = import_fd(device, &import);
+    if (result != VK_SUCCESS) {
+        goto cleanup;
+    }
+    producer.fd = -1; // Vulkan took ownership.
+
+    const VkExportSemaphoreCreateInfo export_type = {
+        .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+        .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+    };
+    const VkSemaphoreCreateInfo create_done = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+        .pNext = &export_type,
+    };
+    stage = "Create completion semaphore";
+    result = vkCreateSemaphore(device, &create_done, vk->alloc, &done);
+    if (result != VK_SUCCESS) {
+        goto cleanup;
+    }
+
+    // A queue submission without command buffers tests the semaphore chain
+    // while leaving scratch image contents and ownership untouched.
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    const VkSubmitInfo submit = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores = &ready,
+        .pWaitDstStageMask = &wait_stage,
+        .signalSemaphoreCount = 1,
+        .pSignalSemaphores = &done,
+    };
+    stage = "Queue producer wait and completion signal";
+    result = vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    if (result != VK_SUCCESS) {
+        goto cleanup;
+    }
+    submitted = true;
+
+    const VkSemaphoreGetFdInfoKHR export_info = {
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+        .semaphore = done,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+    };
+    stage = "Export Vulkan completion sync_file";
+    result = export_fd(device, &export_info, &completion_fd);
+    if (result != VK_SUCCESS) {
+        goto cleanup;
+    }
+
+    // A successful export may report -1 when the device is already done.
+    // Otherwise install the reader's fence in the scratch DMA-BUF reservation
+    // so later implicit writers have to wait for it.
+    if (completion_fd >= 0) {
+        struct dma_buf_import_sync_file consumer = { .flags = DMA_BUF_SYNC_READ, .fd = completion_fd };
+        do {
+            ret = ioctl(dma_buf, DMA_BUF_IOCTL_IMPORT_SYNC_FILE, &consumer);
+        } while (ret < 0 && errno == EINTR);
+        if (ret < 0) {
+            perror("Attach Vulkan completion fence to scratch DMA-BUF");
+            goto cleanup;
+        }
+    }
+    ok = true;
+
+cleanup:
+    if (result != VK_SUCCESS) {
+        fprintf(stderr, "%s failed (%d)\n", stage, result);
+    }
+    if (submitted) {
+        result = vkQueueWaitIdle(queue);
+        if (result != VK_SUCCESS) {
+            fprintf(stderr, "Wait for scratch Vulkan submission failed (%d)\n", result);
+            ok = false;
+        }
+    }
+    if (done != VK_NULL_HANDLE) {
+        vkDestroySemaphore(device, done, vk->alloc);
+    }
+    if (ready != VK_NULL_HANDLE) {
+        vkDestroySemaphore(device, ready, vk->alloc);
+    }
+    if (producer.fd >= 0) {
+        close(producer.fd);
+    }
+    if (completion_fd >= 0) {
+        close(completion_fd);
+    }
+    if (ok) {
+        puts(completion_fd >= 0 ? "Vulkan queue imported the producer fence and returned a reader fence"
+                               : "Vulkan queue imported the producer fence and completed before export");
+    }
+    return ok;
 }
 
 static int check_import(const AVVulkanDeviceContext *vk, struct gbm_bo *buffer, VkFormat format) {
@@ -194,7 +302,7 @@ static int check_import(const AVVulkanDeviceContext *vk, struct gbm_bo *buffer, 
         return EXIT_FAILURE;
     }
 
-    if (!check_sync_import(vk, get_device_proc, fd)) {
+    if (!check_sync_round_trip(vk, get_device_proc, fd)) {
         close(fd);
         return EXIT_FAILURE;
     }
@@ -260,7 +368,6 @@ static int check_import(const AVVulkanDeviceContext *vk, struct gbm_bo *buffer, 
     printf("Imported %ux%u, VkFormat %d, modifier 0x%016llx, %d plane(s)\n",
            image_info.extent.width, image_info.extent.height, format,
            (unsigned long long) modifier, planes);
-    puts("Producer sync_file imported as a temporary Vulkan semaphore");
     printf("Vulkan foreign queue ownership enabled: %s\n",
            enabled(vk, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) ? "yes" : "no");
     status = EXIT_SUCCESS;

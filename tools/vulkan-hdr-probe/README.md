@@ -7,7 +7,11 @@ capture. The tool reports the exact DRM modifier and whether FFmpeg enabled
 foreign queue ownership on that Vulkan device. It also exports the scratch
 DMA-BUF write fence with `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` and imports it as
 a temporary binary Vulkan semaphore, matching the sync-file handoff used by
-Hermes-KMS for acquired frames.
+Hermes-KMS for acquired frames. An empty compute-queue submission waits on
+that semaphore and signals a second semaphore. The probe exports the second
+semaphore as a sync file, then attaches it to the scratch DMA-BUF as a read
+fence for implicit writers. A driver can report an already completed
+submission by returning a signalled sync payload without an FD.
 
 Build with the system GBM, libdrm, Vulkan and FFmpeg development packages.
 Use an FFmpeg build that enables Vulkan and libdrm.
@@ -22,8 +26,8 @@ cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/check_scanout_import.
 Repeat with XB24 and XB30 to cover both red/blue packing orders. The check
 allocates a scratch buffer and binds it without submitting an image layout
 transition or any GPU reads. A passing result verifies import and binding
-for that device and modifier and verifies import of a real Linux sync-file
-descriptor. The scratch buffer normally has no pending producer writes. Live
-scanout ownership, GPU waits and release, color conversion and encoder
-submission need separate hardware validation.
+for that device and modifier and exercises the Vulkan synchronization
+round trip. The scratch buffer normally has no pending producer writes.
+Live scanout ownership and compositor buffer reuse, color conversion and
+encoder submission need separate hardware validation.
 `hermes_video.comp` contains the NV12 and P010 conversion experiments.
