@@ -41,14 +41,15 @@ the two planes on the device into the encoder image. The input uses FFmpeg's
 frame timeline and layout tracking. A completed run reports the encoder,
 GPU, requested dimensions and rate, and the first packet size.
 
-Build with the same Vulkan-enabled FFmpeg as the host:
+Build with the same Vulkan-enabled FFmpeg as the host. Set `render_node`
+to the discrete GPU's resolved DRM render node:
 
 ```sh
 cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/check_encode_input.c \
   $(pkg-config --cflags --libs libavcodec libavutil vulkan) -o check_encode_input
-./check_encode_input /dev/dri/renderD128 av1_vulkan pq 1920 1080 60
-./check_encode_input /dev/dri/renderD128 av1_vulkan pq 2560 1440 60
-./check_encode_input /dev/dri/renderD128 av1_vulkan pq 3840 2160 120
+./check_encode_input "$render_node" av1_vulkan pq 1920 1080 60
+./check_encode_input "$render_node" av1_vulkan pq 2560 1440 60
+./check_encode_input "$render_node" av1_vulkan pq 3840 2160 120
 ```
 
 Use `sdr` for NV12 and `hevc_vulkan` or `h264_vulkan` where supported.

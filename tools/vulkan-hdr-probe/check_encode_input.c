@@ -255,6 +255,16 @@ int main(int argc, char **argv) {
     if (error < 0) {
         goto done;
     }
+    const AVHWDeviceContext *hw = (const AVHWDeviceContext *) device->data;
+    const AVVulkanDeviceContext *vk = hw->hwctx;
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(vk->phys_dev, &properties);
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+        stage = "Select the render node for a discrete GPU";
+        error = AVERROR(ENODEV);
+        goto done;
+    }
+
     stage = "Find Vulkan Video encoder";
     const AVCodec *codec = avcodec_find_encoder_by_name(argv[2]);
     if (!codec) {
@@ -345,10 +355,6 @@ int main(int argc, char **argv) {
         error = AVERROR_INVALIDDATA;
     }
     if (error >= 0) {
-        const AVHWDeviceContext *hw = (const AVHWDeviceContext *) device->data;
-        const AVVulkanDeviceContext *vk = hw->hwctx;
-        VkPhysicalDeviceProperties properties;
-        vkGetPhysicalDeviceProperties(vk->phys_dev, &properties);
         printf("%s encoded %dx%d %s at %d fps configuration on %s, %d bytes from a GPU-only input\n",
                argv[2], width, height, argv[3], fps, properties.deviceName, packet->size);
     }
