@@ -222,8 +222,8 @@ done:
 }
 
 int main(int argc, char **argv) {
-    if (argc != 7 || strncmp(argv[1], "/dev/dri/renderD", 16) != 0) {
-        fprintf(stderr, "Usage: %s /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps\n",
+    if ((argc != 7 && argc != 8) || strncmp(argv[1], "/dev/dri/renderD", 16) != 0) {
+        fprintf(stderr, "Usage: %s /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps [bitstream]\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
@@ -353,6 +353,20 @@ int main(int argc, char **argv) {
     }
     if (error >= 0 && packet->size == 0) {
         error = AVERROR_INVALIDDATA;
+    }
+    if (error >= 0 && argc == 8) {
+        stage = "Save the encoded packet";
+        FILE *bitstream = fopen(argv[7], "wbx");
+        if (!bitstream) {
+            error = AVERROR(errno);
+            goto done;
+        }
+        const size_t written = fwrite(packet->data, 1, (size_t) packet->size, bitstream);
+        if (fclose(bitstream) != 0 || written != (size_t) packet->size) {
+            remove(argv[7]);
+            error = AVERROR(EIO);
+            goto done;
+        }
     }
     if (error >= 0) {
         printf("%s encoded %dx%d %s at %d fps configuration on %s, %d bytes from a GPU-only input\n",

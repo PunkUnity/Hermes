@@ -56,3 +56,11 @@ Use `sdr` for NV12 and `hevc_vulkan` or `h264_vulkan` where supported.
 The PQ test uses BT.2020 stream color tags and 10-bit input. Measure
 sustained throughput and the full HDR10 metadata path during a live stream
 with motion.
+
+Pass a fresh output path to check the actual bitstream's format and color
+tags. For example, save the first AV1 packet and inspect it with ffprobe.
+
+```sh
+./check_encode_input "$render_node" av1_vulkan pq 3840 2160 120 test-4k-pq.obu
+ffprobe -v error -f obu -show_entries stream=profile,pix_fmt,width,height,color_primaries,color_transfer,color_space -of default=nw=1 test-4k-pq.obu
+```
