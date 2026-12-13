@@ -3463,6 +3463,61 @@ namespace video {
     return std::nullopt;
   }
 
+  static capture_readiness_status_e check_capture_frame(
+    platf::display_t &disp, const encoder_t &encoder, const config_t &config,
+    platf::img_t &frame, bool client_hdr_requested, const std::string &label,
+    std::string &failure, capture_readiness_t &result
+  ) {
+    using namespace std::literals;
+    platf::note_vaapi_encode_gpu(-1);
+    auto encode_device = make_encode_device(disp, encoder, config);
+    if (!encode_device) {
+      failure = "The " + std::string {encoder.name} + " encoder cannot take frames from " + label;
+      return capture_readiness_status_e::failed;
+    }
+    const auto *avcodec_device = dynamic_cast<const platf::avcodec_encode_device_t *>(encode_device.get());
+    if (encoder.name == vulkan.name && client_hdr_requested && disp.is_hdr() && avcodec_device &&
+        !supports_vulkan_hdr_input(avcodec_device->host_input_format)) {
+      failure = "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout";
+      return capture_readiness_status_e::retry_sdr;
+    }
+    auto session = make_encode_session(&disp, encoder, config, disp.width, disp.height, std::move(encode_device));
+    if (!session) {
+      failure = "The " + std::string {encoder.name} + " encoder could not start for " + label;
+      return capture_readiness_status_e::failed;
+    }
+    if (session->convert(frame)) {
+      failure = "A frame from " + label + " could not be imported or converted on the " + std::string {encoder.name} + " encoder's GPU";
+      return capture_readiness_status_e::failed;
+    }
+    session->request_idr_frame();
+    // The one-frame check must never consume a packet from a real stream or
+    // from another launch that is probing at the same time.
+    const auto probe_mail = std::make_shared<safe::mail_raw_t>();
+    auto packets = probe_mail->queue<packet_t>(mail::video_packets);
+    for (int attempt = 0; !packets->peek(); ++attempt) {
+      if (attempt == 10 || encode(1, *session, packets, nullptr, {})) {
+        failure = "The " + std::string {encoder.name} + " encoder failed on a frame from " + label;
+        return capture_readiness_status_e::failed;
+      }
+    }
+    packets->pop();
+
+    // Read the GPU identity from the encoder that produced the packet.
+    if (&encoder == &vulkan) {
+      const auto *avcodec_session = dynamic_cast<const avcodec_encode_session_t *>(session.get());
+      if (avcodec_session && avcodec_session->avcodec_ctx->hw_frames_ctx) {
+        const auto *frames = reinterpret_cast<const AVHWFramesContext *>(avcodec_session->avcodec_ctx->hw_frames_ctx->data);
+        result.gpu = vulkan_device_properties(*frames->device_ctx).deviceName;
+      }
+    } else if (encoder.name == vaapi.name) {
+      if (auto actual = platf::last_vaapi_encode_gpu(); !actual.empty()) {
+        result.gpu = std::move(actual);
+      }
+    }
+    return capture_readiness_status_e::ready;
+  }
+
   static capture_readiness_status_e check_capture_path_impl(const config_t &stream, std::string &failure, capture_readiness_t &result) {
     using namespace std::literals;
     if (!chosen_encoder) {
@@ -3600,53 +3655,36 @@ namespace video {
       return capture_readiness_status_e::failed;
     }
 
-    platf::note_vaapi_encode_gpu(-1);
-    auto encode_device = make_encode_device(*disp, encoder, config);
-    if (!encode_device) {
-      failure = "The " + std::string {encoder.name} + " encoder cannot take frames from " + label;
-      return capture_readiness_status_e::failed;
-    }
-    const auto *avcodec_device = dynamic_cast<const platf::avcodec_encode_device_t *>(encode_device.get());
-    if (encoder.name == vulkan.name && stream.dynamicRange && display_hdr && avcodec_device &&
-        !supports_vulkan_hdr_input(avcodec_device->host_input_format)) {
-      failure = "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout";
-      return capture_readiness_status_e::retry_sdr;
-    }
-    auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
-    if (!session) {
-      failure = "The " + std::string {encoder.name} + " encoder could not start for " + label;
-      return capture_readiness_status_e::failed;
-    }
-    if (session->convert(*frame)) {
-      failure = "A frame from " + label + " could not be imported or converted on the " + std::string {encoder.name} + " encoder's GPU";
-      return capture_readiness_status_e::failed;
-    }
-    session->request_idr_frame();
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
-    for (int attempt = 0; !packets->peek(); ++attempt) {
-      if (attempt == 10 || encode(1, *session, packets, nullptr, {})) {
-        failure = "The " + std::string {encoder.name} + " encoder failed on a frame from " + label;
-        return capture_readiness_status_e::failed;
-      }
-    }
-    packets->pop();
+    const auto preferred_format = config.videoFormat;
+    auto readiness = check_capture_frame(*disp, encoder, config, *frame, stream.dynamicRange, label, failure, result);
+    if (&encoder == &vulkan && readiness == capture_readiness_status_e::failed) {
+      // The requested display mode can exceed an individual codec's usable
+      // limits even when the adapter passed the general codec probe. Try the
+      // other advertised codecs at the same color depth on this scanout.
+      for (const auto format : {1, 2}) {
+        const auto &codec = format == 1 ? encoder.hevc : encoder.av1;
+        const auto active_mode = format == 1 ? active_hevc_mode : active_av1_mode;
+        if (format == preferred_format || active_mode < (config.dynamicRange ? 3 : 2) || !codec[encoder_t::PASSED] ||
+            (config.dynamicRange && !codec[encoder_t::DYNAMIC_RANGE])) {
+          continue;
+        }
 
-    // Read the GPU identity from the encoder that produced the packet.
-    if (&encoder == &vulkan) {
-      const auto *avcodec_session = dynamic_cast<const avcodec_encode_session_t *>(session.get());
-      if (avcodec_session && avcodec_session->avcodec_ctx->hw_frames_ctx) {
-        const auto *frames = reinterpret_cast<const AVHWFramesContext *>(avcodec_session->avcodec_ctx->hw_frames_ctx->data);
-        result.gpu = vulkan_device_properties(*frames->device_ctx).deviceName;
-      }
-    } else if (encoder.name == vaapi.name) {
-      if (auto actual = platf::last_vaapi_encode_gpu(); !actual.empty()) {
-        result.gpu = std::move(actual);
+        BOOST_LOG(info) << "Capture readiness: "sv << failure << "; trying ["sv << codec.name << ']';
+        config.videoFormat = format;
+        readiness = check_capture_frame(*disp, encoder, config, *frame, stream.dynamicRange, label, failure, result);
+        if (readiness != capture_readiness_status_e::failed) {
+          break;
+        }
       }
     }
+    if (readiness != capture_readiness_status_e::ready) {
+      return readiness;
+    }
+    failure.clear();
     const auto &gpu = result.gpu;
     result.frame_seen = true;
     BOOST_LOG(info) << "Capture readiness: " << label << " (" << disp->width << 'x' << disp->height << " at "
-                    << config.framerate << " fps) captured, converted and encoded by " << encoder.name
+                    << config.framerate << " fps) captured, converted and encoded by " << encoder.codec_from_config(config).name
                     << (gpu.empty() ? ""s : " on "s + gpu);
     return capture_readiness_status_e::ready;
   }
