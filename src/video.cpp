@@ -3387,6 +3387,13 @@ namespace video {
     return true;
   }
 
+  static bool meets_codec_modes(const encoder_t &encoder) {
+    const auto supports = [](const encoder_t::codec_t &codec, int mode) {
+      return mode < 2 || (codec[encoder_t::PASSED] && (mode != 3 || codec[encoder_t::DYNAMIC_RANGE]));
+    };
+    return supports(encoder.hevc, active_hevc_mode) && supports(encoder.av1, active_av1_mode);
+  }
+
   static bool validate_vulkan_encoder(bool expect_failure) {
     auto adapters = discrete_vulkan_adapters();
     const auto &preferred = config::video.adapter_name;
@@ -3402,15 +3409,38 @@ namespace video {
       BOOST_LOG(warning) << "Vulkan Video found no discrete GPU with a video encode queue."sv;
     }
 
+    struct adapter_capabilities_t {
+      vulkan_adapter_t adapter;
+      std::bitset<encoder_t::MAX_FLAGS> h264, hevc, av1;
+    };
+    std::optional<adapter_capabilities_t> fallback;
     for (const auto &adapter : adapters) {
       selected_vulkan_adapter = adapter;
-      if (validate_encoder(vulkan, expect_failure)) {
+      if (!validate_encoder(vulkan, expect_failure)) {
+        BOOST_LOG(warning) << "Vulkan Video probe failed on adapter ["sv << adapter.selector << "]."sv;
+        continue;
+      }
+      if (meets_codec_modes(vulkan)) {
         return true;
       }
-      BOOST_LOG(warning) << "Vulkan Video probe failed on adapter ["sv << adapter.selector << "]."sv;
+
+      // Retain the first usable adapter if none pass the requested modes.
+      if (!fallback) {
+        fallback = adapter_capabilities_t {adapter, vulkan.h264.capabilities, vulkan.hevc.capabilities, vulkan.av1.capabilities};
+      }
+      BOOST_LOG(info) << "Vulkan Video adapter ["sv << adapter.selector << "] lacks a configured codec mode; trying other adapters."sv;
     }
-    selected_vulkan_adapter = {};
-    return false;
+
+    if (!fallback) {
+      selected_vulkan_adapter = {};
+      return false;
+    }
+    selected_vulkan_adapter = std::move(fallback->adapter);
+    vulkan.h264.capabilities = fallback->h264;
+    vulkan.hevc.capabilities = fallback->hevc;
+    vulkan.av1.capabilities = fallback->av1;
+    BOOST_LOG(info) << "Vulkan Video retaining the supported codec modes on adapter ["sv << selected_vulkan_adapter.selector << "]."sv;
+    return true;
   }
 
   std::optional<capture_readiness_mode_t> choose_capture_readiness_mode(
@@ -3742,16 +3772,7 @@ namespace video {
           continue;
         }
 
-        // Skip it if it doesn't support the specified codec at all
-        if ((active_hevc_mode >= 2 && !encoder->hevc[encoder_t::PASSED]) ||
-            (active_av1_mode >= 2 && !encoder->av1[encoder_t::PASSED])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 3 && !encoder->hevc[encoder_t::DYNAMIC_RANGE]) ||
-            (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE])) {
+        if (!meets_codec_modes(*encoder)) {
           pos++;
           continue;
         }
