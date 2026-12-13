@@ -4,7 +4,10 @@
 explicit DRM render node can bind a sampled GPU image to a GBM DMA-BUF.
 The scratch buffer uses the same packed layouts as Hermes-KMS SDR and HDR
 capture. The tool reports the exact DRM modifier and whether FFmpeg enabled
-foreign queue ownership on that Vulkan device.
+foreign queue ownership on that Vulkan device. It also exports the scratch
+DMA-BUF write fence with `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` and imports it as
+a temporary binary Vulkan semaphore, matching the sync-file handoff used by
+Hermes-KMS for acquired frames.
 
 Build with the system GBM, libdrm, Vulkan and FFmpeg development packages.
 Use an FFmpeg build that enables Vulkan and libdrm.
@@ -19,6 +22,8 @@ cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/check_scanout_import.
 Repeat with XB24 and XB30 to cover both red/blue packing orders. The check
 allocates a scratch buffer and binds it without submitting an image layout
 transition or any GPU reads. A passing result verifies import and binding
-for that device and modifier. Live scanout ownership, fence handling, color
-conversion and encoder submission need separate hardware validation.
+for that device and modifier and verifies import of a real Linux sync-file
+descriptor. The scratch buffer normally has no pending producer writes. Live
+scanout ownership, GPU waits and release, color conversion and encoder
+submission need separate hardware validation.
 `hermes_video.comp` contains the NV12 and P010 conversion experiments.

@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Check a GBM scratch buffer with the packed layouts Hermes-KMS exports.
+#include <errno.h>
 #include <fcntl.h>
+#include <linux/dma-buf.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <drm_fourcc.h>
@@ -31,6 +34,62 @@ static bool enabled(const AVVulkanDeviceContext *vk, const char *extension) {
         }
     }
     return false;
+}
+
+static bool check_sync_import(const AVVulkanDeviceContext *vk, PFN_vkGetDeviceProcAddr get_proc, int dma_buf) {
+    if (!enabled(vk, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME)) {
+        fprintf(stderr, "Vulkan device lacks external semaphore FD support\n");
+        return false;
+    }
+
+    const VkPhysicalDeviceExternalSemaphoreInfo query = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+    };
+    VkExternalSemaphoreProperties properties = { .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES };
+    PFN_vkGetPhysicalDeviceExternalSemaphoreProperties get_properties =
+        (PFN_vkGetPhysicalDeviceExternalSemaphoreProperties) vk->get_proc_addr(
+            vk->inst, "vkGetPhysicalDeviceExternalSemaphoreProperties");
+    get_properties(vk->phys_dev, &query, &properties);
+
+    PFN_vkImportSemaphoreFdKHR import_fd = (PFN_vkImportSemaphoreFdKHR) get_proc(vk->act_dev, "vkImportSemaphoreFdKHR");
+    if (!import_fd || !(properties.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT)) {
+        fprintf(stderr, "Vulkan device cannot import a Linux sync_file as a binary semaphore\n");
+        return false;
+    }
+
+    // Snapshot the DMA-BUF producer fences the way the Hermes-KMS driver does
+    // for ACQUIRE_FRAME. The scratch buffer normally has no outstanding writes.
+    struct dma_buf_export_sync_file export_sync = { .flags = DMA_BUF_SYNC_READ, .fd = -1 };
+    int ret;
+    do {
+        ret = ioctl(dma_buf, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &export_sync);
+    } while (ret < 0 && errno == EINTR);
+    if (ret < 0) {
+        perror("Export scratch DMA-BUF producer fence");
+        return false;
+    }
+
+    const VkSemaphoreCreateInfo create = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+    VkSemaphore semaphore = VK_NULL_HANDLE;
+    VkResult result = vkCreateSemaphore(vk->act_dev, &create, vk->alloc, &semaphore);
+    if (result == VK_SUCCESS) {
+        const VkImportSemaphoreFdInfoKHR import = {
+            .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+            .semaphore = semaphore,
+            .flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT,
+            .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
+            .fd = export_sync.fd,
+        };
+        result = import_fd(vk->act_dev, &import);
+        vkDestroySemaphore(vk->act_dev, semaphore, vk->alloc);
+    }
+    if (result != VK_SUCCESS) {
+        close(export_sync.fd);
+        fprintf(stderr, "Import producer sync_file failed (%d)\n", result);
+        return false;
+    }
+    return true;
 }
 
 static int check_import(const AVVulkanDeviceContext *vk, struct gbm_bo *buffer, VkFormat format) {
@@ -135,6 +194,11 @@ static int check_import(const AVVulkanDeviceContext *vk, struct gbm_bo *buffer, 
         return EXIT_FAILURE;
     }
 
+    if (!check_sync_import(vk, get_device_proc, fd)) {
+        close(fd);
+        return EXIT_FAILURE;
+    }
+
     int status = EXIT_FAILURE;
     const char *stage = "Create imported image";
     VkImage image = VK_NULL_HANDLE;
@@ -196,6 +260,7 @@ static int check_import(const AVVulkanDeviceContext *vk, struct gbm_bo *buffer, 
     printf("Imported %ux%u, VkFormat %d, modifier 0x%016llx, %d plane(s)\n",
            image_info.extent.width, image_info.extent.height, format,
            (unsigned long long) modifier, planes);
+    puts("Producer sync_file imported as a temporary Vulkan semaphore");
     printf("Vulkan foreign queue ownership enabled: %s\n",
            enabled(vk, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) ? "yes" : "no");
     status = EXIT_SUCCESS;
