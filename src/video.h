@@ -425,6 +425,12 @@ namespace video {
     bool client_hdr_requested, bool display_hdr, bool hevc_hdr_supported, bool av1_hdr_supported
   );
 
+  enum class capture_readiness_status_e {
+    ready,
+    failed,
+    retry_sdr
+  };
+
   /**
    * @brief Run one real frame through the path a stream will use.
    * @details Opens the display, captures a frame from it, converts it on the
@@ -436,11 +442,11 @@ namespace video {
    * chooses its own size and a codec matching the effective display color.
    * @param failure Set to the failed step and its reason.
    * @param client The paired client whose launch this check is for.
-   * @return 0 when a frame went all the way through, or when the display
-   * produced no new frame in time (logged; a static screen may not); -1 when
-   * a step failed.
+   * @return Ready when a frame went all the way through or the display was idle,
+   * retry_sdr when a new SDR launch can avoid an unsupported Vulkan HDR scanout,
+   * or failed for any other error.
    */
-  int check_capture_path(const config_t &stream, std::string &failure, const std::string &client = {});
+  capture_readiness_status_e check_capture_path(const config_t &stream, std::string &failure, const std::string &client = {});
 
   /**
    * @brief What the last capture-path check found, for a client to show.
