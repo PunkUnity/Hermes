@@ -31,3 +31,27 @@ round trip. The scratch buffer normally has no pending producer writes.
 Live scanout ownership and compositor buffer reuse, color conversion and
 encoder submission need separate hardware validation.
 `hermes_video.comp` contains the NV12 and P010 conversion experiments.
+
+## GPU-generated encoder input
+
+`check_encode_input.c` opens the encoder on the Vulkan device corresponding
+to a real DRM render node. It allocates an FFmpeg Vulkan Video frame,
+generates a gray NV12 or P010 picture with `vkCmdFillBuffer`, and copies
+the two planes on the device into the encoder image. The input uses FFmpeg's
+frame timeline and layout tracking. A completed run reports the encoder,
+GPU, requested dimensions and rate, and the first packet size.
+
+Build with the same Vulkan-enabled FFmpeg as the host:
+
+```sh
+cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/check_encode_input.c \
+  $(pkg-config --cflags --libs libavcodec libavutil vulkan) -o check_encode_input
+./check_encode_input /dev/dri/renderD128 av1_vulkan pq 1920 1080 60
+./check_encode_input /dev/dri/renderD128 av1_vulkan pq 2560 1440 60
+./check_encode_input /dev/dri/renderD128 av1_vulkan pq 3840 2160 120
+```
+
+Use `sdr` for NV12 and `hevc_vulkan` or `h264_vulkan` where supported.
+The PQ test uses BT.2020 stream color tags and 10-bit input. Measure
+sustained throughput and the full HDR10 metadata path during a live stream
+with motion.
