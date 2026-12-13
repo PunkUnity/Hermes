@@ -993,6 +993,16 @@ namespace video {
     return format == AV_PIX_FMT_X2RGB10LE || format == AV_PIX_FMT_X2BGR10LE;
   }
 
+  static VkPhysicalDeviceProperties vulkan_device_properties(const AVHWDeviceContext &device, VkPhysicalDeviceIDProperties *id = nullptr) {
+    const auto *vk = static_cast<const AVVulkanDeviceContext *>(device.hwctx);
+    auto get_properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(vk->get_proc_addr(vk->inst, "vkGetPhysicalDeviceProperties2"));
+    VkPhysicalDeviceProperties2 properties {};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = id;
+    get_properties(vk->phys_dev, &properties);
+    return properties.properties;
+  }
+
   static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *) {
     avcodec_buffer_t device;
     const auto &adapter = selected_vulkan_adapter.selector;
@@ -1019,23 +1029,18 @@ namespace video {
     // Verify the actual device, including explicit adapters and any change in
     // enumeration order between instances. Only hand discrete GPUs to the encoder.
     const auto *hw_device = reinterpret_cast<const AVHWDeviceContext *>(device->data);
-    const auto *vk = static_cast<const AVVulkanDeviceContext *>(hw_device->hwctx);
-    auto get_properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(vk->get_proc_addr(vk->inst, "vkGetPhysicalDeviceProperties2"));
     VkPhysicalDeviceIDProperties id {};
     id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
-    VkPhysicalDeviceProperties2 properties {};
-    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-    properties.pNext = &id;
-    get_properties(vk->phys_dev, &properties);
-    if (properties.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-      BOOST_LOG(error) << "Vulkan Video needs a discrete encoder GPU. Adapter ["sv << properties.properties.deviceName << "] is integrated or virtual."sv;
+    const auto properties = vulkan_device_properties(*hw_device, &id);
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+      BOOST_LOG(error) << "Vulkan Video needs a discrete encoder GPU. Adapter ["sv << properties.deviceName << "] is integrated or virtual."sv;
       return AVERROR(ENODEV);
     }
     if (const auto &expected = selected_vulkan_adapter.uuid; expected && !std::ranges::equal(*expected, id.deviceUUID)) {
       BOOST_LOG(error) << "Vulkan device order changed while opening adapter ["sv << adapter << "]."sv;
       return AVERROR(ENODEV);
     }
-    BOOST_LOG(debug) << "Vulkan Video encoder GPU: "sv << properties.properties.deviceName;
+    BOOST_LOG(debug) << "Vulkan Video encoder GPU: "sv << properties.deviceName;
     return device;
   }
 
@@ -3517,9 +3522,9 @@ namespace video {
     result.height = disp->height;
     result.framerate = config.framerate;
     result.encoder = encoder.name;
-    result.gpu = encoder.name == vulkan.name ?
-                   (config::video.adapter_name.empty() ? "Vulkan device selected by FFmpeg"s : config::video.adapter_name) :
-                   platf::encode_gpu_description(encoder.platform_formats->dev_type == platf::mem_type_e::cuda);
+    if (&encoder != &vulkan) {
+      result.gpu = platf::encode_gpu_description(encoder.platform_formats->dev_type == platf::mem_type_e::cuda);
+    }
 
     // One real frame. Capture backends call back on every poll, with
     // frame_captured false when nothing changed, so a deadline here ends it.
@@ -3596,9 +3601,14 @@ namespace video {
     }
     packets->pop();
 
-    // Report the GPU that encoded, not the one adapter_name names: KMS
-    // capture encodes on the GPU the captured display is on.
-    if (std::string_view {encoder.name} == "vaapi"sv) {
+    // Read the GPU identity from the encoder that produced the packet.
+    if (&encoder == &vulkan) {
+      const auto *avcodec_session = dynamic_cast<const avcodec_encode_session_t *>(session.get());
+      if (avcodec_session && avcodec_session->avcodec_ctx->hw_frames_ctx) {
+        const auto *frames = reinterpret_cast<const AVHWFramesContext *>(avcodec_session->avcodec_ctx->hw_frames_ctx->data);
+        result.gpu = vulkan_device_properties(*frames->device_ctx).deviceName;
+      }
+    } else if (encoder.name == vaapi.name) {
       if (auto actual = platf::last_vaapi_encode_gpu(); !actual.empty()) {
         result.gpu = std::move(actual);
       }
