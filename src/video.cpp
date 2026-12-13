@@ -3601,8 +3601,11 @@ namespace video {
       return capture_readiness_status_e::failed;
     }
 
-    config.width = disp->width;
-    config.height = disp->height;
+    // A prepared Hestia session carries the encoded viewport. This can
+    // differ from the capture dimensions when the compositor is scaled.
+    const bool use_prepared_size = &encoder == &vulkan && stream.width > 0 && stream.height > 0;
+    config.width = use_prepared_size ? stream.width : disp->width;
+    config.height = use_prepared_size ? stream.height : disp->height;
     result.width = disp->width;
     result.height = disp->height;
     result.framerate = config.framerate;
@@ -3683,8 +3686,9 @@ namespace video {
     failure.clear();
     const auto &gpu = result.gpu;
     result.frame_seen = true;
-    BOOST_LOG(info) << "Capture readiness: " << label << " (" << disp->width << 'x' << disp->height << " at "
-                    << config.framerate << " fps) captured, converted and encoded by " << encoder.codec_from_config(config).name
+    BOOST_LOG(info) << "Capture readiness: " << label << " (" << disp->width << 'x' << disp->height
+                    << ") encoded at " << config.width << 'x' << config.height << '@' << config.framerate
+                    << " by " << encoder.codec_from_config(config).name
                     << (gpu.empty() ? ""s : " on "s + gpu);
     return capture_readiness_status_e::ready;
   }

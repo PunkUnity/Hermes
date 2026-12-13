@@ -1593,22 +1593,21 @@ namespace nvhttp {
     launch_session->paired_client = std::static_pointer_cast<crypto::named_cert_t>(request->userp);
     launch_session->dolby_vision_game = requested_app && requested_app->dolby_vision_game;
     launch_session->game_hdr_mapping = requested_app && requested_app->game_hdr_mapping;
-    if (!is_input_only) {
-      if (const auto hestia_prepare = take_hestia_session_prepare(named_cert_p->uuid)) {
-        launch_session->width = hestia_prepare->width;
-        launch_session->height = hestia_prepare->height;
-        launch_session->fps = hestia_prepare->fps * 1000;
-        launch_session->enable_hdr = hestia_prepare->hdr;
-        launch_session->virtual_display = hestia_prepare->virtual_display;
-        launch_session->client_virtual_display = hestia_prepare->virtual_display;
-        launch_session->scale_factor = hestia_prepare->scale_factor;
-        launch_session->client_scale_factor = static_cast<int>(hestia_prepare->scale_factor);
-        launch_session->launch_mode = hestia_prepare->launch_mode;
-        BOOST_LOG(info) << "[HestiaAPI] applying prepared session for client " << named_cert_p->uuid
-                        << ": " << launch_session->width << 'x' << launch_session->height
-                        << '@' << hestia_prepare->fps << "Hz virtual_display=" << launch_session->virtual_display
-                        << " launch_mode=" << launch_session->launch_mode;
-      }
+    const auto hestia_prepare = !is_input_only ? take_hestia_session_prepare(named_cert_p->uuid) : std::nullopt;
+    if (hestia_prepare) {
+      launch_session->width = hestia_prepare->width;
+      launch_session->height = hestia_prepare->height;
+      launch_session->fps = hestia_prepare->fps * 1000;
+      launch_session->enable_hdr = hestia_prepare->hdr;
+      launch_session->virtual_display = hestia_prepare->virtual_display;
+      launch_session->client_virtual_display = hestia_prepare->virtual_display;
+      launch_session->scale_factor = hestia_prepare->scale_factor;
+      launch_session->client_scale_factor = static_cast<int>(hestia_prepare->scale_factor);
+      launch_session->launch_mode = hestia_prepare->launch_mode;
+      BOOST_LOG(info) << "[HestiaAPI] applying prepared session for client " << named_cert_p->uuid
+                      << ": " << launch_session->width << 'x' << launch_session->height
+                      << '@' << hestia_prepare->fps << "Hz virtual_display=" << launch_session->virtual_display
+                      << " launch_mode=" << launch_session->launch_mode;
     }
 
     auto session_route = proc::session_route_e::shared;
@@ -1835,6 +1834,10 @@ namespace nvhttp {
       // cannot be validated by trying to capture it as an SDR-only stream.
       stream.dynamicRange = launch_session->enable_hdr ? 1 : 0;
       stream.framerate = launch_session->fps / 1000;
+      if (hestia_prepare) {
+        stream.width = hestia_prepare->width;
+        stream.height = hestia_prepare->height;
+      }
       std::string failure;
       const auto readiness = video::check_capture_path(stream, failure, named_cert_p->uuid);
       if (readiness != video::capture_readiness_status_e::ready) {
