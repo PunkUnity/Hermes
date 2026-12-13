@@ -403,7 +403,7 @@ namespace video {
    *
    * @warning This is only safe to call when there is no client actively streaming.
    */
-  int probe_encoders();
+  int probe_encoders(bool prefer_vulkan = false);
 
   /**
    * @brief Codec and color depth for a capture readiness check.
@@ -484,7 +484,7 @@ namespace video {
    * has, so the encoders are validated on a display with nothing behind it.
    * @return 0 on success, -1 if no encoder works.
    */
-  int probe_encoders_without_display();
+  int probe_encoders_without_display(bool prefer_vulkan = false);
 
   /**
    * @brief Result of the last encoder probe, for diagnostics/metrics.

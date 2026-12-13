@@ -1066,6 +1066,7 @@ namespace video {
   };
 
   static encoder_t *chosen_encoder;
+  static bool chosen_encoder_preferred_vulkan = false;
   int active_hevc_mode;
   int active_av1_mode;
 
@@ -3721,23 +3722,26 @@ namespace video {
     }
   }
 
-  int probe_encoders_without_display() {
+  int probe_encoders_without_display(bool prefer_vulkan) {
     probe_without_display = true;
     auto reset = util::fail_guard([]() {
       probe_without_display = false;
     });
-    return probe_encoders();
+    return probe_encoders(prefer_vulkan);
   }
 
-  int probe_encoders() {
+  int probe_encoders(bool prefer_vulkan) {
+    // An explicit host choice always wins over a client's Auto preference.
+    prefer_vulkan = prefer_vulkan && config::video.encoder.empty();
+    const auto preferred_encoder = prefer_vulkan ? vulkan.name : std::string_view {config::video.encoder};
     auto encoder_list = encoders;
     std::vector<encoder_attempt_t> rejected_attempts;
-    if (config::video.encoder == vulkan.name) {
+    if (preferred_encoder == vulkan.name) {
       encoder_list.insert(encoder_list.begin(), &vulkan);
     }
 
     // If we already have a good encoder, check to see if another probe is required
-    if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    if (chosen_encoder && chosen_encoder_preferred_vulkan == prefer_vulkan && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
       return 0;
     }
 
@@ -3771,12 +3775,12 @@ namespace video {
       }
     };
 
-    if (!config::video.encoder.empty()) {
+    if (!preferred_encoder.empty()) {
       // If there is a specific encoder specified, use it if it passes validation
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
-        if (encoder->name == config::video.encoder) {
+        if (encoder->name == preferred_encoder) {
           // Remove the encoder from the list entirely if it fails validation
           const bool expect_failure = previous_encoder && previous_encoder != encoder;
           const bool valid = encoder == &vulkan ? validate_vulkan_encoder(expect_failure) : validate_encoder(*encoder, expect_failure);
@@ -3799,7 +3803,7 @@ namespace video {
       });
 
       if (chosen_encoder == nullptr) {
-        BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
+        BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << preferred_encoder << ']';
       }
     }
 
@@ -3869,6 +3873,7 @@ namespace video {
     BOOST_LOG(info) << "// Ignore any errors mentioned above, they are not relevant. //"sv;
     BOOST_LOG(info);
 
+    chosen_encoder_preferred_vulkan = prefer_vulkan;
     auto &encoder = *chosen_encoder;
 
     last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
