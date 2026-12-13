@@ -1836,7 +1836,8 @@ namespace nvhttp {
       stream.dynamicRange = launch_session->enable_hdr ? 1 : 0;
       stream.framerate = launch_session->fps / 1000;
       std::string failure;
-      if (video::check_capture_path(stream, failure, named_cert_p->uuid)) {
+      const auto readiness = video::check_capture_path(stream, failure, named_cert_p->uuid);
+      if (readiness != video::capture_readiness_status_e::ready) {
         if (config::video.ignore_encoder_probe_failure) {
           // The same escape hatch the encoder probe honours.
           BOOST_LOG(warning) << "Capture readiness: " << failure << "; continuing due to user configuration."sv;
@@ -1863,6 +1864,9 @@ namespace nvhttp {
           }
           tree.put("root.<xmlattr>.status_code", 503);
           tree.put("root.<xmlattr>.status_message", failure + ".");
+          if (readiness == video::capture_readiness_status_e::retry_sdr) {
+            tree.put("root.<xmlattr>.hdr_fallback", "sdr");
+          }
           tree.put("root.gamesession", 0);
           return;
         }

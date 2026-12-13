@@ -989,6 +989,10 @@ namespace video {
   // Updated by the encoder probe while no clients are streaming.
   static vulkan_adapter_t selected_vulkan_adapter;
 
+  static bool supports_vulkan_hdr_input(AVPixelFormat format) {
+    return format == AV_PIX_FMT_X2RGB10LE || format == AV_PIX_FMT_X2BGR10LE;
+  }
+
   static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *) {
     avcodec_buffer_t device;
     const auto &adapter = selected_vulkan_adapter.selector;
@@ -1946,8 +1950,7 @@ namespace video {
         BOOST_LOG(error) << "Vulkan Video needs an SDR scanout for an SDR stream."sv;
         return nullptr;
       }
-      const auto input_format = encode_device->host_input_format;
-      if (colorspace_is_hdr(colorspace) && input_format != AV_PIX_FMT_X2RGB10LE && input_format != AV_PIX_FMT_X2BGR10LE) {
+      if (colorspace_is_hdr(colorspace) && !supports_vulkan_hdr_input(encode_device->host_input_format)) {
         BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
         return nullptr;
       }
@@ -3425,11 +3428,11 @@ namespace video {
     return std::nullopt;
   }
 
-  static int check_capture_path_impl(const config_t &stream, std::string &failure, capture_readiness_t &result) {
+  static capture_readiness_status_e check_capture_path_impl(const config_t &stream, std::string &failure, capture_readiness_t &result) {
     using namespace std::literals;
     if (!chosen_encoder) {
       failure = "No working video encoder was found";
-      return -1;
+      return capture_readiness_status_e::failed;
     }
     const auto &encoder = *chosen_encoder;
     // The display the stream's capture will open, chosen the same way: the
@@ -3471,7 +3474,7 @@ namespace video {
     auto disp = platf::display(encoder.platform_formats->dev_type, name, config);
     if (!disp) {
       failure = "Capture could not open " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
     }
 
     const bool display_hdr = disp->is_hdr();
@@ -3486,7 +3489,7 @@ namespace video {
       if (!mode) {
         failure = "Capture output is HDR, but encoder [" + std::string {encoder.name} +
                   "] has no supported HDR codec (HEVC Main10 or AV1 Main10)";
-        return -1;
+        return capture_readiness_status_e::failed;
       }
 
       config.videoFormat = mode->video_format;
@@ -3501,11 +3504,11 @@ namespace video {
     if (!disp) {
       failure = "Capture could not open " + label +
                 (validate_hdr && display_hdr ? " in HDR mode" : "");
-      return -1;
+      return capture_readiness_status_e::failed;
     }
     if (disp->is_hdr() != display_hdr) {
       failure = "Capture color mode changed while checking " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
     }
 
     config.width = disp->width;
@@ -3556,33 +3559,39 @@ namespace video {
       if (timed_out || status == platf::capture_e::timeout) {
         // A display that is up but has nothing new to show is not broken.
         BOOST_LOG(warning) << "Capture readiness: " << label << " produced no new frame within 5 seconds; continuing"sv;
-        return 0;
+        return capture_readiness_status_e::ready;
       }
       failure = "Capture failed on " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
     }
 
     platf::note_vaapi_encode_gpu(-1);
     auto encode_device = make_encode_device(*disp, encoder, config);
     if (!encode_device) {
       failure = "The " + std::string {encoder.name} + " encoder cannot take frames from " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
+    }
+    const auto *avcodec_device = dynamic_cast<const platf::avcodec_encode_device_t *>(encode_device.get());
+    if (encoder.name == vulkan.name && stream.dynamicRange && display_hdr && avcodec_device &&
+        !supports_vulkan_hdr_input(avcodec_device->host_input_format)) {
+      failure = "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout";
+      return capture_readiness_status_e::retry_sdr;
     }
     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
     if (!session) {
       failure = "The " + std::string {encoder.name} + " encoder could not start for " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
     }
     if (session->convert(*frame)) {
       failure = "A frame from " + label + " could not be imported or converted on the " + std::string {encoder.name} + " encoder's GPU";
-      return -1;
+      return capture_readiness_status_e::failed;
     }
     session->request_idr_frame();
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     for (int attempt = 0; !packets->peek(); ++attempt) {
       if (attempt == 10 || encode(1, *session, packets, nullptr, {})) {
         failure = "The " + std::string {encoder.name} + " encoder failed on a frame from " + label;
-        return -1;
+        return capture_readiness_status_e::failed;
       }
     }
     packets->pop();
@@ -3599,19 +3608,19 @@ namespace video {
     BOOST_LOG(info) << "Capture readiness: " << label << " (" << disp->width << 'x' << disp->height << " at "
                     << config.framerate << " fps) captured, converted and encoded by " << encoder.name
                     << (gpu.empty() ? ""s : " on "s + gpu);
-    return 0;
+    return capture_readiness_status_e::ready;
   }
 
   static std::mutex capture_readiness_mutex;
   static capture_readiness_t capture_readiness;
 
-  int check_capture_path(const config_t &stream, std::string &failure, const std::string &client) {
+  capture_readiness_status_e check_capture_path(const config_t &stream, std::string &failure, const std::string &client) {
     capture_readiness_t result;
     result.client = client;
-    const int status = check_capture_path_impl(stream, failure, result);
+    const auto status = check_capture_path_impl(stream, failure, result);
     result.checked = true;
-    result.ok = status == 0;
-    result.failure = status ? failure : std::string {};
+    result.ok = status == capture_readiness_status_e::ready;
+    result.failure = result.ok ? std::string {} : failure;
     result.checked_at = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::lock_guard lock {capture_readiness_mutex};
     capture_readiness = std::move(result);
