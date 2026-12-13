@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bitset>
 #include <deque>
@@ -14,8 +15,11 @@
 
 // lib includes
 #include <boost/pointer_cast.hpp>
+#include <dlfcn.h>
+#include <vulkan/vulkan.h>
 
 extern "C" {
+#include <libavutil/hwcontext_vulkan.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
@@ -40,11 +44,7 @@ extern "C" {
 #include "video_rate_control.h"
 
 #ifdef HAVE_PYROWAVE
-  // pyrowave.h refuses to compile unless the Vulkan types come first.
-  // clang-format off
-  #include <vulkan/vulkan.h>
   #include <pyrowave.h>
-  // clang-format on
   #include "platform/linux/pyrowave.h"
 #endif
 
@@ -909,9 +909,93 @@ namespace video {
   };
 
 
+  using vulkan_uuid_t = std::array<uint8_t, VK_UUID_SIZE>;
+
+  struct vulkan_adapter_t {
+    std::string selector;
+    std::optional<vulkan_uuid_t> uuid;
+  };
+
+  static std::vector<vulkan_adapter_t> discrete_vulkan_adapters() {
+    auto loader = dyn::handle({"libvulkan.so.1"});
+    if (!loader) {
+      return {};
+    }
+    auto close_loader = util::fail_guard([&]() {
+      dlclose(loader);
+    });
+    auto get_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr"));
+    if (!get_proc) {
+      return {};
+    }
+    auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get_proc(nullptr, "vkCreateInstance"));
+    VkApplicationInfo application {};
+    application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    application.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo create_info {};
+    create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    create_info.pApplicationInfo = &application;
+    VkInstance instance {};
+    if (!create_instance || create_instance(&create_info, nullptr, &instance) != VK_SUCCESS) {
+      return {};
+    }
+    auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(get_proc(instance, "vkDestroyInstance"));
+    auto destroy_instance = util::fail_guard([&]() {
+      destroy(instance, nullptr);
+    });
+    auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get_proc(instance, "vkEnumeratePhysicalDevices"));
+    auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(get_proc(instance, "vkGetPhysicalDeviceProperties2"));
+    auto queue_families = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(get_proc(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+
+    uint32_t count = 0;
+    if (enumerate(instance, &count, nullptr) != VK_SUCCESS || count == 0) {
+      return {};
+    }
+    std::vector<VkPhysicalDevice> devices(count);
+    if (enumerate(instance, &count, devices.data()) != VK_SUCCESS) {
+      return {};
+    }
+    std::vector<vulkan_adapter_t> adapters;
+    for (uint32_t index = 0; index < count; ++index) {
+      const auto physical_device = devices[index];
+      VkPhysicalDeviceIDProperties id {};
+      id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+      VkPhysicalDeviceProperties2 device {};
+      device.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+      device.pNext = &id;
+      properties(physical_device, &device);
+      if (device.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+        continue;
+      }
+
+      uint32_t queue_count = 0;
+      queue_families(physical_device, &queue_count, nullptr);
+      std::vector<VkQueueFamilyProperties> queues(queue_count);
+      queue_families(physical_device, &queue_count, queues.data());
+      queues.resize(queue_count);
+      if (std::ranges::none_of(queues, [](const auto &queue) {
+            return queue.queueCount > 0 && (queue.queueFlags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) != 0;
+          })) {
+        continue;
+      }
+
+      vulkan_uuid_t uuid;
+      std::ranges::copy(id.deviceUUID, uuid.begin());
+      adapters.push_back({std::to_string(index), uuid});
+    }
+    return adapters;
+  }
+
+  // Updated by the encoder probe while no clients are streaming.
+  static vulkan_adapter_t selected_vulkan_adapter;
+
   static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *) {
     avcodec_buffer_t device;
-    const auto &adapter = config::video.adapter_name;
+    const auto &adapter = selected_vulkan_adapter.selector;
+    if (adapter.empty()) {
+      return AVERROR(ENODEV);
+    }
+
     int result;
     if (adapter.starts_with("/dev/dri/")) {
       avcodec_buffer_t drm;
@@ -920,7 +1004,7 @@ namespace video {
         result = av_hwdevice_ctx_create_derived(&device, AV_HWDEVICE_TYPE_VULKAN, drm.get(), 0);
       }
     } else {
-      result = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.empty() ? nullptr : adapter.c_str(), nullptr, 0);
+      result = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.c_str(), nullptr, 0);
     }
 
     if (result < 0) {
@@ -928,6 +1012,26 @@ namespace video {
       BOOST_LOG(error) << "Couldn't open the Vulkan Video device: "sv << av_make_error_string(message, sizeof(message), result);
       return result;
     }
+    // Verify the actual device, including explicit adapters and any change in
+    // enumeration order between instances. Only hand discrete GPUs to the encoder.
+    const auto *hw_device = reinterpret_cast<const AVHWDeviceContext *>(device->data);
+    const auto *vk = static_cast<const AVVulkanDeviceContext *>(hw_device->hwctx);
+    auto get_properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(vk->get_proc_addr(vk->inst, "vkGetPhysicalDeviceProperties2"));
+    VkPhysicalDeviceIDProperties id {};
+    id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    VkPhysicalDeviceProperties2 properties {};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &id;
+    get_properties(vk->phys_dev, &properties);
+    if (properties.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+      BOOST_LOG(error) << "Vulkan Video needs a discrete encoder GPU. Adapter ["sv << properties.properties.deviceName << "] is integrated or virtual."sv;
+      return AVERROR(ENODEV);
+    }
+    if (const auto &expected = selected_vulkan_adapter.uuid; expected && !std::ranges::equal(*expected, id.deviceUUID)) {
+      BOOST_LOG(error) << "Vulkan device order changed while opening adapter ["sv << adapter << "]."sv;
+      return AVERROR(ENODEV);
+    }
+    BOOST_LOG(debug) << "Vulkan Video encoder GPU: "sv << properties.properties.deviceName;
     return device;
   }
 
@@ -3212,6 +3316,9 @@ namespace video {
         config.videoFormat = video_format;
 
         if (!flag_map[encoder_t::PASSED]) {
+          // Probing starts with every flag set. A failed base codec cannot
+          // use HDR or 4:4:4 and must never be picked by launch preflight.
+          flag_map.capabilities.reset();
           return;
         }
 
@@ -3270,6 +3377,32 @@ namespace video {
 
     fg.disable();
     return true;
+  }
+
+  static bool validate_vulkan_encoder(bool expect_failure) {
+    auto adapters = discrete_vulkan_adapters();
+    const auto &preferred = config::video.adapter_name;
+    if (!preferred.empty()) {
+      const auto detected = std::ranges::find(adapters, preferred, &vulkan_adapter_t::selector);
+      if (detected != adapters.end()) {
+        std::rotate(adapters.begin(), detected, detected + 1);
+      } else {
+        adapters.insert(adapters.begin(), {preferred, std::nullopt});
+      }
+    }
+    if (adapters.empty()) {
+      BOOST_LOG(warning) << "Vulkan Video found no discrete GPU with a video encode queue."sv;
+    }
+
+    for (const auto &adapter : adapters) {
+      selected_vulkan_adapter = adapter;
+      if (validate_encoder(vulkan, expect_failure)) {
+        return true;
+      }
+      BOOST_LOG(warning) << "Vulkan Video probe failed on adapter ["sv << adapter.selector << "]."sv;
+    }
+    selected_vulkan_adapter = {};
+    return false;
   }
 
   std::optional<capture_readiness_mode_t> choose_capture_readiness_mode(
@@ -3554,7 +3687,9 @@ namespace video {
 
         if (encoder->name == config::video.encoder) {
           // Remove the encoder from the list entirely if it fails validation
-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+          const bool expect_failure = previous_encoder && previous_encoder != encoder;
+          const bool valid = encoder == &vulkan ? validate_vulkan_encoder(expect_failure) : validate_encoder(*encoder, expect_failure);
+          if (!valid) {
             if (encoder == &vulkan) {
               rejected_attempts.push_back({"vulkan", false, "probe_failed"});
             }

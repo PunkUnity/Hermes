@@ -3043,9 +3043,11 @@ Build with a compatible static Open-Pantheon build-deps SDK compiled with
 path containing the SDK's `include` and `lib` directories before running
 the normal package build. The prefix must include matching FFmpeg and
 libcbs headers and archives, plus static x264, x265 and SVT-AV1 libraries.
-For GPU selection, leave the adapter blank for FFmpeg's default or specify
-a Vulkan device index or name. An explicit DRM render node requires an
-FFmpeg build with DRM device support.
+Hermes tries the preferred Vulkan adapter first, then probes the other
+discrete GPUs in Vulkan device order if the preferred GPU cannot encode.
+With no preferred adapter, Hermes starts with the first discrete GPU.
+Set the preferred adapter by Vulkan device index, name or DRM render node.
+DRM render nodes require an FFmpeg build with DRM device support.
 
 ## NVIDIA NVENC Encoder
 
