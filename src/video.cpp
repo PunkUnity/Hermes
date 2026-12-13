@@ -1056,7 +1056,8 @@ namespace video {
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "av1_vulkan"s},
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "hevc_vulkan"s},
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "h264_vulkan"s},
-    PARALLEL_ENCODING | SINGLE_SLICE_ONLY
+    // FFmpeg derives the HEVC picture order count width from the GOP size.
+    PARALLEL_ENCODING | SINGLE_SLICE_ONLY | LIMITED_GOP_SIZE
   };
 
   static const std::vector<encoder_t *> encoders {
