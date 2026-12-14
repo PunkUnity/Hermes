@@ -12,6 +12,7 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
 #include <libavutil/hwcontext_vulkan.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/time.h>
 #include "probe_rgb.h"
 
@@ -248,6 +249,7 @@ done:
 struct encode_stats {
     uint64_t packets;
     uint64_t bytes;
+    FILE *bitstream;
 };
 
 static int collect_packets(AVCodecContext *context, AVPacket *packet, bool flushing,
@@ -257,6 +259,10 @@ static int collect_packets(AVCodecContext *context, AVPacket *packet, bool flush
         if (!packet->size) {
             av_packet_unref(packet);
             return AVERROR_INVALIDDATA;
+        }
+        if (stats->bitstream && fwrite(packet->data, 1, (size_t) packet->size, stats->bitstream) != (size_t) packet->size) {
+            av_packet_unref(packet);
+            return AVERROR(EIO);
         }
         stats->packets++;
         stats->bytes += (uint64_t) packet->size;
@@ -268,9 +274,32 @@ static int collect_packets(AVCodecContext *context, AVPacket *packet, bool flush
     return error;
 }
 
+static int add_hdr10_metadata(AVFrame *picture) {
+    AVMasteringDisplayMetadata *mastering = av_mastering_display_metadata_create_side_data(picture);
+    AVContentLightMetadata *light = av_content_light_metadata_create_side_data(picture);
+    if (!mastering || !light) {
+        return AVERROR(ENOMEM);
+    }
+    const AVRational primaries[3][2] = {
+        {{35400, 50000}, {14600, 50000}},
+        {{8500, 50000}, {39850, 50000}},
+        {{6550, 50000}, {2300, 50000}},
+    };
+    memcpy(mastering->display_primaries, primaries, sizeof(primaries));
+    mastering->white_point[0] = (AVRational) {15635, 50000};
+    mastering->white_point[1] = (AVRational) {16450, 50000};
+    mastering->min_luminance = (AVRational) {1, 10000};
+    mastering->max_luminance = (AVRational) {1000, 1};
+    mastering->has_primaries = 1;
+    mastering->has_luminance = 1;
+    light->MaxCLL = 1000;
+    light->MaxFALL = 400;
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    if (argc < 7 || argc > 9 || strncmp(argv[1], "/dev/dri/renderD", 16) != 0) {
-        fprintf(stderr, "Usage: %s /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps [frames [shader-directory]]\n",
+    if (argc < 7 || argc > 10 || strncmp(argv[1], "/dev/dri/renderD", 16) != 0) {
+        fprintf(stderr, "Usage: %s /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps [frames [shader-directory [HEVC-output]]]\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
@@ -282,10 +311,15 @@ int main(int argc, char **argv) {
     const int height = positive_int(argv[5]);
     const int fps = positive_int(argv[6]);
     const int frames_to_encode = argc >= 8 ? positive_int(argv[7]) : 1;
-    const char *shader_directory = argc == 9 ? argv[8] : NULL;
+    const char *shader_directory = argc >= 9 ? argv[8] : NULL;
+    const char *bitstream_path = argc == 10 ? argv[9] : NULL;
     if (!codec_supported || !(hdr || sdr) || (hdr && h264) || width <= 0 || height <= 0 ||
         (width % 2 != 0) || (height % 2 != 0) || fps <= 0 || frames_to_encode <= 0) {
         fprintf(stderr, "Select a supported codec and range, even dimensions, and positive fps and frame count\n");
+        return EXIT_FAILURE;
+    }
+    if (bitstream_path && strcmp(argv[2], "hevc_vulkan") != 0) {
+        fprintf(stderr, "Elementary stream output is supported for HEVC only\n");
         return EXIT_FAILURE;
     }
 
@@ -294,6 +328,8 @@ int main(int argc, char **argv) {
     AVCodecContext *context = NULL;
     AVFrame *picture = NULL;
     AVPacket *packet = NULL;
+    struct encode_stats stats = {0};
+    bool bitstream_created = false;
     const char *stage = "Open DRM render device";
     int error = av_hwdevice_ctx_create(&drm, AV_HWDEVICE_TYPE_DRM, argv[1], NULL, 0);
     if (error < 0) {
@@ -360,6 +396,13 @@ int main(int argc, char **argv) {
     picture->color_primaries = context->color_primaries;
     picture->color_trc = context->color_trc;
     picture->colorspace = context->colorspace;
+    if (hdr && bitstream_path) {
+        stage = "Set synthetic HDR10 mastering metadata";
+        error = add_hdr10_metadata(picture);
+        if (error < 0) {
+            goto done;
+        }
+    }
     // Complete the GPU transfer before opening the codec, so no encoder
     // worker can be using this standalone probe's Vulkan queues.
     stage = "Populate encoder input using GPU transfer";
@@ -375,9 +418,17 @@ int main(int argc, char **argv) {
     if (error < 0) {
         goto done;
     }
+    if (bitstream_path) {
+        stage = "Create HEVC probe bitstream";
+        stats.bitstream = fopen(bitstream_path, "wbx");
+        if (!stats.bitstream) {
+            error = AVERROR(errno);
+            goto done;
+        }
+        bitstream_created = true;
+    }
     // Reuse immutable GPU pixel data. Each submission has a distinct PTS and
     // FFmpeg tracks GPU access to the image through its timeline semaphore.
-    struct encode_stats stats = {0};
     const int64_t start_us = av_gettime_relative();
     for (int i = 0; i < frames_to_encode; ++i) {
         picture->pts = i;
@@ -409,12 +460,26 @@ int main(int argc, char **argv) {
     }
 
     const int64_t elapsed_us = av_gettime_relative() - start_us;
+    if (stats.bitstream) {
+        stage = "Close HEVC probe bitstream";
+        const int result = fclose(stats.bitstream);
+        stats.bitstream = NULL;
+        if (result != 0) {
+            error = AVERROR(errno);
+            goto done;
+        }
+    }
     const AVHWDeviceContext *hw = (const AVHWDeviceContext *) device->data;
     const AVVulkanDeviceContext *vk = hw->hwctx;
-    VkPhysicalDeviceProperties properties;
-    vkGetPhysicalDeviceProperties(vk->phys_dev, &properties);
+    VkPhysicalDeviceDriverProperties driver = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+    VkPhysicalDeviceProperties2 properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &driver,
+    };
+    vkGetPhysicalDeviceProperties2(vk->phys_dev, &properties);
     printf("%s: %dx%d %s, configured at %d fps on %s\n",
-           argv[2], width, height, argv[3], fps, properties.deviceName);
+           argv[2], width, height, argv[3], fps, properties.properties.deviceName);
+    printf("Vulkan driver: %s (%s); FFmpeg: %s\n", driver.driverName, driver.driverInfo, av_version_info());
     printf("Synthetic GPU input (%s): %d submissions, %" PRIu64 " packets, %" PRIu64
            " bytes, %.1f submissions/s including drain\n",
            shader_directory ? "RGB compute conversion" : "YUV fill",
@@ -422,8 +487,14 @@ int main(int argc, char **argv) {
            frames_to_encode * 1000000.0 / (elapsed_us > 0 ? elapsed_us : 1));
 
 done:
+    if (stats.bitstream) {
+        fclose(stats.bitstream);
+    }
     if (error < 0) {
         fprintf(stderr, "%s: %s\n", stage, av_err2str(error));
+        if (bitstream_created) {
+            remove(bitstream_path);
+        }
     }
     av_packet_free(&packet);
     av_frame_free(&picture);

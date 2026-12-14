@@ -17,6 +17,41 @@ FFmpeg's DRM hardware context. The package is usable for testing its build
 and capture probes. Live Vulkan on Hermes-KMS remains gated until the
 GPU-only scanout handoff is integrated.
 
+## Run the host qualification suite
+
+Use the Vulkan SDK from the same host build. `build.sh` also accepts the
+system FFmpeg libraries when `HERMES_MCPP_FFMPEG_PREFIX` is unset. Synthetic
+encoding then depends on which encoders the system libraries provide.
+The bundle build needs `glslang`, `spirv-tools`, `pkgconf`, GBM, libdrm and
+Vulkan headers. The runner needs Python 3, `ffprobe` and `ffmpeg`.
+
+```bash
+HERMES_MCPP_FFMPEG_PREFIX="$PWD/target/vulkan-ffmpeg-sdk/install/ffmpeg" \
+  bash tools/vulkan-hdr-probe/build.sh /path/to/Hermes-KMS target/vulkan-probes
+python3 target/vulkan-probes/qualify.py --render-node /dev/dri/renderD128 \
+  --output "$HOME/hermes-tests/vulkan-smoke"
+```
+
+Choose the actual encode GPU node from the host report. With an active and
+accessible Hermes-KMS output, pass `--capture-node` with its render node to
+include the live import check. Omit it if no such output is running. Use a
+new output directory for every run. `--matrix full` tests 1080p, 1440p and
+2160p at both 60 and 120 fps in SDR and PQ. Start with the smoke run, which
+checks 1080p60 SDR and PQ. The runner records each command, exit status,
+kernel and GPU identity, elapsed time and process CPU time. It keeps the
+compressed bitstreams, first-frame metadata, per-case logs and `summary.json`.
+
+For each successful hardware encode, `ffprobe` checks codec profile, bit
+depth, frame size, range, transfer and primaries. The PQ case also checks
+the encoded mastering display primaries, white point, luminance, MaxCLL and MaxFALL. `ffmpeg` software-decodes
+the synthetic stream to verify all frames arrive and decode cleanly. This
+test uses synthetic pixels. Normal Hermes capture and Hestia presentation
+are measured in a separate moving-content run. The runner reports unpaced
+encode throughput including bitstream writes. A throughput number alone
+cannot establish display cadence. An unsupported case, an incorrect
+bitstream, throughput below the requested rate or a failed attempted import is reported and returns a nonzero
+overall result.
+
 ## Build the capture import probe
 
 `check_scanout_import.c` checks whether the Vulkan device derived from an
