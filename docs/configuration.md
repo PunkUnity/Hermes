@@ -3034,11 +3034,12 @@ unsupported encoder or live capture configuration fail visibly.
 
 Live Vulkan Video uses the dedicated Hermes-KMS virtual display. Select a
 virtual output mode that matches the stream size. Capture, RGB-to-YUV
-conversion and encoding use DMA-BUF and Vulkan on the GPU. Use a Vulkan
-Video driver with encode support for the requested codec, compatible DRM
-format modifiers and external memory and semaphore support. The compositor
-and driver need to respect DMA-BUF reservation fences before writing to a
-buffer again. The alpha supports a separate SDR desktop or an active
+conversion and encoding use DMA-BUF and Vulkan on the GPU. The test path
+requires the AMD Mesa Vulkan driver (RADV) with encode support for the
+requested codec, compatible DRM format modifiers and external memory and
+semaphore support. The scanout needs an implicitly synchronized DMA-BUF so
+AMDGPU can wait on the compositor's writes and register the conversion
+fence with the buffer reservation during GPU submission. The alpha supports a separate SDR desktop or an active
 full-range 10-bit PQ scanout for HDR10. HDR10 also requires HEVC Main10 or
 AV1 10-bit encode support. Separate cursor planes, scaling, HDR10+ and
 Dolby Vision are outside the Vulkan alpha. A client can use its ordinary
