@@ -2,7 +2,7 @@ name: Vulkan SDR probes
 
 on:
   push:
-    branches: ['work/vulkan-gpu-pipeline']
+    branches: ['work/vulkan-gpu-pipeline', 'test/vulkan-alpha']
   workflow_dispatch:
 
 permissions:
@@ -32,6 +32,15 @@ jobs:
         run: |
           set -euo pipefail
           bash tools/vulkan-hdr-probe/build.sh .ci-hermes-kms probe-bundle
+          shader=tools/vulkan-hdr-probe/hermes_video.comp
+          glslangValidator --target-env vulkan1.2 -DHERMES_YUV_BUFFER=1 \
+            --vn hermes_nv12_shader -o probe-bundle/hermes_vulkan_nv12.h "$shader"
+          glslangValidator --target-env vulkan1.2 -DHERMES_YUV_BUFFER=1 -DHERMES_P010=1 \
+            --vn hermes_p010_shader -o probe-bundle/hermes_vulkan_p010.h "$shader"
+          c++ -std=c++23 -Wall -Wextra -Werror -Wno-missing-field-initializers \
+            -Iprobe-bundle $(pkg-config --cflags libavutil libdrm vulkan) \
+            -fsyntax-only src/platform/linux/vulkan_rgb_input.cpp
+          rm probe-bundle/hermes_vulkan_nv12.h probe-bundle/hermes_vulkan_p010.h
 
           if output=$(probe-bundle/check_scanout_import /dev/dri/renderD999 --hermes-kms /dev/dri/renderD998 2>&1); then
             exit 1

@@ -74,6 +74,26 @@ namespace {
       hermes::build::add_wayland_protocol(scanner.c_str(), input.c_str(), out.c_str());
     }
   }
+
+  void add_vulkan_shaders(const fs::path &root, const fs::path &out) {
+    const auto source = root / "tools/vulkan-hdr-probe/hermes_video.comp";
+    mcpp::include_dir(out.c_str());
+    for (const auto format : {"nv12", "p010"}) {
+      const auto id = std::string {"hermes_vulkan_"} + format;
+      const auto symbol = std::string {"hermes_"} + format + "_shader";
+      const auto header = out / (id + ".h");
+      mcpp::action action;
+      action.id = id.c_str();
+      action.role = mcpp::roles::source;
+      action.arg("glslangValidator").arg("--target-env").arg("vulkan1.2").arg("-DHERMES_YUV_BUFFER=1");
+      if (std::string_view {format} == "p010") {
+        action.arg("-DHERMES_P010=1");
+      }
+      action.arg("--vn").arg(symbol.c_str()).arg("-o").arg(header.c_str()).arg(source.c_str())
+        .input(source.c_str()).output(header.c_str());
+      action.submit();
+    }
+  }
   fs::path ffmpeg_prefix(const fs::path &root) {
     const auto override = fs::path(hermes::build::configured_path("HERMES_MCPP_FFMPEG_PREFIX"));
     return override.empty() ? root / "third-party/build-deps/dist/Linux-x86_64" : override;
@@ -191,6 +211,7 @@ int main() {
   const auto root = manifest.parent_path().parent_path();
   const auto out = fs::path(mcpp::out_dir());
   link_codec_and_boost_archives(root);
+  add_vulkan_shaders(root, out);
   const bool package_assets = mcpp::has_feature("package-assets");
   if (package_assets) {
     hermes::build::add_web_assets(root, out, "/usr/share/hermes");

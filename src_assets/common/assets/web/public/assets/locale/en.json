@@ -321,7 +321,7 @@
         "encoder_desc": "Force a specific encoder, otherwise Hermes will select the best available option. Note: If you specify a hardware encoder on Windows, it must match the GPU where the display is connected.",
         "encoder_software": "Software",
         "encoder_vulkan": "Vulkan Video (alpha)",
-        "encoder_vulkan_desc": "Requires a Vulkan Video-capable FFmpeg build and driver. Probes H.264, HEVC and AV1. HDR10 needs a 10-bit PQ Hermes-KMS output. If Vulkan fails the probe, Hermes selects another encoder.",
+        "encoder_vulkan_desc": "Experimental GPU capture and encoding. Requires a Vulkan Video-capable FFmpeg build, a discrete GPU with Vulkan Video encode and DMA-BUF support, and Hermes-KMS with a matching virtual display mode. HDR10 requires an actual 10-bit PQ output. The separate host cursor plane is currently omitted. In Autodetect, Hermes can select another encoder if Vulkan is unavailable.",
         "envvar_compatibility_mode": "ENVVAR compatibility mode",
         "envvar_compatibility_mode_desc": "Enable compatibility mode for environment variables. This will modify the behavior of certain environment variables to be more compatible with older tools.",
         "external_ip": "External IP",

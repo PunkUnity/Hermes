@@ -1669,14 +1669,25 @@ std::string get_local_ip_for_gateway() {
   }
 
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
-    const auto host_memory_type = hwdevice_type == mem_type_e::vulkan ? mem_type_e::system : hwdevice_type;
+    if (hwdevice_type == mem_type_e::vulkan) {
+#ifdef HERMES_BUILD_DRM
+      if (VDISPLAY::isHermesKmsDisplay(display_name) && config.kwin_wayland_socket.empty() && config.kwin_pipewire_socket.empty()) {
+        return kms_display(hwdevice_type, display_name, config);
+      }
+#endif
+      if (config.encoder_probe && display_name.empty()) {
+        return encoder_probe_display(hwdevice_type, config);
+      }
+      BOOST_LOG(error) << "Live Vulkan Video capture requires a Hermes-KMS virtual output."sv;
+      return nullptr;
+    }
     if (!config.kwin_wayland_socket.empty() || !config.kwin_pipewire_socket.empty()) {
       if (config.kwin_wayland_socket.empty() || config.kwin_pipewire_socket.empty()) {
         BOOST_LOG(error) << "Incomplete private KWin endpoint; refusing host capture";
         return nullptr;
       }
 #ifdef HERMES_BUILD_KWIN_TRANSPORT
-      return kwin_display(host_memory_type, config);
+      return kwin_display(hwdevice_type, config);
 #else
       BOOST_LOG(error) << "Private KWin capture support was not built; refusing host capture";
       return nullptr;
@@ -1691,7 +1702,7 @@ std::string get_local_ip_for_gateway() {
     // captures perfectly well over wlr-screencopy.
     if (!VDISPLAY::getHyprlandOutputName(display_name).empty()) {
       BOOST_LOG(info) << "Screencasting Hyprland headless output with Wayland's protocol"sv;
-      return wl_display(host_memory_type, display_name, config);
+      return wl_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef HERMES_BUILD_DRM
@@ -1714,7 +1725,7 @@ std::string get_local_ip_for_gateway() {
 #ifdef HERMES_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
       BOOST_LOG(info) << "Screencasting with Wayland's protocol"sv;
-      return wl_display(host_memory_type, display_name, config);
+      return wl_display(hwdevice_type, display_name, config);
     }
 #endif
 #ifdef HERMES_BUILD_DRM
@@ -1726,7 +1737,7 @@ std::string get_local_ip_for_gateway() {
 #ifdef HERMES_BUILD_X11
     if (sources[source::X11]) {
       BOOST_LOG(info) << "Screencasting with X11"sv;
-      return x11_display(host_memory_type, display_name, config);
+      return x11_display(hwdevice_type, display_name, config);
     }
 #endif
 

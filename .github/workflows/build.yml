@@ -184,6 +184,7 @@ jobs:
             numactl \
             xorg-server-xvfb \
             sway \
+            glslang \
             vulkan-headers \
             vulkan-icd-loader \
             jq
@@ -713,6 +714,7 @@ jobs:
             libdrm-dev \
             libgbm-dev \
             libvulkan-dev \
+            glslang-tools \
             libwayland-dev \
             libpipewire-0.3-dev \
             plasma-wayland-protocols \
@@ -1080,6 +1082,7 @@ jobs:
             ffmpeg-free-devel \
             libdrm-devel \
             mesa-libgbm-devel \
+            glslang \
             vulkan-headers \
             vulkan-loader-devel \
             wayland-devel \

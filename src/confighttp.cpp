@@ -2191,7 +2191,7 @@ namespace confighttp {
       if (config::video.encoder == "vulkan") {
         const auto status = video::get_encoder_status();
         if (status.probed && status.encoder != "vulkan") {
-          auto notice = "Vulkan Video did not pass the encoder probe. Hermes selected " + status.encoder + ".";
+          const auto notice = "Vulkan Video has not passed the encoder probe. Launch requires a working Vulkan encoder."s;
           BOOST_LOG(warning) << "[HestiaAPI] Notice for the client: "sv << notice;
           notices.push_back(std::move(notice));
         } else if (status.encoder == "vulkan" && stream["hdr_mode"] == "hdr" &&

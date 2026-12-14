@@ -214,7 +214,7 @@ namespace platf {
     system,  ///< System memory
     vaapi,  ///< VAAPI
     cuda,  ///< CUDA
-    vulkan,  ///< Host-memory capture for FFmpeg Vulkan Video
+    vulkan,  ///< GPU DMA-BUF capture for FFmpeg Vulkan Video
     unknown  ///< Unknown
   };
 
@@ -394,6 +394,7 @@ namespace platf {
     void *data {};
     AVFrame *frame {};
     AVPixelFormat host_input_format {AV_PIX_FMT_BGR0};
+    bool vulkan_dma_buf_input {false};
     // Complete registered T.35 payload for the image currently in frame.
     std::vector<std::uint8_t> hdr10plus;
 
