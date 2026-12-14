@@ -50,6 +50,13 @@ half the stride. Dispatch enough 8×8 workgroups to cover the pixel
 blocks and synchronize shader writes before transfer reads. The storage
 buffer path avoids requiring storage usage on the encoder's image.
 
+Compile with `HERMES_P010` and `HERMES_YUV_BUFFER` together for the
+P010 storage-buffer variant. It writes one word for each two 16-bit
+samples and uses one invocation per 2×2 block. Both byte strides are
+twice the source width and the chroma plane follows luma. The 10-bit
+limited-range codes occupy bits 15:6. The luma copy region takes a
+row length of the full width in texels, and chroma takes half the width.
+
 ## GPU-generated encoder input
 
 `check_encode_input.c` opens the encoder on the Vulkan device corresponding
@@ -63,11 +70,14 @@ Build with the same Vulkan-enabled FFmpeg as the host:
 
 ```sh
 cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/check_encode_input.c \
+  tools/vulkan-hdr-probe/probe_rgb.c \
   $(pkg-config --cflags --libs libavcodec libavutil vulkan) -o check_encode_input
 ./check_encode_input /dev/dri/renderD128 av1_vulkan pq 1920 1080 60
 ./check_encode_input /dev/dri/renderD128 av1_vulkan pq 2560 1440 60
 ./check_encode_input /dev/dri/renderD128 av1_vulkan pq 3840 2160 120
 ./check_encode_input /dev/dri/renderD128 hevc_vulkan sdr 1920 1080 120 600
+./check_encode_input /dev/dri/renderD128 hevc_vulkan sdr 2560 1440 120 600 ./probe-bundle
+./check_encode_input /dev/dri/renderD128 hevc_vulkan pq 3840 2160 60 300 ./probe-bundle
 ```
 
 Use `sdr` for NV12 and `hevc_vulkan` or `h264_vulkan` where supported.
@@ -77,3 +87,11 @@ same immutable GPU picture, with distinct timestamps. Image generation
 and device setup are outside the timed interval. A live moving stream
 is required to verify capture, conversion, encoder throughput and display
 cadence together.
+
+With a shader directory, the probe generates a packed RGB image using Vulkan
+transfer commands, passes it through the compute shader, and uses GPU buffer
+copies to fill FFmpeg's encoder frame. The directory must contain
+`nv12-buffer.spv` and `p010-buffer.spv` built from `hermes_video.comp`.
+The input is synthetic. In the PQ case it contains 10-bit RGB code values and
+the stream signals BT.2020/PQ. The probe does not measure a display's HDR state
+or the cost of converting each live capture.

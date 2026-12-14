@@ -16,7 +16,8 @@ jobs:
       - name: Install probe dependencies
         run: |
           pacman -Syu --noconfirm --needed base-devel git pkgconf \
-            ffmpeg glslang spirv-tools vulkan-headers vulkan-icd-loader libdrm mesa
+            ffmpeg glslang spirv-tools vulkan-headers vulkan-icd-loader \
+            vulkan-swrast vulkan-validation-layers libdrm mesa
 
       - uses: actions/checkout@v5
 
@@ -39,6 +40,7 @@ jobs:
             $(pkg-config --cflags --libs gbm libdrm vulkan libavutil) \
             -o probe-bundle/check_scanout_import
           cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/check_encode_input.c \
+            tools/vulkan-hdr-probe/probe_rgb.c \
             $(pkg-config --cflags --libs libavcodec libavutil vulkan) \
             -o probe-bundle/check_encode_input
 
@@ -55,10 +57,22 @@ jobs:
           glslangValidator -V "$shader" -o probe-bundle/nv12.spv
           glslangValidator -V -DHERMES_NV12_BUFFER=1 "$shader" -o probe-bundle/nv12-buffer.spv
           glslangValidator -V -DHERMES_P010=1 "$shader" -o probe-bundle/p010.spv
+          glslangValidator -V -DHERMES_P010=1 -DHERMES_YUV_BUFFER=1 "$shader" -o probe-bundle/p010-buffer.spv
           glslangValidator -V -DHERMES_PQ_STATS=1 "$shader" -o probe-bundle/pq-stats.spv
           for shader in probe-bundle/*.spv; do
             spirv-val --target-env vulkan1.2 "$shader"
           done
+
+          cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/test_probe_rgb.c \
+            tools/vulkan-hdr-probe/probe_rgb.c \
+            $(pkg-config --cflags --libs libavutil vulkan) -lm -o test_probe_rgb
+          driver=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$driver"
+          VK_DRIVER_FILES="$driver" VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+            ./test_probe_rgb probe-bundle 2>&1 | tee rgb-test.log
+          if grep -q 'Validation Error:' rgb-test.log; then
+            exit 1
+          fi
 
           cp tools/vulkan-hdr-probe/README.md probe-bundle/
           printf '%s\n' "$GITHUB_SHA" > probe-bundle/SOURCE_COMMIT

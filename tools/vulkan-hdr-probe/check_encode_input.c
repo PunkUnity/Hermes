@@ -13,6 +13,7 @@
 #include <libavutil/error.h>
 #include <libavutil/hwcontext_vulkan.h>
 #include <libavutil/time.h>
+#include "probe_rgb.h"
 
 static int positive_int(const char *arg) {
     char *end;
@@ -20,12 +21,14 @@ static int positive_int(const char *arg) {
     return end != arg && *end == '\0' && value > 0 && value <= INT_MAX ? (int) value : 0;
 }
 
-static uint32_t transfer_queue_family(const AVVulkanDeviceContext *vk, const AVVkFrame *frame) {
+static uint32_t transfer_queue_family(const AVVulkanDeviceContext *vk, const AVVkFrame *frame, bool compute) {
+    const VkQueueFlags compatible = compute ? VK_QUEUE_COMPUTE_BIT :
+        VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
     for (int i = 0; i < vk->nb_qf; ++i) {
         const AVVulkanDeviceQueueFamily *family = &vk->qf[i];
         const uint32_t index = (uint32_t) family->idx;
         if (family->num > 0 &&
-            (family->flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT)) &&
+            (family->flags & compatible) &&
             (frame->queue_family[0] == VK_QUEUE_FAMILY_IGNORED || frame->queue_family[0] == index)) {
             return index;
         }
@@ -45,7 +48,7 @@ static uint32_t local_memory_type(const AVVulkanDeviceContext *vk, uint32_t memo
     return UINT32_MAX;
 }
 
-static VkResult fill_picture(AVFrame *picture, bool hdr) {
+static VkResult fill_picture(AVFrame *picture, bool hdr, const char *shader_directory) {
     AVHWFramesContext *frames = (AVHWFramesContext *) picture->hw_frames_ctx->data;
     AVVulkanFramesContext *format = frames->hwctx;
     const AVVulkanDeviceContext *vk = frames->device_ctx->hwctx;
@@ -60,7 +63,7 @@ static VkResult fill_picture(AVFrame *picture, bool hdr) {
         return VK_ERROR_FORMAT_NOT_SUPPORTED;
     }
 
-    const uint32_t queue_family = transfer_queue_family(vk, frame);
+    const uint32_t queue_family = transfer_queue_family(vk, frame, shader_directory != NULL);
     if (queue_family == VK_QUEUE_FAMILY_IGNORED) {
         fprintf(stderr, "No enabled transfer queue can use the encoder image\n");
         return VK_ERROR_FEATURE_NOT_PRESENT;
@@ -71,15 +74,18 @@ static VkResult fill_picture(AVFrame *picture, bool hdr) {
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     VkCommandPool pool = VK_NULL_HANDLE;
+    struct probe_rgb rgb = {0};
 
     const uint32_t width = (uint32_t) picture->width;
     const uint32_t height = (uint32_t) picture->height;
-    const VkDeviceSize luma_size = (VkDeviceSize) width * height * (hdr ? 2 : 1);
+    const uint32_t row_width = hdr ? width : (width + 3u) & ~UINT32_C(3);
+    const VkDeviceSize luma_size = (VkDeviceSize) row_width * height * (hdr ? 2 : 1);
     const VkDeviceSize chroma_fill_size = (luma_size / 2 + 3) & ~UINT64_C(3);
     const VkBufferCreateInfo buffer_info = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .size = luma_size + chroma_fill_size,
-        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                 (shader_directory ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0),
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
     VkResult result = vkCreateBuffer(device, &buffer_info, vk->alloc, &buffer);
@@ -105,6 +111,13 @@ static VkResult fill_picture(AVFrame *picture, bool hdr) {
     result = vkBindBufferMemory(device, buffer, memory, 0);
     if (result != VK_SUCCESS) {
         goto done;
+    }
+    if (shader_directory) {
+        result = probe_rgb_create(&rgb, vk, width, height, hdr, buffer, buffer_info.size, shader_directory);
+        if (result != VK_SUCCESS) {
+            fprintf(stderr, "Initialize GPU RGB conversion failed (%d)\n", result);
+            goto done;
+        }
     }
 
     const VkCommandPoolCreateInfo pool_info = {
@@ -135,19 +148,25 @@ static VkResult fill_picture(AVFrame *picture, bool hdr) {
         goto done;
     }
 
-    // Each P010 word contains a 10-bit sample in its most significant bits.
-    vkCmdFillBuffer(commands, buffer, 0, luma_size, hdr ? 0x40004000 : 0x40404040);
-    vkCmdFillBuffer(commands, buffer, luma_size, chroma_fill_size, hdr ? 0x80008000 : 0x80808080);
+    if (shader_directory) {
+        probe_rgb_record(&rgb, commands, width, height, hdr);
+    } else {
+        // Each P010 word contains a 10-bit sample in its most significant bits.
+        vkCmdFillBuffer(commands, buffer, 0, luma_size, hdr ? 0x40004000 : 0x40404040);
+        vkCmdFillBuffer(commands, buffer, luma_size, chroma_fill_size, hdr ? 0x80008000 : 0x80808080);
+    }
     const VkBufferMemoryBarrier filled = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .srcAccessMask = shader_directory ? VK_ACCESS_SHADER_WRITE_BIT : VK_ACCESS_TRANSFER_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .buffer = buffer,
         .size = VK_WHOLE_SIZE,
     };
-    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    const VkPipelineStageFlags writer = shader_directory ? VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT :
+                                                           VK_PIPELINE_STAGE_TRANSFER_BIT;
+    vkCmdPipelineBarrier(commands, writer, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 0, NULL, 1, &filled, 0, NULL);
 
     format->lock_frame(frames, frame);
@@ -165,11 +184,13 @@ static VkResult fill_picture(AVFrame *picture, bool hdr) {
                          0, 0, NULL, 0, NULL, 1, &writable);
     const VkBufferImageCopy planes[] = {
         {
+            .bufferRowLength = row_width,
             .imageSubresource = { .aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT, .layerCount = 1 },
             .imageExtent = { width, height, 1 },
         },
         {
             .bufferOffset = luma_size,
+            .bufferRowLength = row_width / 2,
             .imageSubresource = { .aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT, .layerCount = 1 },
             .imageExtent = { width / 2, height / 2, 1 },
         },
@@ -214,6 +235,7 @@ done:
     if (pool != VK_NULL_HANDLE) {
         vkDestroyCommandPool(device, pool, vk->alloc);
     }
+    probe_rgb_destroy(&rgb, vk);
     if (buffer != VK_NULL_HANDLE) {
         vkDestroyBuffer(device, buffer, vk->alloc);
     }
@@ -247,8 +269,8 @@ static int collect_packets(AVCodecContext *context, AVPacket *packet, bool flush
 }
 
 int main(int argc, char **argv) {
-    if ((argc != 7 && argc != 8) || strncmp(argv[1], "/dev/dri/renderD", 16) != 0) {
-        fprintf(stderr, "Usage: %s /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps [frames]\n",
+    if (argc < 7 || argc > 9 || strncmp(argv[1], "/dev/dri/renderD", 16) != 0) {
+        fprintf(stderr, "Usage: %s /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps [frames [shader-directory]]\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
@@ -259,7 +281,8 @@ int main(int argc, char **argv) {
     const int width = positive_int(argv[4]);
     const int height = positive_int(argv[5]);
     const int fps = positive_int(argv[6]);
-    const int frames_to_encode = argc == 8 ? positive_int(argv[7]) : 1;
+    const int frames_to_encode = argc >= 8 ? positive_int(argv[7]) : 1;
+    const char *shader_directory = argc == 9 ? argv[8] : NULL;
     if (!codec_supported || !(hdr || sdr) || (hdr && h264) || width <= 0 || height <= 0 ||
         (width % 2 != 0) || (height % 2 != 0) || fps <= 0 || frames_to_encode <= 0) {
         fprintf(stderr, "Select a supported codec and range, even dimensions, and positive fps and frame count\n");
@@ -340,7 +363,7 @@ int main(int argc, char **argv) {
     // Complete the GPU transfer before opening the codec, so no encoder
     // worker can be using this standalone probe's Vulkan queues.
     stage = "Populate encoder input using GPU transfer";
-    const VkResult transfer = fill_picture(picture, hdr);
+    const VkResult transfer = fill_picture(picture, hdr, shader_directory);
     if (transfer != VK_SUCCESS) {
         fprintf(stderr, "Vulkan transfer failed (%d)\n", transfer);
         error = AVERROR_EXTERNAL;
@@ -392,8 +415,9 @@ int main(int argc, char **argv) {
     vkGetPhysicalDeviceProperties(vk->phys_dev, &properties);
     printf("%s: %dx%d %s, configured at %d fps on %s\n",
            argv[2], width, height, argv[3], fps, properties.deviceName);
-    printf("Synthetic GPU input: %d submissions, %" PRIu64 " packets, %" PRIu64
+    printf("Synthetic GPU input (%s): %d submissions, %" PRIu64 " packets, %" PRIu64
            " bytes, %.1f submissions/s including drain\n",
+           shader_directory ? "RGB compute conversion" : "YUV fill",
            frames_to_encode, stats.packets, stats.bytes,
            frames_to_encode * 1000000.0 / (elapsed_us > 0 ? elapsed_us : 1));
 
