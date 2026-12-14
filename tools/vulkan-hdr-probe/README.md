@@ -1,5 +1,24 @@
 # Hermes-KMS Vulkan import development
 
+## Build the Hermes Arch test package
+
+On CachyOS or Arch, use the same pinned FFmpeg SDK as the Vulkan Video CI
+build. Run this from the Hermes checkout as a regular user. `makepkg -s`
+builds the package and resolves its dependencies without installing Hermes.
+
+```bash
+sudo pacman -S --needed base-devel git git-lfs cmake ninja nasm meson vulkan-headers libdrm
+bash scripts/build-vulkan-ffmpeg-sdk.sh "$PWD/target/vulkan-ffmpeg-sdk"
+env HERMES_MCPP_FFMPEG_PREFIX="$PWD/target/vulkan-ffmpeg-sdk/install/ffmpeg" makepkg -s
+```
+
+The SDK build checks for H.264, HEVC and AV1 Vulkan encoder symbols, and for
+FFmpeg's DRM hardware context. The package is usable for testing its build
+and capture probes. Live Vulkan on Hermes-KMS remains gated until the
+GPU-only scanout handoff is integrated.
+
+## Build the capture import probe
+
 `check_scanout_import.c` checks whether the Vulkan device derived from an
 explicit DRM render node can bind a sampled GPU image to a GBM DMA-BUF.
 The scratch buffer uses the same packed layouts as Hermes-KMS SDR and HDR
