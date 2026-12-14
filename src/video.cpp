@@ -49,6 +49,7 @@ extern "C" {
 #endif
 
 #include "platform/linux/misc.h"
+#include "platform/linux/vulkan_encode_queue.h"
 
 
 using namespace std::literals;
@@ -2066,6 +2067,15 @@ namespace video {
           return nullptr;
         }
         encoding_stream_context = std::move(buf_or_error.left());
+        if (platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN) {
+          const auto *hw = reinterpret_cast<const AVHWDeviceContext *>(encoding_stream_context->data);
+          const auto *device = static_cast<const AVVulkanDeviceContext *>(hw->hwctx);
+          // The pinned FFmpeg revision can report a successful codec open after a failed queue lookup.
+          if (!hermes_vulkan_has_encode_queue(device, codec->id)) {
+            BOOST_LOG(warning) << "The Vulkan device has no enabled encode queue for "sv << codec->name;
+            return nullptr;
+          }
+        }
 
         // If this encoder requires derivation from the base, derive the desired type
         if (platform_formats->avcodec_derived_dev_type != AV_HWDEVICE_TYPE_NONE) {
