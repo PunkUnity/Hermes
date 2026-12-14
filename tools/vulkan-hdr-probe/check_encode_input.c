@@ -15,6 +15,7 @@
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/time.h>
 #include "probe_rgb.h"
+#include "../../src/platform/linux/vulkan_encode_queue.h"
 
 static int positive_int(const char *arg) {
     char *end;
@@ -346,6 +347,13 @@ int main(int argc, char **argv) {
         error = AVERROR_ENCODER_NOT_FOUND;
         goto done;
     }
+    const AVHWDeviceContext *hw = (const AVHWDeviceContext *) device->data;
+    const AVVulkanDeviceContext *vk = hw->hwctx;
+    if (!hermes_vulkan_has_encode_queue(vk, codec->id)) {
+        stage = "Find an enabled Vulkan Video queue for the requested codec";
+        error = AVERROR(ENOSYS);
+        goto done;
+    }
     stage = "Allocate encoder";
     context = avcodec_alloc_context3(codec);
     picture = av_frame_alloc();
@@ -469,8 +477,6 @@ int main(int argc, char **argv) {
             goto done;
         }
     }
-    const AVHWDeviceContext *hw = (const AVHWDeviceContext *) device->data;
-    const AVVulkanDeviceContext *vk = hw->hwctx;
     VkPhysicalDeviceDriverProperties driver = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
     VkPhysicalDeviceProperties2 properties = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
