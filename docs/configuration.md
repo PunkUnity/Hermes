@@ -3045,6 +3045,14 @@ Dolby Vision are outside the Vulkan alpha. A client can use its ordinary
 hardware decoder, such as Android MediaCodec. Client frame pacing works
 independently of the host encoder.
 
+Hermes requests ultra-low-latency tuning for rendered streaming content
+and retries with low-latency tuning and then the driver defaults if needed.
+FFmpeg chooses the rate-control mode supported by the GPU at the negotiated
+stream bitrate.
+Qualify the alpha on a local network first. The linked Vulkan encoder uses
+keyframes to recover from reference loss. WAN and cellular recovery are
+still unqualified.
+
 The bundled FFmpeg revision in standard packages has Vulkan disabled.
 Build with a compatible static Open-Pantheon build-deps SDK compiled with
 `BUILD_FFMPEG_VULKAN=ON`. Set `HERMES_MCPP_FFMPEG_PREFIX` to the absolute
