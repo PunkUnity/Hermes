@@ -3,7 +3,7 @@ name: Build Hermes
 on:
   push:
     # Build test packages for #71; release/nightly jobs remain gated below.
-    branches: [master, main, fix/pairing-reliability, fix/issue-71-stream-reconnect, feature/pyrowave-codec, release/october-integration, 'release/*-rc*', refactor/modularization-modernization, 'test/vulkan-alpha']
+    branches: [master, main, fix/pairing-reliability, fix/issue-71-stream-reconnect, feature/pyrowave-codec, release/october-integration, 'release/*-rc*', refactor/modularization-modernization, 'test/vulkan-alpha', 'test/vulkan-ci', 'work/vulkan-gpu-pipeline']
     tags:
       - 'v*'
   pull_request:
@@ -587,33 +587,15 @@ jobs:
       # local `makepkg -si` produce the exact same
       # hermes-streaming-*.pkg.tar.zst (same paths, service, deps). makepkg
       # refuses to run as root, hence the `builder` user created above.
-      - name: Build the Vulkan FFmpeg SDK for the alpha
-        if: github.ref == 'refs/heads/test/vulkan-alpha'
+      - name: Build the FFmpeg SDK with Vulkan Video
+        if: github.ref == 'refs/heads/test/vulkan-alpha' || github.ref == 'refs/heads/test/vulkan-ci' || github.ref == 'refs/heads/work/vulkan-gpu-pipeline'
         shell: bash
         run: |
           set -euo pipefail
           pacman -S --noconfirm --needed cmake nasm meson vulkan-headers
           sdk="$GITHUB_WORKSPACE/target/vulkan-ffmpeg-sdk"
-          revision=af2e2863836b0aa36ca29db8e30b23702096461a
-          runuser -u builder -- git init "$sdk/source"
-          runuser -u builder -- git -C "$sdk/source" fetch --depth 1 \
-            https://github.com/Open-Pantheon/build-deps.git "$revision"
-          runuser -u builder -- git -C "$sdk/source" checkout --detach "$revision"
-          runuser -u builder -- git -C "$sdk/source" submodule update --init --recursive
-          runuser -u builder -- cmake -S "$sdk/source" -B "$sdk/build" -G Ninja \
-            -DBUILD_ALL=OFF -DBUILD_FFMPEG=ON -DBUILD_FFMPEG_VULKAN=ON \
-            -DBUILD_FFMPEG_CUDA_LLVM=OFF -DFFMPEG_EXTRA_CONFIGURE=--enable-libdrm \
-            -DCMAKE_INSTALL_PREFIX="$sdk/install" \
-            -DPARALLEL_BUILDS="$(nproc)"
-          runuser -u builder -- cmake --build "$sdk/build"
-          runuser -u builder -- cmake --install "$sdk/build"
+          runuser -u builder -- bash scripts/build-vulkan-ffmpeg-sdk.sh "$sdk"
           prefix="$sdk/install/ffmpeg"
-          nm -g --defined-only "$prefix/lib/libavcodec.a" > "$sdk/encoder-symbols.txt"
-          grep -Eq '[[:space:]]ff_h264_vulkan_encoder$' "$sdk/encoder-symbols.txt"
-          grep -Eq '[[:space:]]ff_hevc_vulkan_encoder$' "$sdk/encoder-symbols.txt"
-          grep -Eq '[[:space:]]ff_av1_vulkan_encoder$' "$sdk/encoder-symbols.txt"
-          nm -g --defined-only "$prefix/lib/libavutil.a" > "$sdk/device-symbols.txt"
-          grep -Eq '[[:space:]]ff_hwcontext_type_drm$' "$sdk/device-symbols.txt"
           printf 'HERMES_MCPP_FFMPEG_PREFIX=%s\n' "$prefix" >> "$GITHUB_ENV"
 
       - name: Build package with makepkg

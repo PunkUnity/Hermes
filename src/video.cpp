@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bitset>
 #include <deque>
@@ -14,8 +15,11 @@
 
 // lib includes
 #include <boost/pointer_cast.hpp>
+#include <dlfcn.h>
+#include <vulkan/vulkan.h>
 
 extern "C" {
+#include <libavutil/hwcontext_vulkan.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
@@ -40,11 +44,7 @@ extern "C" {
 #include "video_rate_control.h"
 
 #ifdef HAVE_PYROWAVE
-  // pyrowave.h refuses to compile unless the Vulkan types come first.
-  // clang-format off
-  #include <vulkan/vulkan.h>
   #include <pyrowave.h>
-  // clang-format on
   #include "platform/linux/pyrowave.h"
 #endif
 
@@ -909,9 +909,107 @@ namespace video {
   };
 
 
+  using vulkan_uuid_t = std::array<uint8_t, VK_UUID_SIZE>;
+
+  struct vulkan_adapter_t {
+    std::string selector;
+    std::optional<vulkan_uuid_t> uuid;
+  };
+
+  static std::vector<vulkan_adapter_t> discrete_vulkan_adapters() {
+    auto loader = dyn::handle({"libvulkan.so.1"});
+    if (!loader) {
+      return {};
+    }
+    auto close_loader = util::fail_guard([&]() {
+      dlclose(loader);
+    });
+    auto get_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr"));
+    if (!get_proc) {
+      return {};
+    }
+    auto create_instance = reinterpret_cast<PFN_vkCreateInstance>(get_proc(nullptr, "vkCreateInstance"));
+    VkApplicationInfo application {};
+    application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    application.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo create_info {};
+    create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    create_info.pApplicationInfo = &application;
+    VkInstance instance {};
+    if (!create_instance || create_instance(&create_info, nullptr, &instance) != VK_SUCCESS) {
+      return {};
+    }
+    auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(get_proc(instance, "vkDestroyInstance"));
+    auto destroy_instance = util::fail_guard([&]() {
+      destroy(instance, nullptr);
+    });
+    auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(get_proc(instance, "vkEnumeratePhysicalDevices"));
+    auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(get_proc(instance, "vkGetPhysicalDeviceProperties2"));
+    auto queue_families = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(get_proc(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+
+    uint32_t count = 0;
+    if (enumerate(instance, &count, nullptr) != VK_SUCCESS || count == 0) {
+      return {};
+    }
+    std::vector<VkPhysicalDevice> devices(count);
+    if (enumerate(instance, &count, devices.data()) != VK_SUCCESS) {
+      return {};
+    }
+    std::vector<vulkan_adapter_t> adapters;
+    for (uint32_t index = 0; index < count; ++index) {
+      const auto physical_device = devices[index];
+      VkPhysicalDeviceIDProperties id {};
+      id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+      VkPhysicalDeviceProperties2 device {};
+      device.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+      device.pNext = &id;
+      properties(physical_device, &device);
+      if (device.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+        continue;
+      }
+
+      uint32_t queue_count = 0;
+      queue_families(physical_device, &queue_count, nullptr);
+      std::vector<VkQueueFamilyProperties> queues(queue_count);
+      queue_families(physical_device, &queue_count, queues.data());
+      queues.resize(queue_count);
+      if (std::ranges::none_of(queues, [](const auto &queue) {
+            return queue.queueCount > 0 && (queue.queueFlags & VK_QUEUE_VIDEO_ENCODE_BIT_KHR) != 0;
+          })) {
+        continue;
+      }
+
+      vulkan_uuid_t uuid;
+      std::ranges::copy(id.deviceUUID, uuid.begin());
+      adapters.push_back({std::to_string(index), uuid});
+    }
+    return adapters;
+  }
+
+  // Updated by the encoder probe while no clients are streaming.
+  static vulkan_adapter_t selected_vulkan_adapter;
+
+  static bool supports_vulkan_hdr_input(AVPixelFormat format) {
+    return format == AV_PIX_FMT_X2RGB10LE || format == AV_PIX_FMT_X2BGR10LE;
+  }
+
+  static VkPhysicalDeviceProperties vulkan_device_properties(const AVHWDeviceContext &device, VkPhysicalDeviceIDProperties *id = nullptr) {
+    const auto *vk = static_cast<const AVVulkanDeviceContext *>(device.hwctx);
+    auto get_properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(vk->get_proc_addr(vk->inst, "vkGetPhysicalDeviceProperties2"));
+    VkPhysicalDeviceProperties2 properties {};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = id;
+    get_properties(vk->phys_dev, &properties);
+    return properties.properties;
+  }
+
   static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *) {
     avcodec_buffer_t device;
-    const auto &adapter = config::video.adapter_name;
+    const auto &adapter = selected_vulkan_adapter.selector;
+    if (adapter.empty()) {
+      return AVERROR(ENODEV);
+    }
+
     int result;
     if (adapter.starts_with("/dev/dri/")) {
       avcodec_buffer_t drm;
@@ -920,7 +1018,7 @@ namespace video {
         result = av_hwdevice_ctx_create_derived(&device, AV_HWDEVICE_TYPE_VULKAN, drm.get(), 0);
       }
     } else {
-      result = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.empty() ? nullptr : adapter.c_str(), nullptr, 0);
+      result = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.c_str(), nullptr, 0);
     }
 
     if (result < 0) {
@@ -928,6 +1026,21 @@ namespace video {
       BOOST_LOG(error) << "Couldn't open the Vulkan Video device: "sv << av_make_error_string(message, sizeof(message), result);
       return result;
     }
+    // Verify the actual device, including explicit adapters and any change in
+    // enumeration order between instances. Only hand discrete GPUs to the encoder.
+    const auto *hw_device = reinterpret_cast<const AVHWDeviceContext *>(device->data);
+    VkPhysicalDeviceIDProperties id {};
+    id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    const auto properties = vulkan_device_properties(*hw_device, &id);
+    if (properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+      BOOST_LOG(error) << "Vulkan Video needs a discrete encoder GPU. Adapter ["sv << properties.deviceName << "] is integrated or virtual."sv;
+      return AVERROR(ENODEV);
+    }
+    if (const auto &expected = selected_vulkan_adapter.uuid; expected && !std::ranges::equal(*expected, id.deviceUUID)) {
+      BOOST_LOG(error) << "Vulkan device order changed while opening adapter ["sv << adapter << "]."sv;
+      return AVERROR(ENODEV);
+    }
+    BOOST_LOG(debug) << "Vulkan Video encoder GPU: "sv << properties.deviceName;
     return device;
   }
 
@@ -943,7 +1056,8 @@ namespace video {
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "av1_vulkan"s},
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "hevc_vulkan"s},
     {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "h264_vulkan"s},
-    PARALLEL_ENCODING | SINGLE_SLICE_ONLY
+    // FFmpeg derives the HEVC picture order count width from the GOP size.
+    PARALLEL_ENCODING | SINGLE_SLICE_ONLY | LIMITED_GOP_SIZE
   };
 
   static const std::vector<encoder_t *> encoders {
@@ -953,6 +1067,7 @@ namespace video {
   };
 
   static encoder_t *chosen_encoder;
+  static bool chosen_encoder_preferred_vulkan = false;
   int active_hevc_mode;
   int active_av1_mode;
 
@@ -1842,8 +1957,7 @@ namespace video {
         BOOST_LOG(error) << "Vulkan Video needs an SDR scanout for an SDR stream."sv;
         return nullptr;
       }
-      const auto input_format = encode_device->host_input_format;
-      if (colorspace_is_hdr(colorspace) && input_format != AV_PIX_FMT_X2RGB10LE && input_format != AV_PIX_FMT_X2BGR10LE) {
+      if (colorspace_is_hdr(colorspace) && !supports_vulkan_hdr_input(encode_device->host_input_format)) {
         BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
         return nullptr;
       }
@@ -3212,6 +3326,9 @@ namespace video {
         config.videoFormat = video_format;
 
         if (!flag_map[encoder_t::PASSED]) {
+          // Probing starts with every flag set. A failed base codec cannot
+          // use HDR or 4:4:4 and must never be picked by launch preflight.
+          flag_map.capabilities.reset();
           return;
         }
 
@@ -3272,6 +3389,62 @@ namespace video {
     return true;
   }
 
+  static bool meets_codec_modes(const encoder_t &encoder) {
+    const auto supports = [](const encoder_t::codec_t &codec, int mode) {
+      return mode < 2 || (codec[encoder_t::PASSED] && (mode != 3 || codec[encoder_t::DYNAMIC_RANGE]));
+    };
+    return supports(encoder.hevc, active_hevc_mode) && supports(encoder.av1, active_av1_mode);
+  }
+
+  static bool validate_vulkan_encoder(bool expect_failure) {
+    auto adapters = discrete_vulkan_adapters();
+    const auto &preferred = config::video.adapter_name;
+    if (!preferred.empty()) {
+      const auto detected = std::ranges::find(adapters, preferred, &vulkan_adapter_t::selector);
+      if (detected != adapters.end()) {
+        std::rotate(adapters.begin(), detected, detected + 1);
+      } else {
+        adapters.insert(adapters.begin(), {preferred, std::nullopt});
+      }
+    }
+    if (adapters.empty()) {
+      BOOST_LOG(warning) << "Vulkan Video found no discrete GPU with a video encode queue."sv;
+    }
+
+    struct adapter_capabilities_t {
+      vulkan_adapter_t adapter;
+      std::bitset<encoder_t::MAX_FLAGS> h264, hevc, av1;
+    };
+    std::optional<adapter_capabilities_t> fallback;
+    for (const auto &adapter : adapters) {
+      selected_vulkan_adapter = adapter;
+      if (!validate_encoder(vulkan, expect_failure)) {
+        BOOST_LOG(warning) << "Vulkan Video probe failed on adapter ["sv << adapter.selector << "]."sv;
+        continue;
+      }
+      if (meets_codec_modes(vulkan)) {
+        return true;
+      }
+
+      // Retain the first usable adapter if none pass the requested modes.
+      if (!fallback) {
+        fallback = adapter_capabilities_t {adapter, vulkan.h264.capabilities, vulkan.hevc.capabilities, vulkan.av1.capabilities};
+      }
+      BOOST_LOG(info) << "Vulkan Video adapter ["sv << adapter.selector << "] lacks a configured codec mode; trying other adapters."sv;
+    }
+
+    if (!fallback) {
+      selected_vulkan_adapter = {};
+      return false;
+    }
+    selected_vulkan_adapter = std::move(fallback->adapter);
+    vulkan.h264.capabilities = fallback->h264;
+    vulkan.hevc.capabilities = fallback->hevc;
+    vulkan.av1.capabilities = fallback->av1;
+    BOOST_LOG(info) << "Vulkan Video retaining the supported codec modes on adapter ["sv << selected_vulkan_adapter.selector << "]."sv;
+    return true;
+  }
+
   std::optional<capture_readiness_mode_t> choose_capture_readiness_mode(
     bool client_hdr_requested, bool display_hdr, bool hevc_hdr_supported, bool av1_hdr_supported
   ) {
@@ -3292,11 +3465,66 @@ namespace video {
     return std::nullopt;
   }
 
-  static int check_capture_path_impl(const config_t &stream, std::string &failure, capture_readiness_t &result) {
+  static capture_readiness_status_e check_capture_frame(
+    platf::display_t &disp, const encoder_t &encoder, const config_t &config,
+    platf::img_t &frame, bool client_hdr_requested, const std::string &label,
+    std::string &failure, capture_readiness_t &result
+  ) {
+    using namespace std::literals;
+    platf::note_vaapi_encode_gpu(-1);
+    auto encode_device = make_encode_device(disp, encoder, config);
+    if (!encode_device) {
+      failure = "The " + std::string {encoder.name} + " encoder cannot take frames from " + label;
+      return capture_readiness_status_e::failed;
+    }
+    const auto *avcodec_device = dynamic_cast<const platf::avcodec_encode_device_t *>(encode_device.get());
+    if (encoder.name == vulkan.name && client_hdr_requested && disp.is_hdr() && avcodec_device &&
+        !supports_vulkan_hdr_input(avcodec_device->host_input_format)) {
+      failure = "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout";
+      return capture_readiness_status_e::retry_sdr;
+    }
+    auto session = make_encode_session(&disp, encoder, config, disp.width, disp.height, std::move(encode_device));
+    if (!session) {
+      failure = "The " + std::string {encoder.name} + " encoder could not start for " + label;
+      return capture_readiness_status_e::failed;
+    }
+    if (session->convert(frame)) {
+      failure = "A frame from " + label + " could not be imported or converted on the " + std::string {encoder.name} + " encoder's GPU";
+      return capture_readiness_status_e::failed;
+    }
+    session->request_idr_frame();
+    // The one-frame check must never consume a packet from a real stream or
+    // from another launch that is probing at the same time.
+    const auto probe_mail = std::make_shared<safe::mail_raw_t>();
+    auto packets = probe_mail->queue<packet_t>(mail::video_packets);
+    for (int attempt = 0; !packets->peek(); ++attempt) {
+      if (attempt == 10 || encode(1, *session, packets, nullptr, {})) {
+        failure = "The " + std::string {encoder.name} + " encoder failed on a frame from " + label;
+        return capture_readiness_status_e::failed;
+      }
+    }
+    packets->pop();
+
+    // Read the GPU identity from the encoder that produced the packet.
+    if (&encoder == &vulkan) {
+      const auto *avcodec_session = dynamic_cast<const avcodec_encode_session_t *>(session.get());
+      if (avcodec_session && avcodec_session->avcodec_ctx->hw_frames_ctx) {
+        const auto *frames = reinterpret_cast<const AVHWFramesContext *>(avcodec_session->avcodec_ctx->hw_frames_ctx->data);
+        result.gpu = vulkan_device_properties(*frames->device_ctx).deviceName;
+      }
+    } else if (encoder.name == vaapi.name) {
+      if (auto actual = platf::last_vaapi_encode_gpu(); !actual.empty()) {
+        result.gpu = std::move(actual);
+      }
+    }
+    return capture_readiness_status_e::ready;
+  }
+
+  static capture_readiness_status_e check_capture_path_impl(const config_t &stream, std::string &failure, capture_readiness_t &result) {
     using namespace std::literals;
     if (!chosen_encoder) {
       failure = "No working video encoder was found";
-      return -1;
+      return capture_readiness_status_e::failed;
     }
     const auto &encoder = *chosen_encoder;
     // The display the stream's capture will open, chosen the same way: the
@@ -3338,7 +3566,7 @@ namespace video {
     auto disp = platf::display(encoder.platform_formats->dev_type, name, config);
     if (!disp) {
       failure = "Capture could not open " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
     }
 
     const bool display_hdr = disp->is_hdr();
@@ -3353,7 +3581,7 @@ namespace video {
       if (!mode) {
         failure = "Capture output is HDR, but encoder [" + std::string {encoder.name} +
                   "] has no supported HDR codec (HEVC Main10 or AV1 Main10)";
-        return -1;
+        return capture_readiness_status_e::failed;
       }
 
       config.videoFormat = mode->video_format;
@@ -3368,22 +3596,25 @@ namespace video {
     if (!disp) {
       failure = "Capture could not open " + label +
                 (validate_hdr && display_hdr ? " in HDR mode" : "");
-      return -1;
+      return capture_readiness_status_e::failed;
     }
     if (disp->is_hdr() != display_hdr) {
       failure = "Capture color mode changed while checking " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
     }
 
-    config.width = disp->width;
-    config.height = disp->height;
+    // A prepared Hestia session carries the encoded viewport. This can
+    // differ from the capture dimensions when the compositor is scaled.
+    const bool use_prepared_size = &encoder == &vulkan && stream.width > 0 && stream.height > 0;
+    config.width = use_prepared_size ? stream.width : disp->width;
+    config.height = use_prepared_size ? stream.height : disp->height;
     result.width = disp->width;
     result.height = disp->height;
     result.framerate = config.framerate;
     result.encoder = encoder.name;
-    result.gpu = encoder.name == vulkan.name ?
-                   (config::video.adapter_name.empty() ? "Vulkan device selected by FFmpeg"s : config::video.adapter_name) :
-                   platf::encode_gpu_description(encoder.platform_formats->dev_type == platf::mem_type_e::cuda);
+    if (&encoder != &vulkan) {
+      result.gpu = platf::encode_gpu_description(encoder.platform_formats->dev_type == platf::mem_type_e::cuda);
+    }
 
     // One real frame. Capture backends call back on every poll, with
     // frame_captured false when nothing changed, so a deadline here ends it.
@@ -3423,62 +3654,57 @@ namespace video {
       if (timed_out || status == platf::capture_e::timeout) {
         // A display that is up but has nothing new to show is not broken.
         BOOST_LOG(warning) << "Capture readiness: " << label << " produced no new frame within 5 seconds; continuing"sv;
-        return 0;
+        return capture_readiness_status_e::ready;
       }
       failure = "Capture failed on " + label;
-      return -1;
+      return capture_readiness_status_e::failed;
     }
 
-    platf::note_vaapi_encode_gpu(-1);
-    auto encode_device = make_encode_device(*disp, encoder, config);
-    if (!encode_device) {
-      failure = "The " + std::string {encoder.name} + " encoder cannot take frames from " + label;
-      return -1;
-    }
-    auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
-    if (!session) {
-      failure = "The " + std::string {encoder.name} + " encoder could not start for " + label;
-      return -1;
-    }
-    if (session->convert(*frame)) {
-      failure = "A frame from " + label + " could not be imported or converted on the " + std::string {encoder.name} + " encoder's GPU";
-      return -1;
-    }
-    session->request_idr_frame();
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
-    for (int attempt = 0; !packets->peek(); ++attempt) {
-      if (attempt == 10 || encode(1, *session, packets, nullptr, {})) {
-        failure = "The " + std::string {encoder.name} + " encoder failed on a frame from " + label;
-        return -1;
-      }
-    }
-    packets->pop();
+    const auto preferred_format = config.videoFormat;
+    auto readiness = check_capture_frame(*disp, encoder, config, *frame, stream.dynamicRange, label, failure, result);
+    if (&encoder == &vulkan && readiness == capture_readiness_status_e::failed) {
+      // The requested display mode can exceed an individual codec's usable
+      // limits even when the adapter passed the general codec probe. Try the
+      // other advertised codecs at the same color depth on this scanout.
+      for (const auto format : {1, 2}) {
+        const auto &codec = format == 1 ? encoder.hevc : encoder.av1;
+        const auto active_mode = format == 1 ? active_hevc_mode : active_av1_mode;
+        if (format == preferred_format || active_mode < (config.dynamicRange ? 3 : 2) || !codec[encoder_t::PASSED] ||
+            (config.dynamicRange && !codec[encoder_t::DYNAMIC_RANGE])) {
+          continue;
+        }
 
-    // Report the GPU that encoded, not the one adapter_name names: KMS
-    // capture encodes on the GPU the captured display is on.
-    if (std::string_view {encoder.name} == "vaapi"sv) {
-      if (auto actual = platf::last_vaapi_encode_gpu(); !actual.empty()) {
-        result.gpu = std::move(actual);
+        BOOST_LOG(info) << "Capture readiness: "sv << failure << "; trying ["sv << codec.name << ']';
+        config.videoFormat = format;
+        readiness = check_capture_frame(*disp, encoder, config, *frame, stream.dynamicRange, label, failure, result);
+        if (readiness != capture_readiness_status_e::failed) {
+          break;
+        }
       }
     }
+    if (readiness != capture_readiness_status_e::ready) {
+      return readiness;
+    }
+    failure.clear();
     const auto &gpu = result.gpu;
     result.frame_seen = true;
-    BOOST_LOG(info) << "Capture readiness: " << label << " (" << disp->width << 'x' << disp->height << " at "
-                    << config.framerate << " fps) captured, converted and encoded by " << encoder.name
+    BOOST_LOG(info) << "Capture readiness: " << label << " (" << disp->width << 'x' << disp->height
+                    << ") encoded at " << config.width << 'x' << config.height << '@' << config.framerate
+                    << " by " << encoder.codec_from_config(config).name
                     << (gpu.empty() ? ""s : " on "s + gpu);
-    return 0;
+    return capture_readiness_status_e::ready;
   }
 
   static std::mutex capture_readiness_mutex;
   static capture_readiness_t capture_readiness;
 
-  int check_capture_path(const config_t &stream, std::string &failure, const std::string &client) {
+  capture_readiness_status_e check_capture_path(const config_t &stream, std::string &failure, const std::string &client) {
     capture_readiness_t result;
     result.client = client;
-    const int status = check_capture_path_impl(stream, failure, result);
+    const auto status = check_capture_path_impl(stream, failure, result);
     result.checked = true;
-    result.ok = status == 0;
-    result.failure = status ? failure : std::string {};
+    result.ok = status == capture_readiness_status_e::ready;
+    result.failure = result.ok ? std::string {} : failure;
     result.checked_at = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     std::lock_guard lock {capture_readiness_mutex};
     capture_readiness = std::move(result);
@@ -3497,23 +3723,26 @@ namespace video {
     }
   }
 
-  int probe_encoders_without_display() {
+  int probe_encoders_without_display(bool prefer_vulkan) {
     probe_without_display = true;
     auto reset = util::fail_guard([]() {
       probe_without_display = false;
     });
-    return probe_encoders();
+    return probe_encoders(prefer_vulkan);
   }
 
-  int probe_encoders() {
+  int probe_encoders(bool prefer_vulkan) {
+    // An explicit host choice always wins over a client's Auto preference.
+    prefer_vulkan = prefer_vulkan && config::video.encoder.empty();
+    const auto preferred_encoder = prefer_vulkan ? vulkan.name : std::string_view {config::video.encoder};
     auto encoder_list = encoders;
     std::vector<encoder_attempt_t> rejected_attempts;
-    if (config::video.encoder == vulkan.name) {
+    if (preferred_encoder == vulkan.name) {
       encoder_list.insert(encoder_list.begin(), &vulkan);
     }
 
     // If we already have a good encoder, check to see if another probe is required
-    if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    if (chosen_encoder && chosen_encoder_preferred_vulkan == prefer_vulkan && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
       return 0;
     }
 
@@ -3547,14 +3776,16 @@ namespace video {
       }
     };
 
-    if (!config::video.encoder.empty()) {
+    if (!preferred_encoder.empty()) {
       // If there is a specific encoder specified, use it if it passes validation
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
-        if (encoder->name == config::video.encoder) {
+        if (encoder->name == preferred_encoder) {
           // Remove the encoder from the list entirely if it fails validation
-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+          const bool expect_failure = previous_encoder && previous_encoder != encoder;
+          const bool valid = encoder == &vulkan ? validate_vulkan_encoder(expect_failure) : validate_encoder(*encoder, expect_failure);
+          if (!valid) {
             if (encoder == &vulkan) {
               rejected_attempts.push_back({"vulkan", false, "probe_failed"});
             }
@@ -3573,7 +3804,7 @@ namespace video {
       });
 
       if (chosen_encoder == nullptr) {
-        BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
+        BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << preferred_encoder << ']';
       }
     }
 
@@ -3588,16 +3819,7 @@ namespace video {
           continue;
         }
 
-        // Skip it if it doesn't support the specified codec at all
-        if ((active_hevc_mode >= 2 && !encoder->hevc[encoder_t::PASSED]) ||
-            (active_av1_mode >= 2 && !encoder->av1[encoder_t::PASSED])) {
-          pos++;
-          continue;
-        }
-
-        // Skip it if it doesn't support HDR on the specified codec
-        if ((active_hevc_mode == 3 && !encoder->hevc[encoder_t::DYNAMIC_RANGE]) ||
-            (active_av1_mode == 3 && !encoder->av1[encoder_t::DYNAMIC_RANGE])) {
+        if (!meets_codec_modes(*encoder)) {
           pos++;
           continue;
         }
@@ -3652,6 +3874,7 @@ namespace video {
     BOOST_LOG(info) << "// Ignore any errors mentioned above, they are not relevant. //"sv;
     BOOST_LOG(info);
 
+    chosen_encoder_preferred_vulkan = prefer_vulkan;
     auto &encoder = *chosen_encoder;
 
     last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);

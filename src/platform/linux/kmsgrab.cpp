@@ -2825,22 +2825,7 @@ namespace platf {
           return va::make_avcodec_encode_device(width, height, false);
         }
 #endif
-        auto device = std::make_unique<avcodec_encode_device_t>();
-        if (mem_type == mem_type_e::vulkan) {
-          switch (source_fourcc) {
-            case DRM_FORMAT_XRGB2101010:
-            case DRM_FORMAT_ARGB2101010:
-              device->host_input_format = AV_PIX_FMT_X2RGB10LE;
-              break;
-            case DRM_FORMAT_XBGR2101010:
-            case DRM_FORMAT_ABGR2101010:
-              device->host_input_format = AV_PIX_FMT_X2BGR10LE;
-              break;
-            default:
-              break;
-          }
-        }
-        return device;
+        return std::make_unique<avcodec_encode_device_t>();
       }
 
       capture_e snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_requested) {
@@ -3099,9 +3084,12 @@ namespace platf {
     // desktop. Use the dedicated capture path and never fall back to a KMS
     // card, which would stream a physical monitor.
     if (hermes_kms_display) {
-      if (hwdevice_type != mem_type_e::vaapi && hwdevice_type != mem_type_e::cuda &&
-          hwdevice_type != mem_type_e::vulkan) {
-        BOOST_LOG(error) << "Hermes-KMS capture requires VA-API, NVENC or Vulkan Video; "sv
+      if (hwdevice_type == mem_type_e::vulkan) {
+        BOOST_LOG(info) << "Hermes-KMS Vulkan Video GPU capture is unavailable; rejecting this encoder candidate."sv;
+        return nullptr;
+      }
+      if (hwdevice_type != mem_type_e::vaapi && hwdevice_type != mem_type_e::cuda) {
+        BOOST_LOG(error) << "Hermes-KMS capture requires VA-API or NVENC; "sv
                          << "the selected encoder is not supported."sv;
         return nullptr;
       }
@@ -3119,7 +3107,7 @@ namespace platf {
       if (forced_cpu_copy && hwdevice_type == mem_type_e::vaapi) {
         BOOST_LOG(warning) << "HERMES_KMS_FORCE_CPU_COPY=1: using the CPU-copy capture path instead of zero-copy."sv;
       }
-      if (hwdevice_type == mem_type_e::cuda || hwdevice_type == mem_type_e::vulkan || forced_cpu_copy) {
+      if (hwdevice_type == mem_type_e::cuda || forced_cpu_copy) {
         auto disp = std::make_shared<kms::display_hermes_ram_t>(hwdevice_type);
         if (!disp->init(display_name, config)) {
           return disp;

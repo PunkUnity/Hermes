@@ -2160,8 +2160,11 @@ descriptions are not used as ownership evidence because these routers may append
 Incomplete enumeration, duplicate wildcard entries, changed destinations, or inconsistent leases leave
 the rule untouched. This compatibility check never adopts a pre-existing mapping.
 
-UPnP makes the configured streaming ports reachable from outside the LAN. The existing
-`origin_web_ui_allowed` policy still controls whether the Web UI port is mapped. Keep MiniUPnPc updated
+UPnP makes the configured streaming ports reachable from outside the LAN: RTSP, video, audio,
+control, microphone, the Hestia bandwidth test, GameStream HTTP and HTTPS, and the HTTPS port shared
+by the Web UI and the Hestia API. Hestia API session and control requests need a paired client certificate. The Web UI,
+its login and its static files keep refusing requests from outside `origin_web_ui_allowed`, so the
+mapping doesn't expose them. Keep MiniUPnPc updated
 through your distribution to receive the XML bounds fixes for CVE-2026-110655 and CVE-2026-110656.
 The fixes are in upstream commits `3cfb4fb78d5ac04ed0dadc8dd842fc9e448916db` and
 `64ef08a12aabab57be0bf7e40f047c8f14dedf9c`, also backported by ProsperoSunshine.
@@ -3043,9 +3046,14 @@ Build with a compatible static Open-Pantheon build-deps SDK compiled with
 path containing the SDK's `include` and `lib` directories before running
 the normal package build. The prefix must include matching FFmpeg and
 libcbs headers and archives, plus static x264, x265 and SVT-AV1 libraries.
-For GPU selection, leave the adapter blank for FFmpeg's default or specify
-a Vulkan device index or name. An explicit DRM render node requires an
-FFmpeg build with DRM device support.
+Hermes tries the preferred Vulkan adapter first. If it cannot encode or
+does not support a configured HEVC or AV1 mode, Hermes tries the other
+discrete GPUs in Vulkan device order. If none support every configured
+codec mode, Hermes uses the first working adapter and offers the codecs
+that passed on that adapter. With no preferred adapter, Hermes starts with
+the first discrete GPU.
+Set the preferred adapter by Vulkan device index, name or DRM render node.
+DRM render nodes require an FFmpeg build with DRM device support.
 
 ## NVIDIA NVENC Encoder
 
