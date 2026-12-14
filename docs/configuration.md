@@ -3028,17 +3028,22 @@ virtual displays in e.g. Hyprland using this method.
 #### Vulkan Video alpha
 
 Select **Vulkan Video (alpha)** under **Advanced → Encoder**, or set
-`encoder = vulkan`. Auto still probes the standard encoders. Hermes tries
-its standard encoders if Vulkan fails validation and includes the failure
-in its encoder diagnostics.
+`encoder = vulkan`. Use **Auto** with the client's Vulkan preference to
+allow fallback during encoder capability checks. Forcing Vulkan makes an
+unsupported encoder or live capture configuration fail visibly.
 
-The alpha uses system-memory capture and uploads NV12 for SDR or P010 for
-HDR10 to the Vulkan encoder. HDR10 requires an active full-range 10-bit PQ
-scanout on Hermes-KMS and a GPU that passes the HEVC Main10 or AV1 10-bit
-encode probe. The conversion uses Hermes' existing color matrix and keeps
-PQ values through P010. HDR10+, Dolby Vision Profile 8.1 and game HDR tone
-mapping continue through VA-API. The alpha keeps the current display
-backend selection.
+Live Vulkan Video uses the dedicated Hermes-KMS virtual display. Select a
+virtual output mode that matches the stream size. Capture, RGB-to-YUV
+conversion and encoding use DMA-BUF and Vulkan on the GPU. Use a Vulkan
+Video driver with encode support for the requested codec, compatible DRM
+format modifiers and external memory and semaphore support. The compositor
+and driver need to respect DMA-BUF reservation fences before writing to a
+buffer again. The alpha supports a separate SDR desktop or an active
+full-range 10-bit PQ scanout for HDR10. HDR10 also requires HEVC Main10 or
+AV1 10-bit encode support. Separate cursor planes, scaling, HDR10+ and
+Dolby Vision are outside the Vulkan alpha. A client can use its ordinary
+hardware decoder, such as Android MediaCodec. Client frame pacing works
+independently of the host encoder.
 
 The bundled FFmpeg revision in standard packages has Vulkan disabled.
 Build with a compatible static Open-Pantheon build-deps SDK compiled with

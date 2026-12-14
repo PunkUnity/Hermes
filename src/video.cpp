@@ -1003,22 +1003,27 @@ namespace video {
     return properties.properties;
   }
 
-  static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *) {
+  static util::Either<avcodec_buffer_t, int> vulkan_init_device(platf::avcodec_encode_device_t *encode_device) {
     avcodec_buffer_t device;
     const auto &adapter = selected_vulkan_adapter.selector;
     if (adapter.empty()) {
       return AVERROR(ENODEV);
     }
 
+    AVDictionary *options = nullptr;
+    if (encode_device->vulkan_dma_buf_input) {
+      av_dict_set(&options, "device_extensions", VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, 0);
+    }
+    const auto free_options = util::fail_guard([&] { av_dict_free(&options); });
     int result;
     if (adapter.starts_with("/dev/dri/")) {
       avcodec_buffer_t drm;
       result = av_hwdevice_ctx_create(&drm, AV_HWDEVICE_TYPE_DRM, adapter.c_str(), nullptr, 0);
       if (result >= 0) {
-        result = av_hwdevice_ctx_create_derived(&device, AV_HWDEVICE_TYPE_VULKAN, drm.get(), 0);
+        result = av_hwdevice_ctx_create_derived_opts(&device, AV_HWDEVICE_TYPE_VULKAN, drm.get(), options, 0);
       }
     } else {
-      result = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.c_str(), nullptr, 0);
+      result = av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VULKAN, adapter.c_str(), options, 0);
     }
 
     if (result < 0) {
@@ -1044,8 +1049,7 @@ namespace video {
     return device;
   }
 
-  // The alpha stages frames in host memory. The encoder probe decides which
-  // Vulkan profiles the linked FFmpeg and the selected physical device can run.
+  // The encoder probe decides which profiles the linked FFmpeg and device can run.
   static encoder_t vulkan {
     "vulkan"sv,
     std::make_unique<encoder_platform_formats_avcodec>(
@@ -1200,7 +1204,7 @@ namespace video {
     true
   };
 
-  // Set only for the duration of probe_encoders_without_display().
+  // Scoped to encoder probes that use a synthetic image.
   bool probe_without_display = false;
 
   void reset_display(std::shared_ptr<platf::display_t> &disp, const platf::mem_type_e &type, const std::string &display_name, const config_t &config) {
@@ -1953,6 +1957,10 @@ namespace video {
 
     auto colorspace = encode_device->colorspace;
     if (platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN && !config.encoder_probe) {
+      if (!encode_device->vulkan_dma_buf_input) {
+        BOOST_LOG(error) << "Live Vulkan Video requires the Hermes-KMS GPU DMA-BUF input."sv;
+        return nullptr;
+      }
       if (disp->is_hdr() && !colorspace_is_hdr(colorspace)) {
         BOOST_LOG(error) << "Vulkan Video needs an SDR scanout for an SDR stream."sv;
         return nullptr;
@@ -3397,6 +3405,10 @@ namespace video {
   }
 
   static bool validate_vulkan_encoder(bool expect_failure) {
+    // Codec capability probing uses GPU-generated pictures, independently of
+    // the compositor's current output. The launch probe checks the real output.
+    const bool old_probe_without_display = std::exchange(probe_without_display, true);
+    const auto restore_display_probe = util::fail_guard([&] { probe_without_display = old_probe_without_display; });
     auto adapters = discrete_vulkan_adapters();
     const auto &preferred = config::video.adapter_name;
     if (!preferred.empty()) {
@@ -3805,6 +3817,11 @@ namespace video {
 
       if (chosen_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << preferred_encoder << ']';
+        if (preferred_encoder == vulkan.name && !prefer_vulkan) {
+          // An explicitly selected Vulkan test should report failure rather
+          // than continuing with a different encoder.
+          return -1;
+        }
       }
     }
 
@@ -3814,7 +3831,9 @@ namespace video {
         auto encoder = *pos;
 
         // Remove the encoder from the list entirely if it fails validation
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        const bool expect_failure = previous_encoder && previous_encoder != encoder;
+        const bool valid = encoder == &vulkan ? validate_vulkan_encoder(expect_failure) : validate_encoder(*encoder, expect_failure);
+        if (!valid) {
           pos = encoder_list.erase(pos);
           continue;
         }
@@ -3843,7 +3862,9 @@ namespace video {
         // If we've used a previous encoder and it's not this one, we expect this encoder to
         // fail to validate. It will use a slightly different order of checks to more quickly
         // eliminate failing encoders.
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        const bool expect_failure = previous_encoder && previous_encoder != encoder;
+        const bool valid = encoder == &vulkan ? validate_vulkan_encoder(expect_failure) : validate_encoder(*encoder, expect_failure);
+        if (!valid) {
           if (encoder->name != "software") {
             rejected_attempts.push_back({std::string {encoder->name}, false, "probe_failed"});
           }

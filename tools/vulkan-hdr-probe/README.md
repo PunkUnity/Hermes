@@ -13,9 +13,15 @@ env HERMES_MCPP_FFMPEG_PREFIX="$PWD/target/vulkan-ffmpeg-sdk/install/ffmpeg" mak
 ```
 
 The SDK build checks for H.264, HEVC and AV1 Vulkan encoder symbols, and for
-FFmpeg's DRM hardware context. The package is usable for testing its build
-and capture probes. Live Vulkan on Hermes-KMS remains gated until the
-GPU-only scanout handoff is integrated.
+FFmpeg's DRM hardware context. Reuse the SDK for subsequent package builds.
+For a live test, set **Advanced → Encoder** to **Vulkan Video (alpha)** and
+use the **Hermes-KMS** virtual display. Start with a new 1920×1080 at 60 Hz
+Desktop session using HEVC SDR and an unscaled virtual output. Use a busy
+scene and check the stream report for Vulkan as the active encoder. In the
+host log, look for `Hermes-KMS Vulkan DMA-BUF capture ready` and the live
+`hevc_vulkan` encoder. The live test needs a driver and compositor that
+support the DMA-BUF modifier and producer and consumer fence handoff.
+The software Vulkan tests only check the conversion shader and layout.
 
 ## Run the host qualification suite
 
