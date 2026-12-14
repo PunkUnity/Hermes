@@ -32,7 +32,7 @@ def device_info(node):
     }
 
 
-def run(directory, label, command):
+def run(directory, label, command, *, env=None):
     print(label, flush=True)
     command = [str(arg) for arg in command]
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -42,7 +42,7 @@ def run(directory, label, command):
     with log.open("w+") as output:
         try:
             result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output,
-                                    stderr=subprocess.STDOUT, timeout=120, check=False)
+                                    stderr=subprocess.STDOUT, timeout=120, check=False, env=env)
             exit_code = result.returncode
         except (OSError, subprocess.TimeoutExpired) as error:
             output.write(f"\n{error}\n")
@@ -54,6 +54,30 @@ def run(directory, label, command):
         "cpu_user_s": round(after.ru_utime - before.ru_utime, 3),
         "cpu_system_s": round(after.ru_stime - before.ru_stime, 3),
     }
+
+
+def read_capabilities(log):
+    fields = dict(re.findall(r"^capability\.(\w+)=(.*)$", log or "", re.MULTILINE))
+    return {
+        name: value == "1" if name.startswith(("VK_", "queue_")) else
+        int(value) if name in ("driver_version", "vcn_firmware_version", "vcn_firmware_feature") else value
+        for name, value in fields.items()
+    }
+
+
+def probe_capabilities(directory, bundle, render_node):
+    command = [bundle / "check_scanout_import", render_node, "--capabilities"]
+    overrides = {name: os.environ[name] for name in ("RADV_EXPERIMENTAL", "RADV_PERFTEST", "RADV_DEBUG")
+                 if name in os.environ}
+    default_env = {name: value for name, value in os.environ.items() if name not in overrides}
+    baseline = run(directory, "driver-capabilities-default", command, env=default_env)
+    baseline["reported"] = read_capabilities(read(directory / baseline["log"]))
+    result = {"without_radv_overrides": baseline, "radv_overrides": overrides}
+    if overrides:
+        current = run(directory, "driver-capabilities-current", command)
+        current["reported"] = read_capabilities(read(directory / current["log"]))
+        result["current_environment"] = current
+    return result
 
 
 def inspect_stream(data, mode, width, height):
@@ -91,14 +115,16 @@ def inspect_stream(data, mode, width, height):
     return {"stream": stream, "first_frame_side_data": side_data, "mismatches": mismatches}
 
 
-def encode_case(args, case, bundle):
+def encode_case(args, case, bundle, *, tune="ull"):
     mode, width, height, fps = case
     label = f"hevc-{width}x{height}-{fps}-{mode}"
+    if tune != "ull":
+        label += f"-{tune}"
     path = args.output / f"{label}.hevc"
     frames = fps * args.seconds
-    encode = run(args.output, f"{label}-encode", [bundle / "check_encode_input", args.render_node,
+    encode = run(args.output, f"{label}-encode", [bundle / "check_encode_input", f"--tune={tune}", args.render_node,
                  "hevc_vulkan", mode, width, height, fps, frames, bundle, path])
-    result = {"target_fps": fps, "submitted_frames": frames, "encode": encode, "passed": False}
+    result = {"target_fps": fps, "submitted_frames": frames, "tune": tune, "encode": encode, "passed": False}
     if encode["exit_code"] != 0:
         return result
     probe = run(args.output, f"{label}-headers", ["ffprobe", "-v", "error", "-f", "hevc",
@@ -114,7 +140,10 @@ def encode_case(args, case, bundle):
     result["decode"] = decode
     counts = re.findall(r"^frame=(\d+)\s*$", read(args.output / decode["log"]) or "", re.MULTILINE)
     result["decoded_frames"] = int(counts[-1]) if counts else None
-    speed = re.search(r"(\d+(?:\.\d+)?) submissions/s", read(args.output / encode["log"]) or "")
+    encode_log = read(args.output / encode["log"]) or ""
+    speed = re.search(r"(\d+(?:\.\d+)?) submissions/s", encode_log)
+    first_packet = re.search(r"first packet: (\d+(?:\.\d+)?) ms from first submission", encode_log)
+    result["first_packet_ms"] = float(first_packet[1]) if first_packet else None
     result["unpaced_encode_fps_including_write"] = float(speed[1]) if speed else None
     result["meets_unpaced_target"] = bool(speed and float(speed[1]) >= fps)
     result["bitstream_verified"] = (result.get("bitstream", {}).get("mismatches") == {}
@@ -131,6 +160,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new directory for logs and probe bitstreams")
     parser.add_argument("--matrix", choices=("smoke", "full"), default="smoke")
     parser.add_argument("--seconds", type=int, choices=range(1, 16), default=3, metavar="1–15")
+    parser.add_argument("--tune", choices=("ull", "ll"), default="ull",
+                        help="Vulkan Video tune used for all encoded qualification cases")
+    parser.add_argument("--compare-tuning", action="store_true",
+                        help="also encode 1080p60 SDR with default usage, content and tuning")
     args = parser.parse_args()
 
     args.output = args.output.resolve()
@@ -157,6 +190,7 @@ def main():
         "import_checks": {}, "encode_cases": [],
     }
     report["ffmpeg_inspector"] = run(args.output, "ffprobe-version", ["ffprobe", "-version"])
+    report["driver_capabilities"] = probe_capabilities(args.output, bundle, args.render_node)
     for layout in ("XR24", "XB24", "XR30", "XB30"):
         report["import_checks"][layout] = run(args.output, f"import-{layout}",
                                               [bundle / "check_scanout_import", args.render_node, layout])
@@ -171,7 +205,9 @@ def main():
     for width, height in sizes:
         for fps in rates:
             for mode in ("sdr", "pq"):
-                report["encode_cases"].append(encode_case(args, (mode, width, height, fps), bundle))
+                report["encode_cases"].append(encode_case(args, (mode, width, height, fps), bundle, tune=args.tune))
+    if args.compare_tuning:
+        report["default_tuning_baseline"] = encode_case(args, ("sdr", 1920, 1080, 60), bundle, tune="default")
     (args.output / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     print(args.output / "summary.json")
     print("Live Vulkan streaming requires a separate moving-content test.")

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from qualify import encode_case
+from qualify import encode_case, probe_capabilities
 
 
 class QualificationTest(unittest.TestCase):
@@ -17,7 +17,8 @@ class QualificationTest(unittest.TestCase):
             root = Path(temporary)
             emitter = root / "check_encode_input"
             emitter.write_text(
-                '#!/bin/sh\ncp "$HERMES_HEVC_FIXTURE" "$9"\n'
+                '#!/bin/sh\nfor output do :; done\ncp "$HERMES_HEVC_FIXTURE" "$output"\n'
+                'printf "first packet: 4.125 ms from first submission\n"\n'
                 'printf "12.0 submissions/s including drain\\n"\n'
             )
             emitter.chmod(0o755)
@@ -39,6 +40,7 @@ class QualificationTest(unittest.TestCase):
                 self.assertTrue(result["passed"], result)
                 self.assertEqual(result["decoded_frames"], 12)
                 self.assertEqual(result["bitstream"]["stream"]["pix_fmt"], expected_format)
+                self.assertEqual(result["first_packet_ms"], 4.125)
 
             result = self.run_case(root, "pq", root / "sdr.hevc", "sdr-as-pq")
             self.assertFalse(result["passed"])
@@ -49,6 +51,26 @@ class QualificationTest(unittest.TestCase):
             self.assertFalse(result["passed"])
             self.assertEqual(result["bitstream"]["mismatches"], {})
             self.assertEqual(result["decoded_frames"], 12)
+
+    def test_capabilities_with_and_without_radv_override(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            probe = root / "check_scanout_import"
+            probe.write_text(
+                '#!/bin/sh\nenabled=0\n'
+                '[ "$RADV_EXPERIMENTAL" = video_encode ] && enabled=1\n'
+                'printf "capability.VK_KHR_video_encode_h265=%s\n" "$enabled"\n'
+                'printf "capability.driver_info=Mesa test\ncapability.vcn_firmware_version=123\n"\n'
+            )
+            probe.chmod(0o755)
+            with patch.dict(os.environ, {"RADV_EXPERIMENTAL": "video_encode"}):
+                report = probe_capabilities(root, root, Path("/dev/dri/renderD128"))
+            stock = report["without_radv_overrides"]["reported"]
+            current = report["current_environment"]["reported"]
+            self.assertFalse(stock["VK_KHR_video_encode_h265"])
+            self.assertTrue(current["VK_KHR_video_encode_h265"])
+            self.assertEqual(stock["driver_info"], "Mesa test")
+            self.assertEqual(stock["vcn_firmware_version"], 123)
 
     @staticmethod
     def run_case(root, mode, fixture, name, seconds=1):

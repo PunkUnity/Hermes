@@ -35,13 +35,29 @@ Vulkan headers. The runner needs Python 3, `ffprobe` and `ffmpeg`.
 HERMES_MCPP_FFMPEG_PREFIX="$PWD/target/vulkan-ffmpeg-sdk/install/ffmpeg" \
   bash tools/vulkan-hdr-probe/build.sh /path/to/Hermes-KMS target/vulkan-probes
 python3 target/vulkan-probes/qualify.py --render-node /dev/dri/renderD128 \
-  --output "$HOME/hermes-tests/vulkan-smoke"
+  --compare-tuning --output "$HOME/hermes-tests/vulkan-smoke"
 ```
 
 Choose the actual encode GPU node from the host report. With an active and
 accessible Hermes-KMS output, pass `--capture-node` with its render node to
 include the live import check. Omit it if no such output is running. Use a
-new output directory for every run. `--matrix full` tests 1080p, 1440p and
+new output directory for every run. The report records the Vulkan driver
+and its HEVC, H.264, AV1, intra refresh and direct RGB conversion extension
+advertisements and the codec queues FFmpeg enabled for the selected render
+node. It records the AMD VCN firmware
+version and feature word when the DRM driver returns them. If RADV overrides
+are present, it also probes a clean environment so the report can show when
+an override changes what the driver advertises. Extension advertisements
+alone do not qualify a codec profile. Direct RGB conversion is informational
+because the current FFmpeg encoder uses NV12 or P010 input.
+
+`--compare-tuning` adds a synthetic 1080p60 HEVC SDR encode with driver-default
+usage, content and tuning. Compare `first_packet_ms` and unpaced throughput
+against the regular case in `summary.json`. The regular cases ask for the
+host's ultra-low-latency tuning by default. Use `--tune ll` to measure the
+host's fallback on a driver that rejects `ull`.
+
+`--matrix full` tests 1080p, 1440p and
 2160p at both 60 and 120 fps in SDR and PQ. Start with the smoke run, which
 checks 1080p60 SDR and PQ. The runner records each command, exit status,
 kernel and GPU identity, elapsed time and process CPU time. It keeps the

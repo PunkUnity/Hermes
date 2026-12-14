@@ -11,12 +11,15 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#include <amdgpu_drm.h>
 #include <drm/hermes_kms_drm.h>
 #include <drm_fourcc.h>
 #include <gbm.h>
 #include <libavutil/error.h>
 #include <libavutil/hwcontext_vulkan.h>
 #include <xf86drm.h>
+
+#include "../../src/platform/linux/vulkan_encode_queue.h"
 
 static const struct {
     const char *name;
@@ -585,8 +588,77 @@ done:
     return status;
 }
 
+static int check_capabilities(const AVVulkanDeviceContext *vk, int fd) {
+    static const char *const names[] = {
+        VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME,
+        VK_KHR_VIDEO_ENCODE_H265_EXTENSION_NAME,
+        VK_KHR_VIDEO_ENCODE_AV1_EXTENSION_NAME,
+        "VK_KHR_video_encode_intra_refresh",
+        "VK_VALVE_video_encode_rgb_conversion",
+    };
+    VkPhysicalDeviceDriverProperties driver = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+    VkPhysicalDeviceProperties2 properties = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        .pNext = &driver,
+    };
+    vkGetPhysicalDeviceProperties2(vk->phys_dev, &properties);
+    printf("capability.device=%s\ncapability.driver_name=%s\ncapability.driver_info=%s\n"
+           "capability.driver_version=%u\ncapability.ffmpeg=%s\n",
+           properties.properties.deviceName, driver.driverName, driver.driverInfo,
+           properties.properties.driverVersion, av_version_info());
+    printf("capability.queue_h264=%d\ncapability.queue_hevc=%d\ncapability.queue_av1=%d\n",
+           hermes_vulkan_has_encode_queue(vk, AV_CODEC_ID_H264),
+           hermes_vulkan_has_encode_queue(vk, AV_CODEC_ID_HEVC),
+           hermes_vulkan_has_encode_queue(vk, AV_CODEC_ID_AV1));
+
+    if (properties.properties.vendorID == 0x1002) {
+        struct drm_amdgpu_info_firmware firmware = {0};
+        struct drm_amdgpu_info query = {
+            .query = AMDGPU_INFO_FW_VERSION,
+            .return_pointer = (uintptr_t) &firmware,
+            .return_size = sizeof(firmware),
+            .query_fw = { .fw_type = AMDGPU_INFO_FW_VCN },
+        };
+        if (drmIoctl(fd, DRM_IOCTL_AMDGPU_INFO, &query) == 0) {
+            printf("capability.vcn_firmware_version=%u\ncapability.vcn_firmware_feature=%u\n",
+                   firmware.ver, firmware.feature);
+        } else {
+            perror("Query AMD VCN firmware version");
+        }
+    }
+
+    uint32_t count = 0;
+    VkResult result = vkEnumerateDeviceExtensionProperties(vk->phys_dev, NULL, &count, NULL);
+    if (result != VK_SUCCESS) {
+        fprintf(stderr, "Count Vulkan device extensions: %d\n", result);
+        return EXIT_FAILURE;
+    }
+    VkExtensionProperties *extensions = count ? calloc(count, sizeof(*extensions)) : NULL;
+    if (count && !extensions) {
+        return EXIT_FAILURE;
+    }
+    if (extensions) {
+        result = vkEnumerateDeviceExtensionProperties(vk->phys_dev, NULL, &count, extensions);
+        if (result != VK_SUCCESS) {
+            fprintf(stderr, "Read Vulkan device extensions: %d\n", result);
+            free(extensions);
+            return EXIT_FAILURE;
+        }
+    }
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+        bool found = false;
+        for (uint32_t j = 0; j < count && !found; ++j) {
+            found = strcmp(names[i], extensions[j].extensionName) == 0;
+        }
+        printf("capability.%s=%d\n", names[i], found);
+    }
+    free(extensions);
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv) {
     const bool live = argc == 4 && strcmp(argv[2], "--hermes-kms") == 0;
+    const bool capabilities = argc == 3 && strcmp(argv[2], "--capabilities") == 0;
     unsigned layout = 0;
     if (argc == 3) {
         for (; layout < sizeof(layouts) / sizeof(layouts[0]); ++layout) {
@@ -595,11 +667,12 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if ((!live && (argc != 3 || layout == sizeof(layouts) / sizeof(layouts[0]))) ||
+    if ((!live && !capabilities && (argc != 3 || layout == sizeof(layouts) / sizeof(layouts[0]))) ||
         strncmp(argv[1], "/dev/dri/renderD", sizeof("/dev/dri/renderD") - 1) != 0) {
         fprintf(stderr, "Usage: %s /dev/dri/renderDNNN XR24|XB24|XR30|XB30\n"
-                        "       %s /dev/dri/renderDNNN --hermes-kms /dev/dri/renderDMMM\n",
-                argv[0], argv[0]);
+                        "       %s /dev/dri/renderDNNN --hermes-kms /dev/dri/renderDMMM\n"
+                        "       %s /dev/dri/renderDNNN --capabilities\n",
+                argv[0], argv[0], argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -622,7 +695,9 @@ int main(int argc, char **argv) {
     }
 
     const AVHWDeviceContext *hw_device = (const AVHWDeviceContext *) device->data;
-    if (live) {
+    if (capabilities) {
+        status = check_capabilities(hw_device->hwctx, fd);
+    } else if (live) {
         const int capture_fd = open(argv[3], O_RDWR | O_CLOEXEC);
         if (capture_fd < 0) {
             perror("Open Hermes-KMS capture node");

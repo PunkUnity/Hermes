@@ -13,6 +13,7 @@
 #include <libavutil/error.h>
 #include <libavutil/hwcontext_vulkan.h>
 #include <libavutil/mastering_display_metadata.h>
+#include <libavutil/opt.h>
 #include <libavutil/time.h>
 #include "probe_rgb.h"
 #include "../../src/platform/linux/vulkan_encode_queue.h"
@@ -250,6 +251,8 @@ done:
 struct encode_stats {
     uint64_t packets;
     uint64_t bytes;
+    int64_t started_us;
+    int64_t first_packet_us;
     FILE *bitstream;
 };
 
@@ -260,6 +263,9 @@ static int collect_packets(AVCodecContext *context, AVPacket *packet, bool flush
         if (!packet->size) {
             av_packet_unref(packet);
             return AVERROR_INVALIDDATA;
+        }
+        if (!stats->packets) {
+            stats->first_packet_us = av_gettime_relative() - stats->started_us;
         }
         if (stats->bitstream && fwrite(packet->data, 1, (size_t) packet->size, stats->bitstream) != (size_t) packet->size) {
             av_packet_unref(packet);
@@ -299,9 +305,18 @@ static int add_hdr10_metadata(AVFrame *picture) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 7 || argc > 10 || strncmp(argv[1], "/dev/dri/renderD", 16) != 0) {
-        fprintf(stderr, "Usage: %s /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps [frames [shader-directory [HEVC-output]]]\n",
-                argv[0]);
+    const char *program = argv[0];
+    const char *tune = "ull";
+    if (argc > 1 && strncmp(argv[1], "--tune=", 7) == 0) {
+        tune = argv[1] + 7;
+        --argc;
+        ++argv;
+    }
+    const bool driver_defaults = strcmp(tune, "default") == 0;
+    if (argc < 7 || argc > 10 || strncmp(argv[1], "/dev/dri/renderD", 16) != 0 ||
+        !(driver_defaults || strcmp(tune, "ll") == 0 || strcmp(tune, "ull") == 0)) {
+        fprintf(stderr, "Usage: %s [--tune=ull|ll|default] /dev/dri/renderDNNN av1_vulkan|hevc_vulkan|h264_vulkan pq|sdr width height fps [frames [shader-directory [HEVC-output]]]\n",
+                program);
         return EXIT_FAILURE;
     }
     const bool hdr = strcmp(argv[3], "pq") == 0;
@@ -376,8 +391,24 @@ int main(int argc, char **argv) {
     context->color_trc = hdr ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_BT709;
     context->colorspace = hdr ? AVCOL_SPC_BT2020_NCL : AVCOL_SPC_BT709;
     context->bit_rate = 20000000;
+    context->rc_max_rate = context->bit_rate;
+    context->rc_buffer_size = (int) (context->bit_rate / fps);
+    context->gop_size = INT16_MAX;
     context->max_b_frames = 0;
     context->refs = 1;
+
+    const struct { const char *name, *value; } options[] = {
+        { "async_depth", "1" }, { "idr_interval", "0" },
+        { "tune", tune }, { "usage", driver_defaults ? "default" : "stream" },
+        { "content", driver_defaults ? "default" : "rendered" },
+    };
+    for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); ++i) {
+        stage = options[i].name;
+        error = av_opt_set(context->priv_data, options[i].name, options[i].value, 0);
+        if (error < 0) {
+            goto done;
+        }
+    }
 
     stage = "Allocate Vulkan frame pool";
     context->hw_frames_ctx = av_hwframe_ctx_alloc(device);
@@ -437,7 +468,7 @@ int main(int argc, char **argv) {
     }
     // Reuse immutable GPU pixel data. Each submission has a distinct PTS and
     // FFmpeg tracks GPU access to the image through its timeline semaphore.
-    const int64_t start_us = av_gettime_relative();
+    stats.started_us = av_gettime_relative();
     for (int i = 0; i < frames_to_encode; ++i) {
         picture->pts = i;
         picture->pict_type = i == 0 ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
@@ -467,7 +498,7 @@ int main(int argc, char **argv) {
         goto done;
     }
 
-    const int64_t elapsed_us = av_gettime_relative() - start_us;
+    const int64_t elapsed_us = av_gettime_relative() - stats.started_us;
     if (stats.bitstream) {
         stage = "Close HEVC probe bitstream";
         const int result = fclose(stats.bitstream);
@@ -486,6 +517,7 @@ int main(int argc, char **argv) {
     printf("%s: %dx%d %s, configured at %d fps on %s\n",
            argv[2], width, height, argv[3], fps, properties.properties.deviceName);
     printf("Vulkan driver: %s (%s); FFmpeg: %s\n", driver.driverName, driver.driverInfo, av_version_info());
+    printf("Tuning: %s, first packet: %.3f ms from first submission\n", tune, stats.first_packet_us / 1000.0);
     printf("Synthetic GPU input (%s): %d submissions, %" PRIu64 " packets, %" PRIu64
            " bytes, %.1f submissions/s including drain\n",
            shader_directory ? "RGB compute conversion" : "YUV fill",
