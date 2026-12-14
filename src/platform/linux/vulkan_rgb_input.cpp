@@ -6,13 +6,17 @@
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
+#include <string>
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include <amdgpu_drm.h>
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
+#include <xf86drm.h>
 
 #include "hermes_vulkan_nv12.h"
 #include "hermes_vulkan_p010.h"
@@ -120,12 +124,7 @@ namespace platf::vulkan {
       vkDestroyDescriptorPool(vk.act_dev, descriptor_pool, vk.alloc);
       vkDestroyDescriptorSetLayout(vk.act_dev, set_layout, vk.alloc);
       vkDestroySampler(vk.act_dev, sampler, vk.alloc);
-      vkDestroySemaphore(vk.act_dev, dispatch_gate, vk.alloc);
-      if (dispatch_sizes) {
-        vkUnmapMemory(vk.act_dev, dispatch_memory);
-      }
-      vkDestroyBuffer(vk.act_dev, dispatch, vk.alloc);
-      vkFreeMemory(vk.act_dev, dispatch_memory, vk.alloc);
+      if (render_fd >= 0) close(render_fd);
       vkDestroyBuffer(vk.act_dev, planes, vk.alloc);
       vkFreeMemory(vk.act_dev, memory, vk.alloc);
     }
@@ -255,23 +254,6 @@ namespace platf::vulkan {
                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, planes, memory);
       if (result != VK_SUCCESS) return result;
 
-      // CPU access is limited to three dispatch counters. Pixels stay in GPU memory.
-      result = make_buffer(sizeof(VkDispatchIndirectCommand), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                           dispatch, dispatch_memory);
-      if (result != VK_SUCCESS) return result;
-      void *mapped {};
-      result = vkMapMemory(vk.act_dev, dispatch_memory, 0, sizeof(VkDispatchIndirectCommand), 0, &mapped);
-      if (result != VK_SUCCESS) return result;
-      dispatch_sizes = static_cast<VkDispatchIndirectCommand *>(mapped);
-
-      VkSemaphoreTypeCreateInfo timeline {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-      timeline.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-      VkSemaphoreCreateInfo gate_info {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-      gate_info.pNext = &timeline;
-      result = vkCreateSemaphore(vk.act_dev, &gate_info, vk.alloc, &dispatch_gate);
-      if (result != VK_SUCCESS) return result;
-
       VkCommandPoolCreateInfo pool_info {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
       pool_info.queueFamilyIndex = queue_family;
       result = vkCreateCommandPool(vk.act_dev, &pool_info, vk.alloc, &command_pool);
@@ -288,7 +270,46 @@ namespace platf::vulkan {
       return init_pipeline();
     }
 
-    VkResult import(const scanout_t &source, imported_image_t &input) const {
+    bool open_implicit_sync_device() {
+      VkPhysicalDeviceDriverProperties driver {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+      VkPhysicalDeviceProperties2 properties {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+      properties.pNext = &driver;
+      vkGetPhysicalDeviceProperties2(vk.phys_dev, &properties);
+      if (driver.driverID != VK_DRIVER_ID_MESA_RADV) return false;
+
+      VkPhysicalDeviceDrmPropertiesEXT drm {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT};
+      properties.pNext = &drm;
+      vkGetPhysicalDeviceProperties2(vk.phys_dev, &properties);
+      if (!drm.hasRender) return false;
+
+      const auto path = "/dev/dri/renderD" + std::to_string(drm.renderMinor);
+      const int fd = open(path.c_str(), O_RDWR | O_CLOEXEC);
+      if (fd < 0) return false;
+      struct stat info {};
+      if (fstat(fd, &info) != 0 || !S_ISCHR(info.st_mode) ||
+          major(info.st_rdev) != drm.renderMajor || minor(info.st_rdev) != drm.renderMinor) {
+        close(fd);
+        return false;
+      }
+      render_fd = fd;
+      return true;
+    }
+
+    bool uses_implicit_sync(int dma_buf) {
+      if (render_fd < 0 && !open_implicit_sync_device()) return false;
+
+      // Use a separate DRM file from RADV so closing the query handle cannot
+      // release a handle owned by the Vulkan device.
+      std::uint32_t handle {};
+      if (drmPrimeFDToHandle(render_fd, dma_buf, &handle) != 0) return false;
+      drm_amdgpu_gem_create_in info {};
+      drm_amdgpu_gem_op query {handle, AMDGPU_GEM_OP_GET_GEM_CREATE_INFO, reinterpret_cast<std::uintptr_t>(&info)};
+      const auto status = drmIoctl(render_fd, DRM_IOCTL_AMDGPU_GEM_OP, &query);
+      drmCloseBufferHandle(render_fd, handle);
+      return status == 0 && !(info.domain_flags & AMDGPU_GEM_CREATE_EXPLICIT_SYNC);
+    }
+
+    VkResult import(const scanout_t &source, imported_image_t &input) {
       const auto image_format = rgb_format(source.fourcc, ten_bit);
       struct stat first {};
       if (image_format == VK_FORMAT_UNDEFINED || source.producer_fence < 0 || source.fds[0] < 0 ||
@@ -306,6 +327,11 @@ namespace platf::vulkan {
         layouts[count].offset = source.offsets[count];
         layouts[count].rowPitch = source.pitches[count];
       }
+
+      // amdgpu takes the buffer reservation lock during submit. It waits on
+      // implicit dependencies and attaches the job fence before execution.
+      // The separate sync-file export alone cannot provide this atomicity.
+      if (!uses_implicit_sync(source.fds[0])) return VK_ERROR_INCOMPATIBLE_DRIVER;
 
       VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifier_query {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT};
       modifier_query.drmFormatModifier = source.modifier;
@@ -431,7 +457,8 @@ namespace platf::vulkan {
       vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
       vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout, 0, 1, &descriptors, 0, nullptr);
       vkCmdPushConstants(commands, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(matrix), matrix.data());
-      vkCmdDispatchIndirect(commands, dispatch, 0);
+      const auto block_width = ten_bit ? 16u : 32u;
+      vkCmdDispatch(commands, (width + block_width - 1) / block_width, (height + 15) / 16, 1);
 
       VkImageMemoryBarrier release = acquire;
       release.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
@@ -481,7 +508,6 @@ namespace platf::vulkan {
       if (source) {
         const auto result = import(*source, input);
         if (result != VK_SUCCESS) return result;
-        *dispatch_sizes = {0, 0, 0};
       }
       auto result = vkResetCommandPool(vk.act_dev, command_pool, 0);
       if (result != VK_SUCCESS) return result;
@@ -506,14 +532,13 @@ namespace platf::vulkan {
         record_copy(target, source != nullptr);
         result = vkEndCommandBuffer(commands);
         if (result != VK_SUCCESS) return result;
-        const std::uint64_t wait_values[] {target.sem_value[0], 0, dispatch_value + 1};
+        const std::uint64_t wait_values[] {target.sem_value[0], 0};
         const std::uint64_t signal_values[] {target.sem_value[0] + 1, 0};
-        const VkSemaphore waits[] {target.sem[0], input.producer, dispatch_gate};
+        const VkSemaphore waits[] {target.sem[0], input.producer};
         const VkSemaphore signals[] {target.sem[0], input.completion};
-        const VkPipelineStageFlags stages[] {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT};
+        const VkPipelineStageFlags stages[] {VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT};
         VkTimelineSemaphoreSubmitInfo values {VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-        values.waitSemaphoreValueCount = source ? 3 : 1;
+        values.waitSemaphoreValueCount = source ? 2 : 1;
         values.signalSemaphoreValueCount = source ? 2 : 1;
         values.pWaitSemaphoreValues = wait_values;
         values.pSignalSemaphoreValues = signal_values;
@@ -544,17 +569,6 @@ namespace platf::vulkan {
         int fd = -1;
         published = get_sync_fd && get_sync_fd(vk.act_dev, &done, &fd) == VK_SUCCESS &&
                     publish_consumer_fence(source->fds[0], fd);
-        // The submission gives the completion semaphore an exportable payload.
-        // Unblock pixel reads only after attaching that payload to the DMA-BUF.
-        if (published) {
-          const auto block_width = ten_bit ? 16u : 32u;
-          *dispatch_sizes = {(width + block_width - 1) / block_width, (height + 15) / 16, 1};
-        }
-        VkSemaphoreSignalInfo signal {VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
-        signal.semaphore = dispatch_gate;
-        signal.value = ++dispatch_value;
-        result = vkSignalSemaphore(vk.act_dev, &signal);
-        if (result != VK_SUCCESS) return result;
       }
       // Wait only for this conversion. The imported source and command resources
       // are kept alive through completion, independently of the FFmpeg encode.
@@ -576,11 +590,7 @@ namespace platf::vulkan {
     VkFence fence {};
     VkBuffer planes {};
     VkDeviceMemory memory {};
-    VkBuffer dispatch {};
-    VkDeviceMemory dispatch_memory {};
-    VkDispatchIndirectCommand *dispatch_sizes {};
-    VkSemaphore dispatch_gate {};
-    std::uint64_t dispatch_value {};
+    int render_fd {-1};
     VkSampler sampler {};
     VkDescriptorSetLayout set_layout {};
     VkDescriptorPool descriptor_pool {};

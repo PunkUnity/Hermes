@@ -2425,6 +2425,10 @@ namespace platf {
           source.producer_fence = descriptor.producer_fence;
         }
         const auto result = input->write(*frame, descriptor.sequence ? &source : nullptr, matrix, colorspace.full_range);
+        if (result == VK_ERROR_INCOMPATIBLE_DRIVER) {
+          BOOST_LOG(error) << "Vulkan Hermes-KMS capture requires the AMD Mesa Vulkan driver and an implicitly synchronized DMA-BUF."sv;
+          return -1;
+        }
         if (result != VK_SUCCESS) {
           BOOST_LOG(error) << "Vulkan Hermes-KMS image conversion failed: "sv << static_cast<int>(result);
           return -1;

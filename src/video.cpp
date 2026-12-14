@@ -3524,9 +3524,15 @@ namespace video {
       failure = "The " + std::string {encoder.name} + " encoder could not start for " + label;
       return capture_readiness_status_e::failed;
     }
+    if (&encoder == &vulkan) {
+      BOOST_LOG(debug) << "Vulkan capture check: converting the first Hermes-KMS frame"sv;
+    }
     if (session->convert(frame)) {
       failure = "A frame from " + label + " could not be imported or converted on the " + std::string {encoder.name} + " encoder's GPU";
       return capture_readiness_status_e::failed;
+    }
+    if (&encoder == &vulkan) {
+      BOOST_LOG(debug) << "Vulkan capture check: encoding the converted frame"sv;
     }
     session->request_idr_frame();
     // The one-frame check must never consume a packet from a real stream or
