@@ -1050,6 +1050,13 @@ namespace video {
     return device;
   }
 
+  // With the stream bitrate set, FFmpeg prefers VBR when the driver supports it.
+  static const std::vector<encoder_t::option_t> vulkan_stream_options {
+    {"async_depth"s, 1}, {"idr_interval"s, 0},
+    {"usage"s, "stream"s}, {"content"s, "rendered"s}
+  };
+  static constexpr std::array vulkan_tuning {"ull", "ll", "default"};
+
   // The encoder probe decides which profiles the linked FFmpeg and device can run.
   static encoder_t vulkan {
     "vulkan"sv,
@@ -1058,9 +1065,9 @@ namespace video {
       AV_PIX_FMT_NV12, AV_PIX_FMT_P010, AV_PIX_FMT_NONE, AV_PIX_FMT_NONE,
       vulkan_init_device
     ),
-    {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "av1_vulkan"s},
-    {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "hevc_vulkan"s},
-    {{{"async_depth"s, 1}, {"idr_interval"s, 0}}, {}, {}, {}, {}, {}, "h264_vulkan"s},
+    {vulkan_stream_options, {}, {}, {}, {}, {}, "av1_vulkan"s},
+    {vulkan_stream_options, {}, {}, {}, {}, {}, "hevc_vulkan"s},
+    {vulkan_stream_options, {}, {}, {}, {}, {}, "h264_vulkan"s},
     // FFmpeg derives the HEVC picture order count width from the GOP size.
     PARALLEL_ENCODING | SINGLE_SLICE_ONLY | LIMITED_GOP_SIZE
   };
@@ -1931,7 +1938,8 @@ namespace video {
       return nullptr;
     }
 
-    bool hardware = platform_formats->avcodec_base_dev_type != AV_HWDEVICE_TYPE_NONE;
+    const bool hardware = platform_formats->avcodec_base_dev_type != AV_HWDEVICE_TYPE_NONE;
+    const bool vulkan_encoder = platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN;
 
     auto &video_format = encoder.codec_from_config(config);
     if (!video_format[encoder_t::PASSED] || !disp->is_codec_supported(video_format.name, config)) {
@@ -1957,7 +1965,7 @@ namespace video {
     }
 
     auto colorspace = encode_device->colorspace;
-    if (platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN && !config.encoder_probe) {
+    if (vulkan_encoder && !config.encoder_probe) {
       if (!encode_device->vulkan_dma_buf_input) {
         BOOST_LOG(error) << "Live Vulkan Video requires the Hermes-KMS GPU DMA-BUF input."sv;
         return nullptr;
@@ -1977,21 +1985,16 @@ namespace video {
                   (colorspace.bit_depth == 10 && config.chromaSamplingType == 1) ? platform_formats->avcodec_pix_fmt_yuv444_10bit :
                                                                                    AV_PIX_FMT_NONE;
 
-    // Allow up to 1 retry to apply the set of fallback options.
-    //
-    // Note: If we later end up needing multiple sets of
-    // fallback options, we may need to allow more retries
-    // to try applying each set.
+    const auto attempts = vulkan_encoder ? vulkan_tuning.size() : (video_format.fallback_options.empty() ? 1u : 2u);
     avcodec_ctx_t ctx;
-    for (int retries = 0; retries < 2; retries++) {
+    for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
       ctx.reset(avcodec_alloc_context3(codec));
       if (!ctx) {
         return nullptr;
       }
       ctx->width = config.width;
       ctx->height = config.height;
-      if (platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN &&
-          ((ctx->width & 1) || (ctx->height & 1))) {
+      if (vulkan_encoder && ((ctx->width & 1) || (ctx->height & 1))) {
         BOOST_LOG(error) << "Vulkan Video requires even dimensions for 4:2:0 encoding."sv;
         return nullptr;
       }
@@ -2067,7 +2070,7 @@ namespace video {
           return nullptr;
         }
         encoding_stream_context = std::move(buf_or_error.left());
-        if (platform_formats->avcodec_dev_pix_fmt == AV_PIX_FMT_VULKAN) {
+        if (vulkan_encoder) {
           const auto *hw = reinterpret_cast<const AVHWDeviceContext *>(encoding_stream_context->data);
           const auto *device = static_cast<const AVVulkanDeviceContext *>(hw->hwctx);
           // The pinned FFmpeg revision can report a successful codec open after a failed queue lookup.
@@ -2187,9 +2190,17 @@ namespace video {
           handle_option(option);
         }
       }
-      if (retries > 0) {
+      if (attempt > 0) {
         for (auto &option : video_format.fallback_options) {
           handle_option(option);
+        }
+      }
+
+      if (vulkan_encoder) {
+        av_dict_set(&options, "tune", vulkan_tuning[attempt], 0);
+        if (attempt == vulkan_tuning.size() - 1) {
+          av_dict_set(&options, "usage", "default", 0);
+          av_dict_set(&options, "content", "default", 0);
         }
       }
 
@@ -2235,26 +2246,30 @@ namespace video {
       // Allow the encoding device a final opportunity to set/unset or override any options
       encode_device->init_codec_options(ctx.get(), &options);
 
-      if (auto status = avcodec_open2(ctx.get(), codec, &options)) {
+      const int open_result = avcodec_open2(ctx.get(), codec, &options);
+      av_dict_free(&options);
+      if (open_result < 0) {
         char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
 
-        if (!video_format.fallback_options.empty() && retries == 0) {
+        if (attempt + 1 < attempts) {
           BOOST_LOG(info)
             << "Retrying with fallback configuration options for ["sv << video_format.name << "] after error: "sv
-            << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, status);
+            << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, open_result);
 
           continue;
         } else {
           BOOST_LOG(error)
             << "Could not open codec ["sv
             << video_format.name << "]: "sv
-            << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, status);
+            << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, open_result);
 
           return nullptr;
         }
       }
 
-      // Successfully opened the codec
+      if (vulkan_encoder && !config.encoder_probe) {
+        BOOST_LOG(info) << "Vulkan Video "sv << video_format.name << " tuning: "sv << vulkan_tuning[attempt];
+      }
       break;
     }
 
@@ -3270,9 +3285,8 @@ namespace video {
       if (disp->is_codec_supported(encoder.hevc.name, config_autoselect)) {
         auto max_ref_frames_hevc = validate_config(disp, encoder, config_max_ref_frames);
 
-        // If H.264 succeeded with max ref frames specified, assume that we can count on
-        // HEVC to also succeed with max ref frames specified if HEVC is supported.
-        auto autoselect_hevc = (max_ref_frames_hevc >= 0 || max_ref_frames_h264 >= 0) ?
+        // Test the codec's default reference count if it rejected the client's limit.
+        auto autoselect_hevc = max_ref_frames_hevc >= 0 ?
                                  max_ref_frames_hevc :
                                  validate_config(disp, encoder, config_autoselect);
 
@@ -3300,7 +3314,7 @@ namespace video {
 
         // If H.264 succeeded with max ref frames specified, assume that we can count on
         // AV1 to also succeed with max ref frames specified if AV1 is supported.
-        auto autoselect_av1 = (max_ref_frames_av1 >= 0 || max_ref_frames_h264 >= 0) ?
+        auto autoselect_av1 = max_ref_frames_av1 >= 0 ?
                                 max_ref_frames_av1 :
                                 validate_config(disp, encoder, config_autoselect);
 

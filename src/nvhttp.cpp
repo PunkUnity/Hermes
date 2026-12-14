@@ -2143,7 +2143,8 @@ namespace nvhttp {
       return;
     }
 
-    if (launch_session->prefer_vulkan_video && !launch_session->input_only && rtsp_stream::session_count() == 0) {
+    if ((launch_session->prefer_vulkan_video || config::video.encoder == "vulkan") &&
+        !launch_session->input_only && rtsp_stream::session_count() == 0) {
       video::config_t stream {};
       stream.width = launch_session->width;
       stream.height = launch_session->height;
@@ -2153,7 +2154,7 @@ namespace nvhttp {
       stream.dynamicRange = launch_session->enable_hdr ? 1 : 0;
       stream.framerate = launch_session->fps / 1000;
       std::string failure;
-      const auto readiness = check_preferred_capture(stream, named_cert_p->uuid, true, failure);
+      const auto readiness = check_preferred_capture(stream, named_cert_p->uuid, launch_session->prefer_vulkan_video, failure);
       if (readiness != video::capture_readiness_status_e::ready && !config::video.ignore_encoder_probe_failure) {
         if (launch_session->session_virtual_display_cleanup_pending) {
           VDISPLAY::removeVirtualDisplay(launch_session->display_guid);
