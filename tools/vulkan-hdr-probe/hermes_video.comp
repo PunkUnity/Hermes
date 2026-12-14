@@ -3,12 +3,16 @@
 // docs/hermes_kms_hdr.md for input color and fence requirements.
 //
 // glslangValidator -V hermes_video.comp -o nv12.spv
+// glslangValidator -V -DHERMES_NV12_BUFFER=1 hermes_video.comp -o nv12_buffer.spv
 // glslangValidator -V -DHERMES_P010=1 hermes_video.comp -o p010.spv
 // glslangValidator -V -DHERMES_PQ_STATS=1 hermes_video.comp -o pq_statistics.spv
 #version 450
 
 #if defined(HERMES_P010) && defined(HERMES_PQ_STATS)
 #error Select either P010 conversion or PQ statistics
+#endif
+#if defined(HERMES_NV12_BUFFER) && (defined(HERMES_P010) || defined(HERMES_PQ_STATS))
+#error The buffer output supports SDR NV12 only
 #endif
 
 #if defined(HERMES_PQ_STATS)
@@ -73,7 +77,13 @@ void main() {
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D picture;
 
-#ifdef HERMES_P010
+#if defined(HERMES_NV12_BUFFER)
+layout(std430, set = 0, binding = 1) writeonly buffer EncodeInput {
+    uint words[];
+} input_planes;
+const float maximum_code = 255.0;
+const uint packing_shift = 0u;
+#elif defined(HERMES_P010)
 layout(set = 0, binding = 1, r16ui) uniform writeonly uimage2D luma;
 layout(set = 0, binding = 2, rg16ui) uniform writeonly uimage2D chroma;
 const float maximum_code = 1023.0;
@@ -96,6 +106,48 @@ layout(push_constant) uniform ColorMatrix {
 uint packed_code(vec4 row, vec3 rgb) {
     return uint(clamp(dot(row.xyz, rgb) + row.w, 0.0, maximum_code)) << packing_shift;
 }
+
+#ifdef HERMES_NV12_BUFFER
+
+// Each invocation owns complete 32-bit words, so no byte atomics or storage
+// image plane views are needed. The encoder can copy both planes from this
+// buffer into a Vulkan Video input image with vkCmdCopyBufferToImage.
+void main() {
+    uvec2 block = gl_GlobalInvocationID.xy;
+    ivec2 origin = ivec2(block * uvec2(4, 2));
+    ivec2 extent = textureSize(picture, 0);
+    if (origin.x >= extent.x || origin.y + 1 >= extent.y) {
+        return;
+    }
+
+    uint top_y = 0u;
+    uint bottom_y = 0u;
+    uint uv = 0u;
+    for (uint pair = 0u; pair < 2u; ++pair) {
+        ivec2 pos = origin + ivec2(int(pair) * 2, 0);
+        if (pos.x + 1 >= extent.x) {
+            break;
+        }
+        vec3 lt = texelFetch(picture, pos, 0).rgb;
+        vec3 rt = texelFetch(picture, pos + ivec2(1, 0), 0).rgb;
+        vec3 lb = texelFetch(picture, pos + ivec2(0, 1), 0).rgb;
+        vec3 rb = texelFetch(picture, pos + ivec2(1, 1), 0).rgb;
+        vec3 average = (lt + rt + lb + rb) * 0.25;
+        uint shift = pair * 16u;
+        top_y |= (packed_code(matrix.y, lt) | (packed_code(matrix.y, rt) << 8u)) << shift;
+        bottom_y |= (packed_code(matrix.y, lb) | (packed_code(matrix.y, rb) << 8u)) << shift;
+        uv |= (packed_code(matrix.u, average) | (packed_code(matrix.v, average) << 8u)) << shift;
+    }
+
+    uint row_words = (uint(extent.x) + 3u) / 4u;
+    uint y_word = uint(origin.y) * row_words + block.x;
+    uint uv_word = (uint(extent.y) + block.y) * row_words + block.x;
+    input_planes.words[y_word] = top_y;
+    input_planes.words[y_word + row_words] = bottom_y;
+    input_planes.words[uv_word] = uv;
+}
+
+#else
 
 void write_luma(ivec2 pos, vec3 rgb) {
     imageStore(luma, pos, uvec4(packed_code(matrix.y, rgb), 0u, 0u, 0u));
@@ -133,4 +185,5 @@ void main() {
     ));
 }
 
+#endif
 #endif
