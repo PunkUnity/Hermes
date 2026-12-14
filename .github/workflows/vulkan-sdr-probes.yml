@@ -1,0 +1,74 @@
+name: Vulkan SDR probes
+
+on:
+  push:
+    branches: ['work/vulkan-gpu-pipeline']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arch-probes:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install probe dependencies
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git pkgconf \
+            ffmpeg glslang spirv-tools vulkan-headers vulkan-icd-loader libdrm mesa
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/checkout@v5
+        with:
+          repository: PunkUnity/Hermes-KMS
+          ref: 032d1b2c2facc937e77438e01b839b497c0ac2c8
+          path: .ci-hermes-kms
+
+      - name: Build and validate probes and shaders
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p probe-bundle "$RUNNER_TEMP/hermes-vulkan-headers"
+          libdrm_include=$(pkg-config --variable=includedir libdrm)
+          ln -s "$libdrm_include/libdrm" "$RUNNER_TEMP/hermes-vulkan-headers/drm"
+          cc -std=gnu17 -Wall -Wextra -Werror \
+            -I "$RUNNER_TEMP/hermes-vulkan-headers" -I .ci-hermes-kms/include/uapi \
+            tools/vulkan-hdr-probe/check_scanout_import.c \
+            $(pkg-config --cflags --libs gbm libdrm vulkan libavutil) \
+            -o probe-bundle/check_scanout_import
+          cc -std=gnu17 -Wall -Wextra -Werror tools/vulkan-hdr-probe/check_encode_input.c \
+            $(pkg-config --cflags --libs libavcodec libavutil vulkan) \
+            -o probe-bundle/check_encode_input
+
+          if output=$(probe-bundle/check_scanout_import /dev/dri/renderD999 --hermes-kms /dev/dri/renderD998 2>&1); then
+            exit 1
+          fi
+          grep -q 'Open render node' <<<"$output"
+          if output=$(probe-bundle/check_encode_input /dev/dri/renderD999 hevc_vulkan sdr 1920 1080 120 600 2>&1); then
+            exit 1
+          fi
+          grep -q 'Open DRM render device' <<<"$output"
+
+          shader=tools/vulkan-hdr-probe/hermes_video.comp
+          glslangValidator -V "$shader" -o probe-bundle/nv12.spv
+          glslangValidator -V -DHERMES_NV12_BUFFER=1 "$shader" -o probe-bundle/nv12-buffer.spv
+          glslangValidator -V -DHERMES_P010=1 "$shader" -o probe-bundle/p010.spv
+          glslangValidator -V -DHERMES_PQ_STATS=1 "$shader" -o probe-bundle/pq-stats.spv
+          for shader in probe-bundle/*.spv; do
+            spirv-val --target-env vulkan1.2 "$shader"
+          done
+
+          cp tools/vulkan-hdr-probe/README.md probe-bundle/
+          printf '%s\n' "$GITHUB_SHA" > probe-bundle/SOURCE_COMMIT
+          tar -czf hermes-vulkan-sdr-probes-arch-x86_64.tar.gz -C probe-bundle .
+          sha256sum hermes-vulkan-sdr-probes-arch-x86_64.tar.gz > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hermes-vulkan-sdr-probes-arch-x86_64
+          path: |
+            hermes-vulkan-sdr-probes-arch-x86_64.tar.gz
+            SHA256SUMS
+          if-no-files-found: error
