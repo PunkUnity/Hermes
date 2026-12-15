@@ -17,6 +17,7 @@
 #include <amdgpu_drm.h>
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
+#include <linux/sync_file.h>
 #include <xf86drm.h>
 
 #include "hermes_vulkan_nv12.h"
@@ -423,6 +424,15 @@ namespace platf::vulkan {
         const int status = poll(&producer, 1, 500);
         if (status == 0) return VK_TIMEOUT;
         if (status < 0 || !(producer.revents & POLLIN) || (producer.revents & (POLLERR | POLLNVAL))) {
+          return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        }
+        // Readiness also covers fences signalled with a producer error.
+        sync_file_info fence_info {};
+        int info_status;
+        do {
+          info_status = ioctl(producer.fd, SYNC_IOC_FILE_INFO, &fence_info);
+        } while (info_status == -1 && errno == EINTR);
+        if (info_status == -1 || fence_info.status != 1) {
           return VK_ERROR_INVALID_EXTERNAL_HANDLE;
         }
         return VK_SUCCESS;
