@@ -355,8 +355,8 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: PunkUnity/hestia-rs
-          # Native media verification and loopback failover in the Hestia probe.
-          ref: 9e981ef25214106d73b699db56478c7deb3c8a30
+          # Native media, loopback failover, and peer-port rebinding from fork PR #19.
+          ref: 3d31a25bb6bee6784eb26689d95b7c21e064d497
           path: .ci-cache/hestia-native-probe
           persist-credentials: false
 

@@ -238,6 +238,46 @@ run_interrupted_media() {
     ' <<< "$report"
 }
 
+
+check_rebound_media() {
+    local report=$1
+    grep -Fxq 'launch_resumed=false' <<< "$report" || return 1
+    grep -Fxq 'webtransport_status=attached' <<< "$report" || return 1
+    grep -Fxq 'webtransport_closed_early=false' <<< "$report" || return 1
+    grep -Fxq 'gamestream_closed_early=false' <<< "$report" || return 1
+    grep -Fxq 'playback_video_decoder_errors=0' <<< "$report" || return 1
+    grep -Fxq 'playback_opus_decode_errors=0' <<< "$report" || return 1
+    awk -F= '
+        { metric[$1] = $2 }
+        END {
+            previous_port = metric["rebind_previous_peer_port"] + 0
+            new_port = metric["rebind_new_peer_port"] + 0
+            previous_video = metric["rebind_previous_video_units"] + 0
+            previous_opus = metric["rebind_previous_opus_units"] + 0
+            if (previous_port > 0 && new_port > 0 && previous_port != new_port &&
+                metric["rebind_new_path_host_packets"] + 0 > 0 &&
+                previous_video > 0 && previous_opus > 0 &&
+                metric["rebind_new_path_video_units"] + 0 > 0 &&
+                metric["rebind_new_path_opus_units"] + 0 > 0 &&
+                metric["playback_video_decoded_pictures"] - metric["playback_gamestream_video_units"] > previous_video &&
+                metric["playback_opus_nonquiet_packets"] - metric["playback_gamestream_opus_units"] > previous_opus)
+                exit 0
+            print "Expected both tracks to decode on the established WebTransport route after its peer port changed" > "/dev/stderr"
+            exit 1
+        }
+    ' <<< "$report"
+}
+
+run_rebound_media() {
+    local app_id
+    local report
+    app_id=$(find_app_id)
+    report=$(timeout 25s "$paired_media" "$client" "$host_id" "$app_id" 4 \
+        --failover --rebind-webtransport | tee "$fixture/media-rebound.log")
+    printf '%s\n' "$report"
+    check_rebound_media "$report"
+}
+
 start_host() {
     local name=$1
     local port=$2
@@ -314,6 +354,8 @@ run_status() {
     fi
     if [[ $name == interrupted ]]; then
         run_interrupted_media
+    elif [[ $name == rebound ]]; then
+        run_rebound_media
     elif [[ -n $paired_media ]]; then
         run_media "$port"
     fi
@@ -379,6 +421,7 @@ run_status disabled 0 'Paired GameStream status ready'
 if [[ ${HERMES_TEST_NATIVE_FAILOVER:-0} == 1 ]]; then
     test -x "$paired_media"
     run_status interrupted "$status_port" 'Paired WebTransport status ready'
+    run_status rebound "$status_port" 'Paired WebTransport status ready'
 fi
 
 if [[ -n $browser_probe ]]; then
