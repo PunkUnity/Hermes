@@ -304,7 +304,7 @@ jobs:
         with:
           repository: Open-Pantheon/hestia
           # Companion source for Open-Pantheon/hestia#147.
-          ref: 9117ea75b28b508bcbe66969ddb0b3205a367570
+          ref: 15ea668c94985be55b42a6212421a05246ce6b6d
           path: .ci-cache/hestia-webtransport
           persist-credentials: false
 
@@ -340,7 +340,7 @@ jobs:
           grep -F "version:" "$RUNNER_TEMP/hermes-webtransport-version.log" >/dev/null
           printf 'binary=%s\n' "$(realpath "$host")" >> "$GITHUB_OUTPUT"
 
-      - name: Exercise paired status and GameStream fallback
+      - name: Exercise paired status, live media, and GameStream fallback
         if: steps.webtransport-build.outputs.enabled == 'true'
         shell: bash
         env:
@@ -349,8 +349,10 @@ jobs:
           set -euo pipefail
           probe="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/tools/webtransport-control-spike"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
-          cargo build --locked --release --manifest-path "$probe/Cargo.toml" --bin paired-status
-          bash scripts/tests/hestia-webtransport-host.sh "$HERMES_TEST_HOST" "$CARGO_TARGET_DIR/release/paired-status"
+          pacman -S --needed --noconfirm pulseaudio python
+          cargo build --locked --release --manifest-path "$probe/Cargo.toml" --bin paired-status --bin paired-media
+          bash scripts/tests/hestia-webtransport-host.sh "$HERMES_TEST_HOST" \
+            "$CARGO_TARGET_DIR/release/paired-status" "$CARGO_TARGET_DIR/release/paired-media"
 
       - name: Compile the full Linux test suite
         shell: bash
