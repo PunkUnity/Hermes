@@ -502,6 +502,7 @@ namespace stream {
     std::shared_ptr<webtransport::media_offer_t> media_offer;
     // Written independently by the video and audio broadcast threads.
     std::uint32_t media_video_sequence {};
+    std::optional<std::uint64_t> media_video_timestamp_us;
     std::uint32_t media_audio_sequence {};
 #endif
     std::chrono::system_clock::time_point connected_at;
@@ -1796,7 +1797,14 @@ namespace stream {
             owner = retained_replacements;
           }
           const auto source = packet->frame_timestamp.value_or(std::chrono::steady_clock::now());
-          offer->submit(webtransport::media_offer_t::track_e::video, sequence, media_timestamp(*session, source),
+          auto timestamp = media_timestamp(*session, source);
+          // Capture timestamps and send-time estimates can overlap when
+          // the encoder repeats a frame. The video clock follows send order.
+          if (session->media_video_timestamp_us) {
+            timestamp = std::max(timestamp, *session->media_video_timestamp_us + 1);
+          }
+          session->media_video_timestamp_us = timestamp;
+          offer->submit(webtransport::media_offer_t::track_e::video, sequence, timestamp,
                         {reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size()}, std::move(owner));
         } catch (const std::bad_alloc &) {
           // An optional handoff cannot interrupt the existing RTP sender.

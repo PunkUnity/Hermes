@@ -37,6 +37,7 @@ wss_port=48445
 browser_http_port=5173
 browser_key=
 browser_origin=
+audio_sink=
 app_title="Hestia media fixture"
 client="$fixture/client"
 state="$fixture/host"
@@ -100,6 +101,11 @@ jq -n --rawfile cert "$state/host.pem" --argjson http "$http_port" --arg id "$ho
     '{hosts:[{id:$id,name:"Hermes CI",address:"127.0.0.1",
         http_port:$http,https_port:($http-5),server_cert_pem:$cert}]}' \
     > "$client/hosts.json"
+if [[ ${HERMES_TEST_NATIVE_DECODE:-0} == 1 ]]; then
+    # The fixture sink has no physical output and supplies the test tone.
+    audio_sink=fixture
+    printf '%s\n' '{"play_audio_on_host":true}' > "$client/settings.json"
+fi
 
 jq -n --arg title "$app_title" \
     '{env:{},apps:[{name:$title,"force-virtual-display":true,"virtual-display":false}]}' \
@@ -119,6 +125,9 @@ load-module module-native-protocol-unix socket=$fixture/pulse.sock auth-cookie=$
 load-module module-null-sink sink_name=fixture rate=48000 channels=2
 set-default-sink fixture
 EOF
+    if [[ -n $audio_sink ]]; then
+        printf '%s\n' 'load-module module-sine sink=fixture frequency=997' >> "$fixture/pulse.pa"
+    fi
     pulseaudio --daemonize=no --use-pid-file=no --exit-idle-time=-1 \
         -nF "$fixture/pulse.pa" > "$fixture/pulse.log" 2>&1 &
     pulse_pid=$!
@@ -185,10 +194,15 @@ run_media() {
         grep -Eq '^gamestream_video_decoded_pictures=[1-9][0-9]*$' <<< "$report"
         grep -Fxq 'gamestream_video_decoder_errors=0' <<< "$report"
         grep -Fxq 'webtransport_video_decoder_errors=0' <<< "$report"
+        grep -Fxq 'gamestream_opus_decode_errors=0' <<< "$report"
+        grep -Fxq 'webtransport_opus_decode_errors=0' <<< "$report"
+        grep -Eq '^gamestream_opus_nonquiet_packets=[1-9][0-9]*$' <<< "$report"
         if [[ $port -eq 0 ]]; then
             grep -Fxq 'webtransport_video_decoded_pictures=0' <<< "$report"
+            grep -Fxq 'webtransport_opus_decoded_packets=0' <<< "$report"
         else
             grep -Eq '^webtransport_video_decoded_pictures=[1-9][0-9]*$' <<< "$report"
+            grep -Eq '^webtransport_opus_nonquiet_packets=[1-9][0-9]*$' <<< "$report"
         fi
     fi
 }
@@ -203,6 +217,7 @@ port = $http_port
 address_family = ipv4
 capture = x11
 encoder = software
+audio_sink = $audio_sink
 upnp = disabled
 enable_discovery = disabled
 cert = $state/host.pem

@@ -355,8 +355,8 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: PunkUnity/hestia-rs
-          # Native decode verification from fork PR #7.
-          ref: b8a199396b645dba018366685f2e13b6693fc450
+          # Native H.264 and Opus verification from fork PR #7.
+          ref: 1de4bdf6a2c59e3fee3de991bffba1916893f23e
           path: .ci-cache/hestia-native-probe
           persist-credentials: false
 
