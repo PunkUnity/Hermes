@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 
-if [[ $# -ne 2 && $# -ne 3 && $# -ne 5 ]]; then
-    printf 'Usage: %s HERMES PAIRED_STATUS [PAIRED_MEDIA [BROWSER_PROBE WASM_BINDINGS]]\n' "$0" >&2
+if [[ $# -ne 2 && $# -ne 3 && $# -ne 5 && $# -ne 7 ]]; then
+    printf 'Usage: %s HERMES PAIRED_STATUS [PAIRED_MEDIA [BROWSER_PROBE WASM_BINDINGS [REPAIR_PROBE REPAIR_BINDINGS]]]\n' "$0" >&2
     exit 2
 fi
 host_binary=$(realpath "$1")
@@ -14,15 +14,24 @@ test -x "$paired_status"
 paired_media=
 browser_probe=
 browser_bindings=
+repair_probe=
+repair_bindings=
 if [[ $# -ge 3 ]]; then
     paired_media=$(realpath "$3")
     test -x "$paired_media"
 fi
-if [[ $# -eq 5 ]]; then
+if [[ $# -ge 5 ]]; then
     browser_probe=$(realpath "$4")
     browser_bindings=$(realpath "$5")
     test -f "$browser_probe"
     test -f "$browser_bindings/webtransport_control_spike_bg.wasm"
+fi
+
+if [[ $# -eq 7 ]]; then
+    repair_probe=$(realpath "$6")
+    repair_bindings=$(realpath "$7")
+    test -f "$repair_probe"
+    test -f "$repair_bindings/webtransport_control_spike_bg.wasm"
 fi
 
 fixture=$(mktemp -d)
@@ -297,7 +306,7 @@ file_state = $state/hermes_state.json
 file_apps = $state/apps.json
 hestia_webtransport_port = $port
 EOF
-    if [[ $name == quic || $name == websocket ]]; then
+    if [[ $name == quic || $name == websocket || $name == repair ]]; then
         cat >> "$config" <<EOF
 hestia_browser_webtransport_port = $browser_port
 hestia_browser_webtransport_origin = $browser_origin
@@ -385,12 +394,28 @@ EOF
     certutil -A -d "sql:$nss" -n 'Hestia isolated WSS fixture CA' -t 'C,,' -i "$fixture/wss-ca.pem"
 }
 
+check_browser_repair() {
+    jq -e '
+        .browser_media_status == "attached"
+        and (.video_repair.erased_sequence | type == "number")
+        and .video_repair.recovered == true
+        and .playout.videoDecode.frames > 0
+        and .playout.audioDecoded > 0
+    ' "$1" >/dev/null
+}
+
 run_browser() {
     local transport=$1
     local app_id
     local report="$fixture/browser-$transport.log"
-    local browser_flags=()
-    if [[ $transport == websocket ]]; then
+    local probe=$browser_probe
+    local bindings=$browser_bindings
+    local browser_flags=(--expect-transport "$transport")
+    if [[ $transport == repair ]]; then
+        probe=$repair_probe
+        bindings=$repair_bindings
+        browser_flags=(--verify-video-repair)
+    elif [[ $transport == websocket ]]; then
         browser_flags+=(--websocket-only)
     fi
 
@@ -400,16 +425,19 @@ run_browser() {
         wait_for_listener "$fixture/host-$transport.log" "Hestia browser WebSocket fallback is available"
     fi
     app_id=$(find_app_id)
-    timeout 45s python3 "$browser_probe" sample --profile "$fixture/chromium-profile" \
-        --port "$browser_http_port" --probe "$paired_media" --bindings "$browser_bindings" \
+    timeout 45s python3 "$probe" sample --profile "$fixture/chromium-profile" \
+        --port "$browser_http_port" --probe "$paired_media" --bindings "$bindings" \
         --data-dir "$client" --host-id "$host_id" --app-id "$app_id" --seconds 5 \
-        --playout --expect-transport "$transport" \
+        --playout \
         --browser-arg=--no-sandbox --browser-arg=--disable-dev-shm-usage \
         --browser-arg=--disable-crash-reporter --browser-arg=--no-proxy-server \
         "${browser_flags[@]}" > "$report"
     jq -e '(.gamestream.gamestream_video_sample_units | tonumber > 0) and
            (.gamestream.gamestream_opus_sample_units | tonumber > 0)' "$report" >/dev/null
-    jq '{browser_transport,attach_ms,video:.video.units,opus:.opus.units,
+    if [[ $transport == repair ]]; then
+        check_browser_repair "$report"
+    fi
+    jq '{browser_transport,video_repair,attach_ms,video:.video.units,opus:.opus.units,
         decoded_video:.playout.videoDecode.frames,decoded_opus:.playout.audioDecoded,
         gamestream_video:.gamestream.gamestream_video_sample_units,
         gamestream_opus:.gamestream.gamestream_opus_sample_units}' "$report"
@@ -435,4 +463,7 @@ if [[ -n $browser_probe ]]; then
         '.origin | select(. == $expected)' "$fixture/browser-key.json")
     run_browser quic
     run_browser websocket
+    if [[ -n $repair_probe ]]; then
+        run_browser repair
+    fi
 fi
