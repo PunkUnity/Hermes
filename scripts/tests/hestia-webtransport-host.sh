@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 
-if [[ $# -lt 2 || $# -gt 3 ]]; then
-    printf 'Usage: %s HERMES PAIRED_STATUS [PAIRED_MEDIA]\n' "$0" >&2
+if [[ $# -ne 2 && $# -ne 3 && $# -ne 5 ]]; then
+    printf 'Usage: %s HERMES PAIRED_STATUS [PAIRED_MEDIA [BROWSER_PROBE WASM_BINDINGS]]\n' "$0" >&2
     exit 2
 fi
 host_binary=$(realpath "$1")
@@ -12,9 +12,17 @@ paired_status=$(realpath "$2")
 test -x "$host_binary"
 test -x "$paired_status"
 paired_media=
-if [[ $# -eq 3 ]]; then
+browser_probe=
+browser_bindings=
+if [[ $# -ge 3 ]]; then
     paired_media=$(realpath "$3")
     test -x "$paired_media"
+fi
+if [[ $# -eq 5 ]]; then
+    browser_probe=$(realpath "$4")
+    browser_bindings=$(realpath "$5")
+    test -f "$browser_probe"
+    test -f "$browser_bindings/webtransport_control_spike_bg.wasm"
 fi
 
 fixture=$(mktemp -d)
@@ -24,6 +32,11 @@ pulse_pid=
 host_id=0a7be626-c706-4081-9a8a-70b6bc129841
 http_port=48289
 status_port=48443
+browser_port=48444
+wss_port=48445
+browser_http_port=5173
+browser_key=
+browser_origin=
 app_title="Hestia media fixture"
 client="$fixture/client"
 state="$fixture/host"
@@ -58,7 +71,7 @@ cleanup() {
         wait "$pulse_pid" 2>/dev/null || true
     fi
     if [[ $status -ne 0 ]]; then
-        for log in "$fixture"/host-*.log "$fixture"/media-*.log "$fixture/xvfb.log" "$fixture/pulse.log"; do
+        for log in "$fixture"/host-*.log "$fixture"/media-*.log "$fixture"/browser-*.log "$fixture/xvfb.log" "$fixture/pulse.log"; do
             if [[ -f $log ]]; then
                 printf '%s\n' "${log##*/}" >&2
                 tail -70 "$log" >&2
@@ -129,11 +142,8 @@ read -r display < "$fixture/display"
 [[ $display =~ ^[0-9]+$ ]]
 export DISPLAY=":$display"
 
-run_media() {
-    local port=$1
-    local app_id
-    local report
-    app_id=$(curl --noproxy 127.0.0.1 --max-time 5 -fsS \
+find_app_id() {
+    curl --noproxy 127.0.0.1 --max-time 5 -fsS \
         --cacert "$state/host.pem" --cert "$client/client.pem" --key "$client/client.key" \
         "https://127.0.0.1:$((http_port - 5))/applist?uniqueid=0123456789abcdef" |
         python3 -c '
@@ -145,7 +155,14 @@ matches = [app.findtext("ID") for app in root.findall("App") if app.findtext("Ap
 if len(matches) != 1 or not matches[0] or not matches[0].isdecimal():
     raise SystemExit("Hestia media fixture app was not listed exactly once")
 print(matches[0])
-' "$app_title")
+' "$app_title"
+}
+
+run_media() {
+    local port=$1
+    local app_id
+    local report
+    app_id=$(find_app_id)
     report=$(timeout 25s "$paired_media" "$client" "$host_id" "$app_id" 3 |
         tee "$fixture/media-$port.log")
     printf '%s\n' "$report"
@@ -166,10 +183,9 @@ print(matches[0])
     fi
 }
 
-run_status() {
+start_host() {
     local name=$1
     local port=$2
-    local expected=$3
     local config="$fixture/$name.conf"
     local log="$fixture/host-$name.log"
     cat > "$config" <<EOF
@@ -185,6 +201,20 @@ file_state = $state/hermes_state.json
 file_apps = $state/apps.json
 hestia_webtransport_port = $port
 EOF
+    if [[ $name == quic || $name == websocket ]]; then
+        cat >> "$config" <<EOF
+hestia_browser_webtransport_port = $browser_port
+hestia_browser_webtransport_origin = $browser_origin
+hestia_browser_webtransport_keys = [$browser_key]
+EOF
+    fi
+    if [[ $name == websocket ]]; then
+        cat >> "$config" <<EOF
+hestia_browser_websocket_url = wss://127.0.0.1:$wss_port/hestia/browser/control
+hestia_browser_websocket_certificate = $fixture/wss.pem
+hestia_browser_websocket_private_key = $fixture/wss.key
+EOF
+    fi
     "$host_binary" "$config" > "$log" 2>&1 &
     host_pid=$!
 
@@ -198,15 +228,28 @@ EOF
         sleep 0.25
     done
     [[ $ready == true ]]
-    if [[ $port -ne 0 ]]; then
-        for _ in {1..80}; do
-            grep -Fq "Hestia WebTransport status listening on UDP $port" "$log" && break
-            kill -0 "$host_pid"
-            sleep 0.1
-        done
-        grep -Fq "Hestia WebTransport status listening on UDP $port" "$log"
-    fi
+}
+
+wait_for_listener() {
+    local log=$1
+    local banner=$2
+    for _ in {1..80}; do
+        grep -Fq "$banner" "$log" && return
+        kill -0 "$host_pid"
+        sleep 0.1
+    done
+    grep -Fq "$banner" "$log"
+}
+
+run_status() {
+    local name=$1
+    local port=$2
+    local expected=$3
     local report
+    start_host "$name" "$port"
+    if [[ $port -ne 0 ]]; then
+        wait_for_listener "$fixture/host-$name.log" "Hestia WebTransport status listening on UDP $port"
+    fi
     report=$(timeout 20s "$paired_status" "$client" "$host_id")
     printf '%s\n' "$report"
     grep -Fq "$expected" <<< "$report"
@@ -219,5 +262,72 @@ EOF
     stop_host
 }
 
+prepare_browser_trust() {
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+        -subj '/CN=Hestia WSS fixture CA' -addext 'basicConstraints=critical,CA:true,pathlen:0' \
+        -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+        -keyout "$fixture/wss-ca.key" -out "$fixture/wss-ca.pem" > /dev/null 2>&1
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj '/CN=Hestia WSS fixture' \
+        -keyout "$fixture/wss.key" -out "$fixture/wss.csr" > /dev/null 2>&1
+    cat > "$fixture/wss.ext" <<EOF
+basicConstraints=critical,CA:false
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=IP:127.0.0.1
+EOF
+    openssl x509 -req -in "$fixture/wss.csr" -CA "$fixture/wss-ca.pem" -CAkey "$fixture/wss-ca.key" \
+        -CAcreateserial -days 1 -extfile "$fixture/wss.ext" -out "$fixture/wss.pem" > /dev/null 2>&1
+
+    # Chromium uses this database in the clean CI environment.
+    local nss="$XDG_DATA_HOME/pki/nssdb"
+    mkdir -p "$nss"
+    certutil -N --empty-password -d "sql:$nss"
+    certutil -A -d "sql:$nss" -n 'Hestia isolated WSS fixture CA' -t 'C,,' -i "$fixture/wss-ca.pem"
+}
+
+run_browser() {
+    local transport=$1
+    local app_id
+    local report="$fixture/browser-$transport.log"
+    local browser_flags=()
+    if [[ $transport == websocket ]]; then
+        browser_flags+=(--websocket-only)
+    fi
+
+    start_host "$transport" 0
+    wait_for_listener "$fixture/host-$transport.log" "Hestia browser WebTransport status listening on UDP $browser_port"
+    if [[ $transport == websocket ]]; then
+        wait_for_listener "$fixture/host-$transport.log" "Hestia browser WebSocket fallback is available"
+    fi
+    app_id=$(find_app_id)
+    timeout 45s python3 "$browser_probe" sample --profile "$fixture/chromium-profile" \
+        --port "$browser_http_port" --probe "$paired_media" --bindings "$browser_bindings" \
+        --data-dir "$client" --host-id "$host_id" --app-id "$app_id" --seconds 5 \
+        --playout --expect-transport "$transport" \
+        --browser-arg=--no-sandbox --browser-arg=--disable-dev-shm-usage \
+        --browser-arg=--disable-crash-reporter --browser-arg=--no-proxy-server \
+        "${browser_flags[@]}" > "$report"
+    jq -e '(.gamestream.gamestream_video_sample_units | tonumber > 0) and
+           (.gamestream.gamestream_opus_sample_units | tonumber > 0)' "$report" >/dev/null
+    jq '{browser_transport,attach_ms,video:.video.units,opus:.opus.units,
+        decoded_video:.playout.videoDecode.frames,decoded_opus:.playout.audioDecoded,
+        gamestream_video:.gamestream.gamestream_video_sample_units,
+        gamestream_opus:.gamestream.gamestream_opus_sample_units}' "$report"
+    stop_host
+}
+
 run_status enabled "$status_port" 'Paired WebTransport status ready'
 run_status disabled 0 'Paired GameStream status ready'
+
+if [[ -n $browser_probe ]]; then
+    prepare_browser_trust
+    timeout 30s python3 "$browser_probe" key --profile "$fixture/chromium-profile" \
+        --port "$browser_http_port" --browser-arg=--no-sandbox --browser-arg=--disable-dev-shm-usage \
+        --browser-arg=--disable-crash-reporter --browser-arg=--no-proxy-server \
+        > "$fixture/browser-key.json"
+    browser_key=$(jq -er '.public_key | select(test("^04[0-9a-f]{128}$"))' "$fixture/browser-key.json")
+    browser_origin=$(jq -er --arg expected "http://127.0.0.1:$browser_http_port" \
+        '.origin | select(. == $expected)' "$fixture/browser-key.json")
+    run_browser quic
+    run_browser websocket
+fi

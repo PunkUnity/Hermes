@@ -340,7 +340,41 @@ jobs:
           grep -F "version:" "$RUNNER_TEMP/hermes-webtransport-version.log" >/dev/null
           printf 'binary=%s\n' "$(realpath "$host")" >> "$GITHUB_OUTPUT"
 
-      - name: Exercise paired status, live media, and GameStream fallback
+      - name: Check out the pinned Chromium pairing probe
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: PunkUnity/hestia-rs
+          # Browser acceptance and direct WSS verification from fork PR #5.
+          ref: ea6c4eddcc64093514a7c57a828962cc1e1c686f
+          path: .ci-cache/hestia-browser-probe
+          persist-credentials: false
+
+      - name: Build the Chromium probe bindings
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        shell: bash
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: --cfg=web_sys_unstable_apis
+        run: |
+          set -euo pipefail
+          pacman -S --needed --noconfirm chromium nss pulseaudio python
+          rustup target add wasm32-unknown-unknown --toolchain 1.95.0
+          probe="$GITHUB_WORKSPACE/.ci-cache/hestia-browser-probe/tools/webtransport-control-spike"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
+          cargo build --locked --release --manifest-path "$probe/Cargo.toml" --target wasm32-unknown-unknown --lib
+
+          bindgen="$RUNNER_TEMP/hestia-wasm-bindgen"
+          archive="$bindgen/wasm-bindgen.tar.gz"
+          mkdir -p "$bindgen"
+          curl --fail --location --silent --show-error --retry 3 --max-time 90 \
+            https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f' "$archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$bindgen" --strip-components=1
+          "$bindgen/wasm-bindgen" --target web --out-dir "$RUNNER_TEMP/hestia-browser-bindings" \
+            "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/webtransport_control_spike.wasm"
+
+      - name: Exercise paired status and live QUIC, WSS, and GameStream media
         if: steps.webtransport-build.outputs.enabled == 'true'
         shell: bash
         env:
@@ -349,10 +383,11 @@ jobs:
           set -euo pipefail
           probe="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/tools/webtransport-control-spike"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
-          pacman -S --needed --noconfirm pulseaudio python
           cargo build --locked --release --manifest-path "$probe/Cargo.toml" --bin paired-status --bin paired-media
           bash scripts/tests/hestia-webtransport-host.sh "$HERMES_TEST_HOST" \
-            "$CARGO_TARGET_DIR/release/paired-status" "$CARGO_TARGET_DIR/release/paired-media"
+            "$CARGO_TARGET_DIR/release/paired-status" "$CARGO_TARGET_DIR/release/paired-media" \
+            "$GITHUB_WORKSPACE/.ci-cache/hestia-browser-probe/tools/webtransport-control-spike/browser/paired.py" \
+            "$RUNNER_TEMP/hestia-browser-bindings"
 
       - name: Compile the full Linux test suite
         shell: bash
