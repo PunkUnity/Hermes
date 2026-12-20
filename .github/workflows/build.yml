@@ -290,6 +290,7 @@ jobs:
           if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
              git diff --quiet "$BASE" HEAD -- \
                .github/workflows/build.yml mcpp/host \
+               scripts/tests/hestia-webtransport-host.sh \
                'scripts/prepare-mcpp-*.sh' 'src/*webtransport*' \
                src/config.cpp src/config.h src/confighttp.cpp src/nvhttp.cpp \
                src/stream.cpp src/video.cpp src/audio.cpp; then
@@ -314,6 +315,7 @@ jobs:
           toolchain: '1.95.0'
 
       - name: Build and link the WebTransport-enabled host
+        id: webtransport-host
         if: steps.webtransport-build.outputs.enabled == 'true'
         shell: bash
         run: |
@@ -336,6 +338,19 @@ jobs:
           trap 'rm -rf -- "$config"' EXIT
           XDG_CONFIG_HOME="$config" timeout 15s "$host" --version | tee "$RUNNER_TEMP/hermes-webtransport-version.log"
           grep -F "version:" "$RUNNER_TEMP/hermes-webtransport-version.log" >/dev/null
+          printf 'binary=%s\n' "$(realpath "$host")" >> "$GITHUB_OUTPUT"
+
+      - name: Exercise paired status and GameStream fallback
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        shell: bash
+        env:
+          HERMES_TEST_HOST: ${{ steps.webtransport-host.outputs.binary }}
+        run: |
+          set -euo pipefail
+          probe="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/tools/webtransport-control-spike"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
+          cargo build --locked --release --manifest-path "$probe/Cargo.toml" --bin paired-status
+          bash scripts/tests/hestia-webtransport-host.sh "$HERMES_TEST_HOST" "$CARGO_TARGET_DIR/release/paired-status"
 
       - name: Compile the full Linux test suite
         shell: bash
