@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 
-if [[ $# -ne 2 && $# -ne 3 && $# -ne 5 && $# -ne 7 ]]; then
-    printf 'Usage: %s HERMES PAIRED_STATUS [PAIRED_MEDIA [BROWSER_PROBE WASM_BINDINGS [REPAIR_PROBE REPAIR_BINDINGS]]]\n' "$0" >&2
+if [[ $# -ne 2 && $# -ne 3 && $# -ne 5 ]]; then
+    printf 'Usage: %s HERMES PAIRED_STATUS [PAIRED_MEDIA [BROWSER_PROBE WASM_BINDINGS]]\n' "$0" >&2
     exit 2
 fi
 host_binary=$(realpath "$1")
@@ -14,8 +14,6 @@ test -x "$paired_status"
 paired_media=
 browser_probe=
 browser_bindings=
-repair_probe=
-repair_bindings=
 if [[ $# -ge 3 ]]; then
     paired_media=$(realpath "$3")
     test -x "$paired_media"
@@ -25,13 +23,6 @@ if [[ $# -ge 5 ]]; then
     browser_bindings=$(realpath "$5")
     test -f "$browser_probe"
     test -f "$browser_bindings/webtransport_control_spike_bg.wasm"
-fi
-
-if [[ $# -eq 7 ]]; then
-    repair_probe=$(realpath "$6")
-    repair_bindings=$(realpath "$7")
-    test -f "$repair_probe"
-    test -f "$repair_bindings/webtransport_control_spike_bg.wasm"
 fi
 
 fixture=$(mktemp -d)
@@ -423,6 +414,7 @@ PY
 check_browser_repair() {
     jq -e '
         .browser_media_status == "attached"
+        and .browser_transport == "quic"
         and (.video_repair.erased_sequence | type == "number")
         and .video_repair.recovered == true
         and .playout.videoDecode.frames > 0
@@ -434,13 +426,9 @@ run_browser() {
     local transport=$1
     local app_id
     local report="$fixture/browser-$transport.log"
-    local probe=$browser_probe
-    local bindings=$browser_bindings
     local browser_flags=(--expect-transport "$transport")
     if [[ $transport == repair ]]; then
-        probe=$repair_probe
-        bindings=$repair_bindings
-        browser_flags=(--verify-video-repair)
+        browser_flags=(--expect-transport quic --verify-video-repair)
     elif [[ $transport == websocket ]]; then
         browser_flags+=(--websocket-only)
     fi
@@ -451,8 +439,8 @@ run_browser() {
         wait_for_listener "$fixture/host-$transport.log" "Hestia browser WebSocket fallback is available"
     fi
     app_id=$(find_app_id)
-    timeout 45s python3 "$probe" sample --profile "$fixture/chromium-profile" \
-        --port "$browser_http_port" --probe "$paired_media" --bindings "$bindings" \
+    timeout 45s python3 "$browser_probe" sample --profile "$fixture/chromium-profile" \
+        --port "$browser_http_port" --probe "$paired_media" --bindings "$browser_bindings" \
         --data-dir "$client" --host-id "$host_id" --app-id "$app_id" --seconds 5 \
         --playout \
         --browser-arg=--no-sandbox --browser-arg=--disable-dev-shm-usage \
@@ -489,8 +477,6 @@ if [[ -n $browser_probe ]]; then
         '.origin | select(. == $expected)' "$fixture/browser-key.json")
     run_browser quic
     run_browser websocket
-    if [[ -n $repair_probe ]]; then
-        prepare_browser_repair_picture
-        run_browser repair
-    fi
+    prepare_browser_repair_picture
+    run_browser repair
 fi
