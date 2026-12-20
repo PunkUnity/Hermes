@@ -131,9 +131,10 @@ namespace webtransport {
         return {};
       }
       constexpr unsigned char name[] = "Hermes Browser WebTransport";
-      auto *subject = X509_get_subject_name(certificate.get());
-      if (!subject || X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC, name, sizeof(name) - 1, -1, 0) != 1 ||
-          X509_set_issuer_name(certificate.get(), subject) != 1) {
+      util::safe_ptr<X509_NAME, X509_NAME_free> subject {X509_NAME_new()};
+      if (!subject || X509_NAME_add_entry_by_txt(subject.get(), "CN", MBSTRING_ASC, name, sizeof(name) - 1, -1, 0) != 1 ||
+          X509_set_subject_name(certificate.get(), subject.get()) != 1 ||
+          X509_set_issuer_name(certificate.get(), subject.get()) != 1) {
         return {};
       }
       util::safe_ptr<X509_EXTENSION, X509_EXTENSION_free> san {

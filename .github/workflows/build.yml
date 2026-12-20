@@ -280,24 +280,6 @@ jobs:
           bun run typecheck
           bun run test
 
-      - name: Compile the full Linux test suite
-        shell: bash
-        env:
-          HERMES_MCPP_QT_MOC: /usr/lib/qt6/moc
-        run: |
-          mcpp test --no-run --no-programs --offline -p hermes-host \
-            --features tray,pyrowave,web-assets,xtest --profile coverage \
-            --message-format json > "$RUNNER_TEMP/hermes-test-build.jsonl"
-          test_binary="$(jq -ser '[.[] | select(.status == "built") | .launch.argv[0]] |
-            if length == 1 then .[0] else error("expected the Hermes test executable") end' \
-            "$RUNNER_TEMP/hermes-test-build.jsonl")"
-          test -x "$test_binary"
-          echo "HERMES_TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
-
-      - name: Run tests
-        # Xvfb supplies the X11 capture source for the headless platform suites.
-        run: xvfb-run -a "$HERMES_TEST_BINARY" --gtest_color=yes
-
       - name: Detect Hestia WebTransport host changes
         id: webtransport-build
         shell: bash
@@ -354,6 +336,24 @@ jobs:
           trap 'rm -rf -- "$config"' EXIT
           XDG_CONFIG_HOME="$config" timeout 15s "$host" --version | tee "$RUNNER_TEMP/hermes-webtransport-version.log"
           grep -F "version:" "$RUNNER_TEMP/hermes-webtransport-version.log" >/dev/null
+
+      - name: Compile the full Linux test suite
+        shell: bash
+        env:
+          HERMES_MCPP_QT_MOC: /usr/lib/qt6/moc
+        run: |
+          mcpp test --no-run --no-programs --offline -p hermes-host \
+            --features tray,pyrowave,web-assets,xtest --profile coverage \
+            --message-format json > "$RUNNER_TEMP/hermes-test-build.jsonl"
+          test_binary="$(jq -ser '[.[] | select(.status == "built") | .launch.argv[0]] |
+            if length == 1 then .[0] else error("expected the Hermes test executable") end' \
+            "$RUNNER_TEMP/hermes-test-build.jsonl")"
+          test -x "$test_binary"
+          echo "HERMES_TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
+
+      - name: Run tests
+        # Xvfb supplies the X11 capture source for the headless platform suites.
+        run: xvfb-run -a "$HERMES_TEST_BINARY" --gtest_color=yes
 
       # The hard part of this project is what a compositor does with the
       # outputs Hermes asks it for, and until now no test could see one: every
