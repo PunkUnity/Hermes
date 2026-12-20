@@ -298,14 +298,24 @@ jobs:
           fi
           echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
 
-      - name: Check out the pinned Hestia transport adapter
+      - name: Check out the pinned paired GameStream status probe
         if: steps.webtransport-build.outputs.enabled == 'true'
         uses: actions/checkout@v7.0.1
         with:
           repository: Open-Pantheon/hestia
           # Companion source for Open-Pantheon/hestia#147.
           ref: 15ea668c94985be55b42a6212421a05246ce6b6d
-          path: .ci-cache/hestia-webtransport
+          path: .ci-cache/hestia-status-probe
+          persist-credentials: false
+
+      - name: Check out the pinned Hestia adapter and media probes
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: PunkUnity/hestia-rs
+          # Rust adapter, native media and Chromium playout from fork PR #32.
+          ref: f1f73e7731cee5e97faddc4ef514af7c2bc74437
+          path: .ci-cache/hestia-media-probe
           persist-credentials: false
 
       - name: Install the Hestia Rust toolchain
@@ -320,7 +330,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          adapter="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/crates/hestia-webtransport"
+          adapter="$GITHUB_WORKSPACE/.ci-cache/hestia-media-probe/crates/hestia-webtransport"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
           cargo rustc --locked --release --manifest-path "$adapter/Cargo.toml" \
             --features hermes-abi,browser-websocket --lib --crate-type staticlib
@@ -339,16 +349,6 @@ jobs:
           XDG_CONFIG_HOME="$config" timeout 15s "$host" --version | tee "$RUNNER_TEMP/hermes-webtransport-version.log"
           grep -F "version:" "$RUNNER_TEMP/hermes-webtransport-version.log" >/dev/null
           printf 'binary=%s\n' "$(realpath "$host")" >> "$GITHUB_OUTPUT"
-
-      - name: Check out the pinned Hestia media acceptance probes
-        if: steps.webtransport-build.outputs.enabled == 'true'
-        uses: actions/checkout@v7.0.1
-        with:
-          repository: PunkUnity/hestia-rs
-          # Native media and the shared Chromium sampler from fork PR #28.
-          ref: e8a87d98ff5b229a912d1a32e63222415d555473
-          path: .ci-cache/hestia-media-probe
-          persist-credentials: false
 
       - name: Build the Chromium probe bindings
         if: steps.webtransport-build.outputs.enabled == 'true'
@@ -383,7 +383,7 @@ jobs:
           HERMES_TEST_NATIVE_FAILOVER: '1'
         run: |
           set -euo pipefail
-          status_probe="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/tools/webtransport-control-spike"
+          status_probe="$GITHUB_WORKSPACE/.ci-cache/hestia-status-probe/tools/webtransport-control-spike"
           media_probe="$GITHUB_WORKSPACE/.ci-cache/hestia-media-probe/tools/webtransport-control-spike"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
           cargo build --locked --release --manifest-path "$status_probe/Cargo.toml" --bin paired-status

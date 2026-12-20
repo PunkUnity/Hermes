@@ -432,6 +432,9 @@ run_browser() {
     elif [[ $transport == websocket ]]; then
         browser_flags+=(--websocket-only)
     fi
+    if [[ -n $audio_sink ]]; then
+        browser_flags+=(--expect-audio-signal)
+    fi
 
     start_host "$transport" 0
     wait_for_listener "$fixture/host-$transport.log" "Hestia browser WebTransport status listening on UDP $browser_port"
@@ -442,17 +445,24 @@ run_browser() {
     timeout 45s python3 "$browser_probe" sample --profile "$fixture/chromium-profile" \
         --port "$browser_http_port" --probe "$paired_media" --bindings "$browser_bindings" \
         --data-dir "$client" --host-id "$host_id" --app-id "$app_id" --seconds 5 \
-        --playout \
+        --playout --audio-worklet \
         --browser-arg=--no-sandbox --browser-arg=--disable-dev-shm-usage \
         --browser-arg=--disable-crash-reporter --browser-arg=--no-proxy-server \
         "${browser_flags[@]}" > "$report"
-    jq -e '(.gamestream.gamestream_video_sample_units | tonumber > 0) and
-           (.gamestream.gamestream_opus_sample_units | tonumber > 0)' "$report" >/dev/null
+    jq -e '(.gamestream.gamestream_video_sample_units | tonumber > 0)
+        and (.gamestream.gamestream_opus_sample_units | tonumber > 0)
+        and .playout.audioWorklet
+        and .playout.audioPlayedFrames > 0
+        and (.playout.audioGapFrames | type == "number")
+        and (.playout.videoDrawGapMaxMs | type == "number")' "$report" >/dev/null
     if [[ $transport == repair ]]; then
         check_browser_repair "$report"
     fi
     jq '{browser_transport,video_repair,attach_ms,video:.video.units,opus:.opus.units,
         decoded_video:.playout.videoDecode.frames,decoded_opus:.playout.audioDecoded,
+        video_drawn:.playout.videoDrawn,longest_draw_gap_ms:.playout.videoDrawGapMaxMs,
+        audio_played_frames:.playout.audioPlayedFrames,audio_gap_frames:.playout.audioGapFrames,
+        longest_audio_gap_frames:.playout.audioGapMaxFrames,audio_onset_ms:.playout.audioOnsetMs,
         gamestream_video:.gamestream.gamestream_video_sample_units,
         gamestream_opus:.gamestream.gamestream_opus_sample_units}' "$report"
     stop_host
