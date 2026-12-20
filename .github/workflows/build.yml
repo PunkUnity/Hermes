@@ -350,6 +350,16 @@ jobs:
           path: .ci-cache/hestia-browser-probe
           persist-credentials: false
 
+      - name: Check out the pinned native decoder probe
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: PunkUnity/hestia-rs
+          # Native decode verification from fork PR #7.
+          ref: b8a199396b645dba018366685f2e13b6693fc450
+          path: .ci-cache/hestia-native-probe
+          persist-credentials: false
+
       - name: Build the Chromium probe bindings
         if: steps.webtransport-build.outputs.enabled == 'true'
         shell: bash
@@ -357,7 +367,7 @@ jobs:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: --cfg=web_sys_unstable_apis
         run: |
           set -euo pipefail
-          pacman -S --needed --noconfirm chromium nss pulseaudio python
+          pacman -S --needed --noconfirm chromium nasm nss pulseaudio python
           rustup target add wasm32-unknown-unknown --toolchain 1.95.0
           probe="$GITHUB_WORKSPACE/.ci-cache/hestia-browser-probe/tools/webtransport-control-spike"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
@@ -379,11 +389,14 @@ jobs:
         shell: bash
         env:
           HERMES_TEST_HOST: ${{ steps.webtransport-host.outputs.binary }}
+          HERMES_TEST_NATIVE_DECODE: '1'
         run: |
           set -euo pipefail
-          probe="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/tools/webtransport-control-spike"
+          status_probe="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/tools/webtransport-control-spike"
+          native_probe="$GITHUB_WORKSPACE/.ci-cache/hestia-native-probe/tools/webtransport-control-spike"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
-          cargo build --locked --release --manifest-path "$probe/Cargo.toml" --bin paired-status --bin paired-media
+          cargo build --locked --release --manifest-path "$status_probe/Cargo.toml" --bin paired-status
+          cargo build --locked --release --manifest-path "$native_probe/Cargo.toml" --features software-decode --bin paired-media
           bash scripts/tests/hestia-webtransport-host.sh "$HERMES_TEST_HOST" \
             "$CARGO_TARGET_DIR/release/paired-status" "$CARGO_TARGET_DIR/release/paired-media" \
             "$GITHUB_WORKSPACE/.ci-cache/hestia-browser-probe/tools/webtransport-control-spike/browser/paired.py" \

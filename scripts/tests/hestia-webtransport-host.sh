@@ -181,6 +181,16 @@ run_media() {
         grep -Eq '^webtransport_video_sample_units=[1-9][0-9]*$' <<< "$report"
         grep -Eq '^webtransport_opus_sample_units=[1-9][0-9]*$' <<< "$report"
     fi
+    if [[ ${HERMES_TEST_NATIVE_DECODE:-0} == 1 ]]; then
+        grep -Eq '^gamestream_video_decoded_pictures=[1-9][0-9]*$' <<< "$report"
+        grep -Fxq 'gamestream_video_decoder_errors=0' <<< "$report"
+        grep -Fxq 'webtransport_video_decoder_errors=0' <<< "$report"
+        if [[ $port -eq 0 ]]; then
+            grep -Fxq 'webtransport_video_decoded_pictures=0' <<< "$report"
+        else
+            grep -Eq '^webtransport_video_decoded_pictures=[1-9][0-9]*$' <<< "$report"
+        fi
+    fi
 }
 
 start_host() {
