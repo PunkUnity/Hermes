@@ -298,6 +298,63 @@ jobs:
         # Xvfb supplies the X11 capture source for the headless platform suites.
         run: xvfb-run -a "$HERMES_TEST_BINARY" --gtest_color=yes
 
+      - name: Detect Hestia WebTransport host changes
+        id: webtransport-build
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          enabled=true
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+             git diff --quiet "$BASE" HEAD -- \
+               .github/workflows/build.yml mcpp/host \
+               'scripts/prepare-mcpp-*.sh' 'src/*webtransport*' \
+               src/config.cpp src/config.h src/confighttp.cpp src/nvhttp.cpp \
+               src/stream.cpp src/video.cpp src/audio.cpp; then
+            enabled=false
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the pinned Hestia transport adapter
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: Open-Pantheon/hestia
+          # Companion source for Open-Pantheon/hestia#147.
+          ref: 9117ea75b28b508bcbe66969ddb0b3205a367570
+          path: .ci-cache/hestia-webtransport
+          persist-credentials: false
+
+      - name: Install the Hestia Rust toolchain
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.95.0'
+
+      - name: Build and link the WebTransport-enabled host
+        if: steps.webtransport-build.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          adapter="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/crates/hestia-webtransport"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
+          cargo rustc --locked --release --manifest-path "$adapter/Cargo.toml" \
+            --features hermes-abi,browser-websocket --lib --crate-type staticlib
+
+          export HERMES_MCPP_WEBTRANSPORT_ARCHIVE="$CARGO_TARGET_DIR/release/libhestia_webtransport.a"
+          export HERMES_MCPP_WEBTRANSPORT_HEADERS="$adapter/include"
+          test -s "$HERMES_MCPP_WEBTRANSPORT_ARCHIVE"
+          mcpp build --offline --release -p hermes-host --features web-assets,webtransport
+
+          result="$(jq -er '.data.result | strings | select(length > 0)' target/.last-result.json)"
+          host="$(jq -er '[.data.artifacts[] | select(.kind == "bin" and .name == "hermes") | .path] |
+            if length == 1 then .[0] else error("expected exactly one Hermes executable") end' "$result")"
+          test -x "$host"
+          config="$(mktemp -d)"
+          trap 'rm -rf -- "$config"' EXIT
+          XDG_CONFIG_HOME="$config" timeout 15s "$host" --version | tee "$RUNNER_TEMP/hermes-webtransport-version.log"
+          grep -F "version:" "$RUNNER_TEMP/hermes-webtransport-version.log" >/dev/null
+
       # The hard part of this project is what a compositor does with the
       # outputs Hermes asks it for, and until now no test could see one: every
       # Wayland case skipped itself on a runner with nothing on WAYLAND_DISPLAY.

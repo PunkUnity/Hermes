@@ -69,6 +69,10 @@ MCPP_HOME="$PWD/.mcpp/local-home" MCPP_TOOLCHAIN="path:$PWD/.toolchain" \
   mcpp build --offline --release -p hermes-host --features web-assets,webtransport
 ~~~
 
+The Arch CI test job builds the pinned Hestia adapter with the WebSocket
+fallback enabled and links a Hermes executable when transport source or build
+inputs change. It checks the resulting executable with `hermes --version`.
+
 Set [hestia_webtransport_port](configuration.md#hestia_webtransport_port)
 to enable the listener at runtime. The host advertises the port over paired
 HTTPS after binding UDP successfully.
