@@ -2,8 +2,10 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -60,13 +62,23 @@ namespace webtransport {
 
     enum class track_e { video, opus };
     void submit(track_e track, std::uint32_t sequence, std::uint64_t timestamp_us,
-                std::span<const std::uint8_t> payload, std::shared_ptr<void> owner) const noexcept;
+                std::span<const std::uint8_t> payload, std::shared_ptr<void> owner,
+                std::optional<std::chrono::steady_clock::time_point> source_time = std::nullopt) const noexcept;
 
   private:
     friend std::shared_ptr<media_offer_t> prepare_media(const crypto::p_named_cert_t &, const boost::asio::ip::address &);
     friend std::shared_ptr<media_offer_t> prepare_browser_media(std::string_view);
     media_offer_t() = default;
     using cancel_t = void (*)(std::uint64_t, const std::array<std::uint8_t, 16> &) noexcept;
+
+    struct capture_age_t {
+      void record(std::chrono::steady_clock::duration age) noexcept;
+
+      std::atomic<std::uint64_t> samples {};
+      std::atomic<std::uint64_t> total_us {};
+      std::atomic<std::uint64_t> max_us {};
+      std::atomic<std::uint64_t> source_time_ahead {};
+    };
 
     std::array<std::uint8_t, 16> ticket_ {};
     std::uint16_t port_ {};
@@ -77,6 +89,8 @@ namespace webtransport {
     hestia_webtransport_media_source *source_ {};
     hestia_webtransport_gamepad_input *gamepad_ {};
     mutable std::atomic<bool> active_ {true};
+    mutable capture_age_t video_capture_age_;
+    mutable capture_age_t opus_capture_age_;
   };
 
   /// Prepare an offer after the caller has authorized this launch.

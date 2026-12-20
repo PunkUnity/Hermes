@@ -2222,6 +2222,15 @@ WebSocket identity, configuration, or bind fails, the browser endpoint
 continues serving over WebTransport. Hermes leaves TCP port mapping to
 the host administrator.
 
+At session end, Hermes logs separate `WebTransport sender` records for
+video and Opus. `capture_to_submit_avg_us` and `capture_to_submit_max_us`
+cover time from the source timestamp to the handoff to the transport queue,
+including capture and encoding backlogs. The Opus source timestamp is
+estimated from the capture cadence. `capture_samples` counts handoff attempts
+with a usable timestamp. `source_time_ahead` counts timestamps ahead of the
+host clock at handoff. The existing `queue_*_us` and `submission_*_us` fields
+measure the later stages inside the transport.
+
 ### upnp
 
 <table>
