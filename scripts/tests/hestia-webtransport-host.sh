@@ -394,6 +394,32 @@ EOF
     certutil -A -d "sql:$nss" -n 'Hestia isolated WSS fixture CA' -t 'C,,' -i "$fixture/wss-ca.pem"
 }
 
+prepare_browser_repair_picture() {
+    # Set a deterministic X11 pattern so the software encoder fragments an IDR.
+    python3 - "$fixture/browser-repair.xbm" <<'PY'
+from pathlib import Path
+import random
+import sys
+
+size = 512
+cell = 16
+rng = random.Random(33)
+pixels = bytearray()
+for y in range(0, size, cell):
+    row = bytes(rng.choice((0x00, 0xff)) for x in range(0, size, cell))
+    doubled = b"".join(bytes((value,)) * (cell // 8) for value in row)
+    pixels.extend(doubled * cell)
+
+with Path(sys.argv[1]).open("w") as bitmap:
+    bitmap.write(f"#define pattern_width {size}\n#define pattern_height {size}\n")
+    bitmap.write("static unsigned char pattern_bits[] = {\n")
+    for offset in range(0, len(pixels), 12):
+        bitmap.write(", ".join(f"0x{value:02x}" for value in pixels[offset:offset + 12]) + ",\n")
+    bitmap.write("};\n")
+PY
+    xsetroot -bitmap "$fixture/browser-repair.xbm" -fg '#25365a' -bg '#d3bf78'
+}
+
 check_browser_repair() {
     jq -e '
         .browser_media_status == "attached"
@@ -464,6 +490,7 @@ if [[ -n $browser_probe ]]; then
     run_browser quic
     run_browser websocket
     if [[ -n $repair_probe ]]; then
+        prepare_browser_repair_picture
         run_browser repair
     fi
 fi

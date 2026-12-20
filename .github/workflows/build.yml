@@ -377,7 +377,7 @@ jobs:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: --cfg=web_sys_unstable_apis
         run: |
           set -euo pipefail
-          pacman -S --needed --noconfirm chromium nasm nss pulseaudio python
+          pacman -S --needed --noconfirm chromium nasm nss pulseaudio python xorg-xsetroot
           rustup target add wasm32-unknown-unknown --toolchain 1.95.0
           export CARGO_TARGET_DIR="$RUNNER_TEMP/hestia-webtransport-target"
 
