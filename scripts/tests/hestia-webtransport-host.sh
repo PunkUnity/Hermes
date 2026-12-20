@@ -95,6 +95,10 @@ jq -n --arg title "$app_title" \
 if [[ -n $paired_media ]]; then
     export PULSE_SERVER="unix:$fixture/pulse.sock"
     export PULSE_COOKIE="$fixture/pulse.cookie"
+    export PULSE_CONFIG_PATH="$fixture/pulse-config"
+    export PULSE_STATE_PATH="$fixture/pulse-state"
+    export PULSE_RUNTIME_PATH="$fixture/pulse-runtime"
+    mkdir -p "$PULSE_CONFIG_PATH"
     head -c 256 /dev/urandom > "$PULSE_COOKIE"
     cat > "$fixture/pulse.pa" <<EOF
 .fail
