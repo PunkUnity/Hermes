@@ -355,8 +355,8 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: PunkUnity/hestia-rs
-          # Native H.264 and Opus verification from fork PR #7.
-          ref: 1de4bdf6a2c59e3fee3de991bffba1916893f23e
+          # Native media verification and loopback failover in the Hestia probe.
+          ref: 9e981ef25214106d73b699db56478c7deb3c8a30
           path: .ci-cache/hestia-native-probe
           persist-credentials: false
 
@@ -390,6 +390,7 @@ jobs:
         env:
           HERMES_TEST_HOST: ${{ steps.webtransport-host.outputs.binary }}
           HERMES_TEST_NATIVE_DECODE: '1'
+          HERMES_TEST_NATIVE_FAILOVER: '1'
         run: |
           set -euo pipefail
           status_probe="$GITHUB_WORKSPACE/.ci-cache/hestia-webtransport/tools/webtransport-control-spike"

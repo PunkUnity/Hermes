@@ -207,6 +207,37 @@ run_media() {
     fi
 }
 
+run_interrupted_media() {
+    local app_id
+    local report
+    app_id=$(find_app_id)
+    report=$(timeout 25s "$paired_media" "$client" "$host_id" "$app_id" 6 \
+        --failover --interrupt-webtransport-ms 1200 | tee "$fixture/media-interrupted.log")
+    printf '%s\n' "$report"
+    grep -Fxq 'launch_resumed=false' <<< "$report"
+    grep -Fxq 'webtransport_status=attached' <<< "$report"
+    grep -Fxq 'gamestream_closed_early=false' <<< "$report"
+    grep -Fxq 'playback_video_decoder_errors=0' <<< "$report"
+    grep -Fxq 'playback_opus_decode_errors=0' <<< "$report"
+    grep -Eq '^playback_video_switch_gap_ms=[0-9]+[.][0-9]+$' <<< "$report"
+    grep -Eq '^playback_opus_switch_gap_ms=[0-9]+[.][0-9]+$' <<< "$report"
+    # Counts beyond the WebTransport inputs prove decoder output after the switch.
+    awk -F= '
+        { metric[$1] = $2 }
+        END {
+            if (metric["interruption_dropped_host_packets"] + 0 > 0 &&
+                metric["interruption_forwarded_after"] + 0 > 0 &&
+                metric["playback_webtransport_video_units"] + 0 > 0 &&
+                metric["playback_webtransport_opus_units"] + 0 > 0 &&
+                metric["playback_video_decoded_pictures"] + 0 > metric["playback_webtransport_video_units"] + 0 &&
+                metric["playback_opus_nonquiet_packets"] + 0 > metric["playback_webtransport_opus_units"] + 0)
+                exit 0
+            print "Expected a UDP interruption and H.264 and nonquiet Opus decode after the switch" > "/dev/stderr"
+            exit 1
+        }
+    ' <<< "$report"
+}
+
 start_host() {
     local name=$1
     local port=$2
@@ -281,7 +312,9 @@ run_status() {
     if [[ $port -eq 0 ]]; then
         grep -Fq 'Hermes did not advertise a supported WebTransport endpoint' <<< "$report"
     fi
-    if [[ -n $paired_media ]]; then
+    if [[ $name == interrupted ]]; then
+        run_interrupted_media
+    elif [[ -n $paired_media ]]; then
         run_media "$port"
     fi
     stop_host
@@ -343,6 +376,10 @@ run_browser() {
 
 run_status enabled "$status_port" 'Paired WebTransport status ready'
 run_status disabled 0 'Paired GameStream status ready'
+if [[ ${HERMES_TEST_NATIVE_FAILOVER:-0} == 1 ]]; then
+    test -x "$paired_media"
+    run_status interrupted "$status_port" 'Paired WebTransport status ready'
+fi
 
 if [[ -n $browser_probe ]]; then
     prepare_browser_trust
