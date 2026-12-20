@@ -59,7 +59,9 @@ trap cleanup EXIT
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=hermes-status-fixture \
     -keyout "$state/host.key" -out "$state/host.pem" > /dev/null 2>&1
+# A paired client certificate is an end entity, including in the QUIC TLS check.
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=hestia-status-fixture \
+    -addext basicConstraints=critical,CA:FALSE \
     -keyout "$client/client.key" -out "$client/client.pem" > /dev/null 2>&1
 jq -n --rawfile cert "$client/client.pem" \
     '{root:{uniqueid:"0a7be626-c706-4081-9a8a-70b6bc129841",
