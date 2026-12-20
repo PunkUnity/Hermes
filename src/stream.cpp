@@ -1797,7 +1797,8 @@ namespace stream {
           }
           const auto source = packet->frame_timestamp.value_or(std::chrono::steady_clock::now());
           offer->submit(webtransport::media_offer_t::track_e::video, sequence, media_timestamp(*session, source),
-                        {reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size()}, std::move(owner));
+                        {reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size()}, std::move(owner),
+                        packet->frame_timestamp);
         } catch (const std::bad_alloc &) {
           // An optional handoff cannot interrupt the existing RTP sender.
         }
@@ -2141,7 +2142,7 @@ namespace stream {
           packet_data = retained_audio.get();
           offer->submit(webtransport::media_offer_t::track_e::opus, sequence,
                         media_timestamp(*session, packet->source_timestamp),
-                        {packet_data->begin(), packet_data->size()}, retained_audio);
+                        {packet_data->begin(), packet_data->size()}, retained_audio, packet->source_timestamp);
         } catch (const std::bad_alloc &) {
           // An optional handoff cannot interrupt the existing RTP sender.
         }

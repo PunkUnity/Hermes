@@ -164,32 +164,57 @@ namespace webtransport {
     hestia_webtransport_release_gamepad(std::exchange(gamepad_, nullptr));
   }
 
+  void media_offer_t::capture_age_t::record(std::chrono::steady_clock::duration age) noexcept {
+    if (age < std::chrono::steady_clock::duration::zero()) {
+      source_time_ahead.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+
+    const auto age_us = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(age).count());
+    total_us.fetch_add(age_us, std::memory_order_relaxed);
+    auto maximum = max_us.load(std::memory_order_relaxed);
+    while (maximum < age_us && !max_us.compare_exchange_weak(maximum, age_us, std::memory_order_relaxed)) {
+    }
+    samples.fetch_add(1, std::memory_order_relaxed);
+  }
+
   void media_offer_t::log_sender_stats(std::uint32_t launch_id) const {
     hestia_webtransport_media_sender_stats stats {};
     if (hestia_webtransport_get_sender_stats(source_, &stats) != HESTIA_WEBTRANSPORT_OK) {
       return;
     }
-    const auto log_track = [launch_id](std::string_view track, const hestia_webtransport_track_sender_stats &value) {
+    const auto log_track = [launch_id](std::string_view track, const hestia_webtransport_track_sender_stats &value, const capture_age_t &age) {
+      const auto capture_samples = age.samples.load(std::memory_order_relaxed);
+      const auto capture_avg_us = capture_samples ? age.total_us.load(std::memory_order_relaxed) / capture_samples : 0;
       const auto queue_avg_us = value.submitted ? value.queue_total_us / value.submitted : 0;
       const auto submission_avg_us = value.submitted ? value.submission_total_us / value.submitted : 0;
       BOOST_LOG(info) << "WebTransport sender session=" << launch_id << " track=" << track
                       << " queued=" << value.queued << " full=" << value.rejected_full
                       << " submitted=" << value.submitted << " waited_datagrams=" << value.waited_datagrams
                       << " queue_avg_us=" << queue_avg_us << " queue_max_us=" << value.queue_max_us
-                      << " submission_avg_us=" << submission_avg_us << " submission_max_us=" << value.submission_max_us;
+                      << " submission_avg_us=" << submission_avg_us << " submission_max_us=" << value.submission_max_us
+                      << " capture_samples=" << capture_samples << " capture_to_submit_avg_us=" << capture_avg_us
+                      << " capture_to_submit_max_us=" << age.max_us.load(std::memory_order_relaxed)
+                      << " source_time_ahead=" << age.source_time_ahead.load(std::memory_order_relaxed);
     };
-    log_track("video", stats.video);
-    log_track("opus", stats.opus);
+    log_track("video", stats.video, video_capture_age_);
+    log_track("opus", stats.opus, opus_capture_age_);
   }
 
   void media_offer_t::submit(track_e track, std::uint32_t sequence, std::uint64_t timestamp_us,
-                             std::span<const std::uint8_t> payload, std::shared_ptr<void> owner) const noexcept {
+                             std::span<const std::uint8_t> payload, std::shared_ptr<void> owner,
+                             std::optional<std::chrono::steady_clock::time_point> source_time) const noexcept {
     auto *context = new (std::nothrow) std::shared_ptr<void>(std::move(owner));
     if (!context) {
       return;
     }
     const hestia_webtransport_media_buffer buffer {payload.data(), payload.size(), context, release_payload};
-    const auto kind = track == track_e::video ? HESTIA_WEBTRANSPORT_VIDEO : HESTIA_WEBTRANSPORT_OPUS;
+    const bool is_video = track == track_e::video;
+    if (source_time) {
+      auto &age = is_video ? video_capture_age_ : opus_capture_age_;
+      age.record(std::chrono::steady_clock::now() - *source_time);
+    }
+    const auto kind = is_video ? HESTIA_WEBTRANSPORT_VIDEO : HESTIA_WEBTRANSPORT_OPUS;
     const auto status = hestia_webtransport_submit_media(source_, kind, sequence, timestamp_us, &buffer);
     if (status != HESTIA_WEBTRANSPORT_OK) {
       release_payload(context);
