@@ -4128,6 +4128,9 @@ namespace VDISPLAY {
       std::string product;
       std::string serial;
       std::vector<mode_t> modes;
+      /// Settings a config has to repeat, as ApplyMonitorsConfig takes them:
+      /// Mutter resets what is left out, which turns a monitor's HDR off.
+      std::string properties;
     };
 
     /// Values of Mutter's "layout-mode" property.
@@ -4145,6 +4148,15 @@ namespace VDISPLAY {
       // in use, so that is the default rather than a guess.
       layout_mode_e layout_mode {layout_mode_e::logical};
       bool global_scale_required {false};
+
+      /// For the output Hermes drives, which starts from Mutter's defaults.
+      void drop_properties(const std::string &connector) {
+        for (auto &monitor : monitors) {
+          if (monitor.connector == connector) {
+            monitor.properties.clear();
+          }
+        }
+      }
 
       const monitor_t *find_monitor(const std::string &connector) const {
         for (const auto &monitor : monitors) {
@@ -4320,6 +4332,41 @@ namespace VDISPLAY {
       return literal;
     }
 
+    /**
+     * The monitor settings in @p properties that a config can carry, without
+     * the ones at their default. Mutter reports "is-underscanning" where a
+     * config takes "underscanning".
+     */
+    static std::string kept_monitor_properties(std::string properties) {
+      std::string kept;
+      if (!strip_variant(properties, '{', '}')) {
+        return kept;
+      }
+      const auto keep = [&kept](const std::string &entry) {
+        kept += (kept.empty() ? "" : ", ") + entry;
+      };
+      for (const auto &entry : split_variant(properties)) {
+        const size_t colon = entry.find(':');
+        if (colon == std::string::npos) {
+          continue;
+        }
+        const std::string key = unquote_variant(trim_variant(entry.substr(0, colon)));
+        std::string value = trim_variant(entry.substr(colon + 1));
+        strip_variant(value, '<', '>');
+        value = numeric_variant(value);
+        if (key == "is-underscanning") {
+          if (value == "true") {
+            keep("'underscanning': <true>");
+          }
+        } else if (key == "color-mode" || key == "rgb-range") {
+          if (!value.empty() && value != "0" && std::ranges::all_of(value, [](unsigned char c) { return std::isdigit(c); })) {
+            keep("'" + key + "': <uint32 " + value + ">");
+          }
+        }
+      }
+      return kept;
+    }
+
     static bool parse_current_state(const std::string &reply, state_t &out) {
       std::string body = trim_variant(reply);
       if (!strip_variant(body, '(', ')')) {
@@ -4391,6 +4438,9 @@ namespace VDISPLAY {
             out.current_mode[connector] = parsed_mode.id;
           }
           parsed_monitor.modes.emplace_back(std::move(parsed_mode));
+        }
+        if (fields.size() >= 3) {
+          parsed_monitor.properties = kept_monitor_properties(fields[2]);
         }
         out.monitors.emplace_back(std::move(parsed_monitor));
       }
@@ -4495,7 +4545,8 @@ namespace VDISPLAY {
             return false;
           }
           argument += (j ? ", ('" : "('");
-          argument += connector + "', '" + mode_id + "', @a{sv} {})";
+          const auto *monitor = state.find_monitor(connector);
+          argument += connector + "', '" + mode_id + "', @a{sv} {" + (monitor ? monitor->properties : std::string {}) + "})";
         }
         argument += "])";
       }
@@ -4685,6 +4736,7 @@ namespace VDISPLAY {
       if (chosen->current) {
         return mode_push::already_set;
       }
+      state.drop_properties(connector);
 
       std::vector<logical_monitor_t> layout = state.logical_monitors;
       const auto owner = std::find_if(layout.begin(), layout.end(), [&connector](const logical_monitor_t &lm) {
@@ -4949,7 +5001,7 @@ namespace VDISPLAY {
 
     /**
      * Every character a config built by build_apply_argument() can contain.
-     * The argument is interpolated into a gdbus command line, and one read back
+     * The argument is interpolated into a gdbus command line, in double quotes, and one read back
      * from disk has not been through that builder, so it is checked before use.
      */
     static bool safe_apply_argument(const std::string &argument) {
@@ -4959,7 +5011,7 @@ namespace VDISPLAY {
       return std::all_of(argument.begin(), argument.end(), [](unsigned char c) {
         return std::isalnum(c) || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' ||
                c == '\'' || c == ',' || c == ' ' || c == '.' || c == '-' || c == '_' || c == '@' ||
-               c == '+' || c == ':';
+               c == '+' || c == ':' || c == '<' || c == '>';
       });
     }
 
@@ -5135,6 +5187,7 @@ namespace VDISPLAY {
       only.primary = "true";
       only.connectors.emplace_back(connector);
 
+      state.drop_properties(connector);
       return build_apply_argument(state, {only}, argument) ? layout_change::ready :
                                                              layout_change::unavailable;
     }
@@ -5240,6 +5293,7 @@ namespace VDISPLAY {
         return layout_change::unavailable;
       }
 
+      state.drop_properties(connector);
       return build_apply_argument(state, layout, argument, {{connector, chosen->id}}) ?
                layout_change::ready :
                layout_change::unavailable;
@@ -5612,8 +5666,13 @@ namespace VDISPLAY {
     static std::string layout_signature() {
       state_t state;
       std::string signature;
-      if (!parse_current_state(command_output(get_current_state_command), state) ||
-          !build_restore_layout(state, signature)) {
+      if (!parse_current_state(command_output(get_current_state_command), state)) {
+        return {};
+      }
+      for (auto &monitor : state.monitors) {
+        monitor.properties.clear();  // Colour settings do not move an output.
+      }
+      if (!build_restore_layout(state, signature)) {
         return {};
       }
       return signature;
