@@ -1127,6 +1127,7 @@ namespace proc {
       env["APOLLO_CLIENT_RENDER_WIDTH"] = std::to_string(render_width);
       env["APOLLO_CLIENT_RENDER_HEIGHT"] = std::to_string(render_height);
       env["APOLLO_CLIENT_FPS"] = fps_buffer;
+      env["APOLLO_CLIENT_HDR"] = session.enable_hdr ? "true" : "false";
 
       env["HERMES_APP_ID"] = app.id;
       env["HERMES_APP_NAME"] = app.name;
@@ -1139,6 +1140,7 @@ namespace proc {
       env["HERMES_CLIENT_RENDER_WIDTH"] = std::to_string(render_width);
       env["HERMES_CLIENT_RENDER_HEIGHT"] = std::to_string(render_height);
       env["HERMES_CLIENT_FPS"] = fps_buffer;
+      env["HERMES_CLIENT_HDR"] = session.enable_hdr ? "true" : "false";
       if (app.limit_fps) {
         const auto existing = env.find("MANGOHUD_CONFIG");
         for (const auto &[name, value] : frame_limit::environment(
@@ -2796,8 +2798,8 @@ exec "$@"
        "seatd.sock")
         .string();
     runtime->env = _env;
-    // The shared app's HDR-off variables are not this session's.
-    restore_variables(runtime->env, _hdr_off_restore);
+    // The shared app's HDR variables are not this session's.
+    restore_variables(runtime->env, _hdr_restore);
     populate_session_environment(runtime->env, app, *launch_session, *runtime);
     std::error_code socket_ec;
     if (!std::filesystem::is_socket(runtime->seatd_socket, socket_ec) ||
@@ -2885,6 +2887,7 @@ exec "$@"
                             "installs to /usr/lib/hermes-gamescope (see scripts/install.sh).";
         return -1;
       }
+      auto layer_dirs = platf::gamescope::system_layer_directories();
       if (!gamescope.prefix.empty()) {
         // Gamescope starts its children through gamescopereaper, which it
         // finds on PATH: the reaper has to be the one from the same build.
@@ -2900,6 +2903,7 @@ exec "$@"
                                 runtime->env["VK_ADD_IMPLICIT_LAYER_PATH"].to_string() :
                                 std::string {};
           runtime->env["VK_ADD_IMPLICIT_LAYER_PATH"] = layers.empty() ? layer_dir.string() : layer_dir.string() + ":" + layers;
+          layer_dirs.push_back(layer_dir);
         }
       }
       BOOST_LOG(info) << "[IsolatedSession] Using " << gamescope_binary;
@@ -2992,6 +2996,19 @@ exec "$@"
         }
       }
 
+      // Without an encoder for it, an HDR output could not be streamed.
+      const bool hdr = launch_session->enable_hdr && (video::active_hevc_mode == 3 || video::active_av1_mode == 3);
+      if (hdr) {
+        if (std::ranges::any_of(layer_dirs, platf::gamescope::has_wsi_layer)) {
+          // Lets DXVK and VKD3D-Proton offer HDR; a value the user set stays.
+          if (!runtime->env.count("DXVK_HDR")) {
+            runtime->env["DXVK_HDR"] = "1";
+          }
+        } else {
+          BOOST_LOG(warning) << "[IsolatedSession] Gamescope's Vulkan layer is not installed, so games in this HDR session stay in SDR."sv;
+        }
+      }
+
       launch_command = platf::gamescope::launch_command({
         .binary = gamescope_binary,
         .width = width,
@@ -3001,6 +3018,7 @@ exec "$@"
         .selector = *selector,
         .scanout_card = runtime->drm_device_path,
         .steam_mode = steam_mode,
+        .hdr = hdr,
         .args = app.gamescope_args,
         .command = app.cmd,
       });
@@ -4197,7 +4215,7 @@ exec "$@"
     if (!launch_session->enable_hdr) {
       for (const auto *name : {"DXVK_HDR", "PROTON_ENABLE_HDR"}) {
         const auto existing = _env.find(name);
-        _hdr_off_restore.emplace_back(name, existing != _env.end() ? std::optional<std::string> {existing->to_string()} : std::nullopt);
+        _hdr_restore.emplace_back(name, existing != _env.end() ? std::optional<std::string> {existing->to_string()} : std::nullopt);
         _env[name] = "0";
       }
     }
@@ -4391,12 +4409,29 @@ exec "$@"
           const std::string gamescope_backend = (configured_backend.empty() || configured_backend == "auto") ?
                                                    "wayland" :
                                                    configured_backend;
-          launch_command = std::format("gamescope --backend={} -W {} -H {} -r {} -o {} -f -e -F fsr --fsr-sharpness 4 -- {}",
+          std::string hdr_args;
+#ifdef __linux__
+          // Takes effect when the window is on an output in HDR. The SDL backend has no HDR.
+          if (launch_session->enable_hdr && gamescope_backend != "sdl") {
+            const auto help = gamescope_help_text(boost::process::v1::search_path("gamescope").string());
+            if (help && platf::gamescope::takes_hdr_args(*help)) {
+              hdr_args = std::format(" {}", platf::gamescope::hdr_args);
+              if (!_env.count("DXVK_HDR") && std::ranges::any_of(platf::gamescope::system_layer_directories(), platf::gamescope::has_wsi_layer)) {
+                _hdr_restore.emplace_back("DXVK_HDR", std::nullopt);
+                _env["DXVK_HDR"] = "1";
+              }
+            } else {
+              BOOST_LOG(warning) << "This Gamescope has no HDR option, so the game stays in SDR."sv;
+            }
+          }
+#endif
+          launch_command = std::format("gamescope --backend={} -W {} -H {} -r {} -o {} -f -e -F fsr --fsr-sharpness 4{} -- {}",
                                        gamescope_backend,
                                        launch_session->width,
                                        launch_session->height,
                                        gamescope_fps,
                                        gamescope_fps,
+                                       hdr_args,
                                        _app.cmd);
         }
       }
@@ -4642,8 +4677,8 @@ exec "$@"
     // with the value it had before either.
     restore_variables(_env, _frame_limit_restore);
     _frame_limit_restore.clear();
-    restore_variables(_env, _hdr_off_restore);
-    _hdr_off_restore.clear();
+    restore_variables(_env, _hdr_restore);
+    _hdr_restore.clear();
 
     if (std::exchange(_reopen_desktop_steam, false)) {
       std::vector<std::string> environment;

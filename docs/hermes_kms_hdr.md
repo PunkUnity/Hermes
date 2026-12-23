@@ -44,9 +44,11 @@ offer HDR. A new build uses automatic depth with HDR advertisement enabled.
 Local module options can override those defaults. The older EVDI backend
 provides SDR virtual displays.
 
-HDR for Gamescope inside an isolated session, with an optional Gamescope patch,
-was proposed in [#46](https://github.com/Open-Pantheon/Hermes/pull/46) and is not part
-of `main`.
+Gamescope asks for HDR when the client does, in an
+[isolated session](experimental-isolated-gamescope.md) and as a window on the
+desktop. On the desktop it takes effect when that window is on an output in HDR.
+Games present HDR through Gamescope's Vulkan layer, which has to be installed.
+Neither has been validated on a live HDR stream yet.
 
 The initial target is KDE/KWin with AMD VAAPI or NVIDIA NVENC and Hestia or Moonlight.
 HDR requires the actual GPU/driver encoder to support HEVC Main10 or AV1 ten-bit,

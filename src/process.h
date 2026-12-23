@@ -411,8 +411,8 @@ namespace proc {
     bool placebo {};
     /// What the frame limit replaced in _env: each variable and its value before, if it had one.
     std::vector<std::pair<std::string, std::optional<std::string>>> _frame_limit_restore;
-    /// The same for the variables that turn HDR off in the app.
-    std::vector<std::pair<std::string, std::optional<std::string>>> _hdr_off_restore;
+    /// The same for the variables that turn HDR on or off in the app.
+    std::vector<std::pair<std::string, std::optional<std::string>>> _hdr_restore;
     /// The app shut down the desktop's Steam to start its own; start it again when the app ends.
     bool _reopen_desktop_steam {};
     bool _desktop_steam_flatpak {};
