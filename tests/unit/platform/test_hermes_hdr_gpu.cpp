@@ -99,6 +99,130 @@ TEST(HermesHdrGpu, PaddedTenBitRgbToP010) {
   }
 }
 
+namespace {
+  double pq_from_nits(double nits) {
+    const double y = std::pow(nits / 10000, 2610.0 / 16384);
+    return std::pow((3424.0 / 4096 + 2413.0 / 128 * y) / (1 + 2392.0 / 128 * y), 2523.0 / 32);
+  }
+
+  double nits_from_pq(double pq) {
+    const double p = std::pow(pq, 32.0 / 2523);
+    return 10000 * std::pow(std::max(p - 3424.0 / 4096, 0.0) / (2413.0 / 128 - 2392.0 / 128 * p), 16384.0 / 2610);
+  }
+
+  /// PQ BT.2020 to sRGB-coded BT.709, rolled off from `source` nits (BT.2390).
+  std::array<double, 3> sdr_reference(const std::array<double, 3> &pq, double source) {
+    constexpr double white = 203;
+    const double r = nits_from_pq(pq[0]), g = nits_from_pq(pq[1]), b = nits_from_pq(pq[2]);
+    std::array<double, 3> light {
+      std::max(1.6605 * r - .5876 * g - .0728 * b, 0.0),
+      std::max(-.1246 * r + 1.1329 * g - .0083 * b, 0.0),
+      std::max(-.0182 * r - .1006 * g + 1.1187 * b, 0.0),
+    };
+    const double peak = std::max({light[0], light[1], light[2]});
+    const double source_pq = pq_from_nits(source), white_pq = pq_from_nits(white);
+    double scale = 1;
+    if (peak > 0 && source_pq > white_pq) {
+      const double level = std::min(pq_from_nits(std::min(peak, 10000.0)) / source_pq, 1.0);
+      const double top = white_pq / source_pq, knee = std::max(1.5 * top - .5, 0.0);
+      if (level > knee) {
+        const double t = (level - knee) / (1 - knee), t2 = t * t, t3 = t2 * t;
+        const double mapped = (2 * t3 - 3 * t2 + 1) * knee + (t3 - 2 * t2 + t) * (1 - knee) + (3 * t2 - 2 * t3) * top;
+        scale = nits_from_pq(mapped * source_pq) / peak;
+      }
+    }
+    for (auto &c : light) {
+      const double l = std::clamp(c * scale / white, 0.0, 1.0);
+      c = l <= .0031308 ? 12.92 * l : 1.055 * std::pow(l, 1 / 2.4) - .055;
+    }
+    return light;
+  }
+}  // namespace
+
+// Runs on Mesa's software renderer too, so it needs no GPU.
+TEST(SdrToneMap, ConversionMatchesTheReference) {
+  constexpr EGLenum platform_surfaceless = 0x31DD;
+  if (!eglGetPlatformDisplay && (!gladLoaderLoadEGL(EGL_NO_DISPLAY) || !eglGetPlatformDisplay)) {
+    GTEST_SKIP() << "No EGL library";
+  }
+  egl::display_t display {eglGetPlatformDisplay(platform_surfaceless, nullptr, nullptr)};
+  int major, minor;
+  if (!display || !eglInitialize(display.get(), &major, &minor)) {
+    GTEST_SKIP() << "No EGL display without a screen";
+  }
+  auto ctx = egl::make_ctx(display.get());
+  if (!ctx) {
+    GTEST_SKIP() << "No OpenGL context without a screen";
+  }
+
+  // Every grey, then colours, each in 2x2 blocks: one chroma sample.
+  constexpr int width = 2048, height = 8;
+  std::vector<uint32_t> input(width * height);
+  const auto rgb_at = [](int x, int y) -> std::array<unsigned, 3> {
+    const unsigned v = x / 2;
+    switch (y / 2) {
+      case 0:
+        return {v, v, v};
+      case 1:
+        return {v, 0, 0};
+      case 2:
+        return {v / 2, v, 1023 - v};
+      default:
+        return {0, v / 3, v};
+    }
+  };
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      const auto rgb = rgb_at(x, y);
+      input[y * width + x] = 0xc0000000U | rgb[2] | (rgb[1] << 10) | (rgb[0] << 20);
+    }
+  }
+  platf::img_t img;
+  img.width = width;
+  img.height = height;
+  img.pixel_pitch = 4;
+  img.row_pitch = width * 4;
+  img.data = reinterpret_cast<uint8_t *>(input.data());
+
+  // 0: no tone map, which must leave the conversion as it was.
+  for (const double source : {0.0, 203.0, 400.0, 1000.0, 4000.0}) {
+    auto target = egl::create_target(width, height, AV_PIX_FMT_NV12);
+    ASSERT_TRUE(target);
+    auto sws = egl::sws_t::make(width, height, width, height, AV_PIX_FMT_P010);
+    ASSERT_TRUE(sws);
+    ASSERT_EQ(sws->load_ram(img, DRM_FORMAT_XRGB2101010), 0);
+    sws->apply_colorspace({video::colorspace_e::rec709, false, 8});
+    if (source > 0) {
+      sws->apply_sdr_tone_map(source);
+    }
+    ASSERT_EQ(sws->convert((*target)->buf), 0);
+    for (int plane = 0; plane < 2; ++plane) {
+      const int rows = height / (plane + 1);
+      std::vector<uint8_t> output(width * rows);
+      gl::ctx.PixelStorei(GL_PACK_ALIGNMENT, 1);
+      gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, (*target)->buf[plane]);
+      gl::ctx.ReadBuffer(GL_COLOR_ATTACHMENT0 + plane);
+      gl::ctx.ReadPixels(0, 0, width / (plane + 1), rows, plane ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, output.data());
+      ASSERT_EQ(gl::ctx.GetError(), GL_NO_ERROR);
+      for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < width; ++x) {
+          const auto code = rgb_at(plane ? x / 2 * 2 : x, y * (plane + 1));
+          std::array<double, 3> rgb {code[0] / 1023.0, code[1] / 1023.0, code[2] / 1023.0};
+          if (source > 0) {
+            rgb = sdr_reference(rgb, source);
+          }
+          const double luma = .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+          const double value = !plane ? 16 + 219 * luma :
+                                        128 + 224 * ((x % 2) ? (rgb[0] - luma) / (2 * (1 - .2126)) : (rgb[2] - luma) / (2 * (1 - .0722)));
+          const int expected = std::clamp(static_cast<int>(std::floor(value + .5)), 0, 255);
+          ASSERT_LE(std::abs(output[y * width + x] - expected), 1)
+            << "source " << source << " plane " << plane << " at " << x << ',' << y;
+        }
+      }
+    }
+  }
+}
+
 #ifdef HERMES_BUILD_CUDA
   #include <src/platform/linux/cuda.h>
 extern "C" {

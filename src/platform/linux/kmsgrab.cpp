@@ -1444,10 +1444,6 @@ namespace platf {
         }
       }
 
-      bool requires_hdr_for_hdr_output() const override {
-        return true;
-      }
-
       bool get_hdr_metadata(SS_HDR_METADATA &metadata) {
         // This performs all the metadata validation
         if (!is_hdr()) {
@@ -2558,7 +2554,8 @@ namespace platf {
           BOOST_LOG(error) << "Hermes-KMS: cannot acquire initial colour state: " << strerror(errno);
           return -1;
         }
-        if (source_color.pq() && !config.dynamicRange && !config.encoder_probe) {
+        // VA-API, NVENC through OpenGL and PyroWave tone-map for an SDR client.
+        if (source_color.pq() && !config.dynamicRange && !config.encoder_probe && mem_type == mem_type_e::vulkan) {
           BOOST_LOG(error) << "Hermes-KMS output is HDR but the client requested SDR. Disable HDR on this KDE output or enable HDR in the client.";
           return -1;
         }

@@ -662,8 +662,9 @@ before capture. AMD uses VAAPI and NVIDIA uses NVENC. See [Hermes-KMS HDR10](her
 
   * HDR must be activated in the host OS, which may require an HDR-capable display or EDID emulator dongle
     connected to your host PC.
-  * Enable HDR in Hestia or your compatible client, otherwise the stream will be SDR
-    (and probably overexposed if your host is HDR).
+  * Enable HDR in Hestia or your compatible client, otherwise the stream will be SDR.
+    Hermes converts an HDR monitor to SDR on the GPU with VA-API, NVENC and PyroWave. With software encoding the
+    colours look washed out, and Vulkan Video refuses: turn HDR off on the host for those.
   * A good HDR experience relies on proper HDR display calibration both in the OS and in game. HDR calibration can
     differ significantly between client and host displays.
   * You may also need to tune the brightness slider or HDR calibration options in game to the different HDR brightness

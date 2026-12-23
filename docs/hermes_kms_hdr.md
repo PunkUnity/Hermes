@@ -55,9 +55,16 @@ Maxwell can remain an SDR target, but does not provide HEVC ten-bit encoding.
 Use runtime encoder capability probing rather than accepting an architecture
 name as proof. See the [NVIDIA support matrix](https://developer.nvidia.com/video-encode-decode-support-matrix).
 
-If the output is PQ but the client requests SDR, capture fails with an actionable
-message instead of labelling PQ samples as SDR. Disable HDR on that virtual
-output or enable HDR in the client. Tone mapping is not implemented here.
+If the output is PQ but the client requests SDR, VA-API and PyroWave on the GPU
+tone-map each frame to BT.709 SDR as they convert it, so an HDR and an SDR client
+can share one display. The brightest light the output reports becomes SDR white,
+with 203 cd/m² (BT.2408) as the reference.
+
+Vulkan Video and the CPU-copy path of NVIDIA hosts (NVENC and PyroWave) cannot do
+this yet. There, a stream started by an SDR client fails with a message. An SDR
+client that joins a running HDR stream is refused by Vulkan Video; with NVENC it
+gets washed-out colours and the log says so. Disable HDR on that virtual output or
+enable HDR in the client.
 BT.2020 SDR input is also rejected until its matching conversion is supported.
 The new CUDA upload converter supports NV12 and P010, not YUV 4:4:4.
 
@@ -127,8 +134,8 @@ being refused.
 
 Encoder capability probes use synthetic images, including SDR/H.264 probes on
 an HDR output. Their internal probe-only display cannot enter real capture.
-Actual SDR sessions still reject PQ input if the compositor fails to switch;
-this does not add tone mapping or relabel PQ pixels as SDR.
+If the compositor fails to switch, an actual SDR session is tone-mapped or
+refused as described above.
 
 See [the performance investigation](hdr-performance.md) for real-session feedback
 and the remaining latency/recovery issue.

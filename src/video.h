@@ -456,6 +456,9 @@ namespace video {
 
   bool validate_encoder(encoder_t &encoder, bool expect_failure);
 
+  /// The device that turns this display's frames into what the client asked for.
+  std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config);
+
   /**
    * @brief Whether the host has a display to capture without creating one.
    *

@@ -344,7 +344,8 @@ namespace pyrowave {
                       << " on the GPU into "sv << (linear ? "linear"sv : "tiled"sv) << (ten_bit ? " 10-bit "sv : " "sv) << frame->width << 'x'
                       << frame->height << " planes (modifier "sv << util::hex(luma.modifier).to_string_view() << ')';
 
-      auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, ten_bit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12);
+      // PQ needs 10 bits on its way to the tone map.
+      auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, ten_bit || sdr_tone_map_peak_nits > 0 ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12);
       if (!sws_opt) {
         return -1;
       }
@@ -352,8 +353,16 @@ namespace pyrowave {
       return 0;
     }
 
+    bool enable_sdr_tone_map(float source_peak_nits) override {
+      sdr_tone_map_peak_nits = source_peak_nits;
+      return true;
+    }
+
     void apply_colorspace() override {
       sws.apply_colorspace(colorspace);
+      if (sdr_tone_map_peak_nits > 0) {
+        sws.apply_sdr_tone_map(sdr_tone_map_peak_nits);
+      }
     }
 
     int convert(platf::img_t &img) override {
@@ -550,6 +559,7 @@ namespace pyrowave {
 
     std::unique_ptr<AVFrame, av_frame_deleter_t> owned_frame;
     egl::sws_t sws;
+    float sdr_tone_map_peak_nits {};  ///< 0 without a tone map.
     egl::nv12_t nv12;
     egl::rgb_t rgb;
     std::uint64_t sequence {};

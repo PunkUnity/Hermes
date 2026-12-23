@@ -28,6 +28,15 @@ namespace video {
     return colorspace.colorspace == colorspace_e::bt2020;
   }
 
+  bool needs_sdr_tone_map(bool hdr_display, const sunshine_colorspace_t &colorspace) {
+    return hdr_display && !colorspace_is_hdr(colorspace);
+  }
+
+  float sdr_tone_map_peak(unsigned max_display_nits, unsigned max_content_nits) {
+    const auto peak = max_display_nits > max_content_nits ? max_display_nits : max_content_nits;
+    return peak == 0 || peak > 10000 ? 1000.0f : static_cast<float>(peak);
+  }
+
   sunshine_colorspace_t colorspace_from_client_config(const config_t &config, bool hdr_display) {
     sunshine_colorspace_t colorspace;
 

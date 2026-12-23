@@ -489,7 +489,8 @@ namespace cuda {
         return -1;
       }
 
-      auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, sw_format);
+      // PQ needs 10 bits on its way to the tone map.
+      auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, sdr_tone_map_peak_nits > 0 ? AV_PIX_FMT_P010 : sw_format);
       if (!sws_opt) {
         return -1;
       }
@@ -575,11 +576,16 @@ namespace cuda {
       return 0;
     }
 
-    /**
-     * @brief Configures shader parameters for the specified colorspace.
-     */
+    bool enable_sdr_tone_map(float source_peak_nits) override {
+      sdr_tone_map_peak_nits = source_peak_nits;
+      return true;
+    }
+
     void apply_colorspace() override {
       sws.apply_colorspace(colorspace);
+      if (sdr_tone_map_peak_nits > 0) {
+        sws.apply_sdr_tone_map(sdr_tone_map_peak_nits);
+      }
     }
 
     file_t file;
@@ -594,6 +600,7 @@ namespace cuda {
     egl::sws_t sws;
     egl::nv12_t nv12;
     AVPixelFormat sw_format;
+    float sdr_tone_map_peak_nits {};  ///< 0 without a tone map.
 
     int width, height;
 

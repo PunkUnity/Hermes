@@ -135,6 +135,100 @@ TEST(PyroWaveFrameBudget, SurvivesAMissingFrameRateOrBitrate) {
   EXPECT_EQ(video::pyrowave_frame_budget(pyrowave_config(1280, 720, 0, 0)), 16u * 1024u);
 }
 
+TEST(SdrToneMap, OnlyForAnSdrStreamOfAnHdrDisplay) {
+  using enum video::colorspace_e;
+  EXPECT_TRUE(video::needs_sdr_tone_map(true, {rec709, false, 8}));
+  EXPECT_TRUE(video::needs_sdr_tone_map(true, {rec601, true, 8}));
+  EXPECT_FALSE(video::needs_sdr_tone_map(true, {bt2020, false, 10}));
+  EXPECT_FALSE(video::needs_sdr_tone_map(false, {rec709, false, 8}));
+  EXPECT_FALSE(video::needs_sdr_tone_map(false, {rec709, false, 10}));
+}
+
+namespace {
+  struct tone_map_device_t: platf::avcodec_encode_device_t {
+    bool supported {true};
+    std::vector<float> *peaks {};
+
+    bool enable_sdr_tone_map(float source_peak_nits) override {
+      peaks->push_back(source_peak_nits);
+      return supported;
+    }
+  };
+
+  struct hdr_display_t: platf::display_t {
+    bool hdr {true};
+    bool supported {true};
+    std::vector<float> peaks;
+
+    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, bool *) override {
+      return platf::capture_e::error;
+    }
+
+    std::shared_ptr<platf::img_t> alloc_img() override {
+      return nullptr;
+    }
+
+    int dummy_img(platf::img_t *) override {
+      return -1;
+    }
+
+    bool is_hdr() override {
+      return hdr;
+    }
+
+    bool get_hdr_metadata(SS_HDR_METADATA &metadata) override {
+      metadata = {};
+      metadata.maxDisplayLuminance = 600;
+      return hdr;
+    }
+
+    std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e) override {
+      auto device = std::make_unique<tone_map_device_t>();
+      device->supported = supported;
+      device->peaks = &peaks;
+      return device;
+    }
+  };
+
+  video::config_t stream_config(int dynamic_range) {
+    video::config_t config {};
+    config.encoderCscMode = 1 << 1;  // Rec. 709
+    config.dynamicRange = dynamic_range;
+    return config;
+  }
+}  // namespace
+
+TEST(SdrToneMap, EachClientGetsWhatItAskedForFromOneHdrDisplay) {
+  hdr_display_t display;
+  ASSERT_TRUE(video::make_encode_device(display, video::software, stream_config(1)));
+  EXPECT_TRUE(display.peaks.empty());
+  const auto sdr = video::make_encode_device(display, video::software, stream_config(0));
+  ASSERT_TRUE(sdr);
+  EXPECT_FALSE(video::colorspace_is_hdr(sdr->colorspace));
+  EXPECT_EQ(display.peaks, std::vector<float> {600});
+}
+
+TEST(SdrToneMap, SdrDisplaysAreLeftAlone) {
+  hdr_display_t display;
+  display.hdr = false;
+  ASSERT_TRUE(video::make_encode_device(display, video::software, stream_config(0)));
+  EXPECT_TRUE(display.peaks.empty());
+}
+
+// Refusing here would end the stream when HDR is turned on during it.
+TEST(SdrToneMap, AnEncoderThatCannotConvertStillStreams) {
+  hdr_display_t display;
+  display.supported = false;
+  EXPECT_TRUE(video::make_encode_device(display, video::software, stream_config(0)));
+}
+
+TEST(SdrToneMap, PeakIsTheBrighterValueOrAFallback) {
+  EXPECT_EQ(video::sdr_tone_map_peak(600, 400), 600);
+  EXPECT_EQ(video::sdr_tone_map_peak(600, 1500), 1500);
+  EXPECT_EQ(video::sdr_tone_map_peak(0, 0), 1000);
+  EXPECT_EQ(video::sdr_tone_map_peak(20000, 0), 1000);
+}
+
 /**
  * A client can request HDR before the virtual display is configured. The
  * readiness test must follow the display's actual color mode, not blindly

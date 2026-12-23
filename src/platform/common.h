@@ -402,6 +402,13 @@ namespace platf {
   struct encode_device_t {
     virtual bool enable_game_hdr_mapping(std::uint16_t, std::uint16_t) { return false; }
     std::uint16_t game_hdr_output_peak_nits {};
+
+    /**
+     * @brief Show PQ frames to an SDR client in SDR. Called before the encoder's frame is set.
+     * @param source_peak_nits The brightest light the captured output shows.
+     * @return false when this device cannot convert them.
+     */
+    virtual bool enable_sdr_tone_map(float source_peak_nits) { return false; }
     virtual ~encode_device_t() = default;
 
     /**
@@ -542,17 +549,6 @@ namespace platf {
     }
 
     virtual bool is_hdr() {
-      return false;
-    }
-
-    /**
-     * @brief Whether this capture backend requires an HDR encoder when the display is in HDR mode.
-     *
-     * Capture backends that cannot downconvert or tone-map an HDR/PQ scanout to SDR (such as
-     * KMS grab and Hermes-KMS) return true. Backends that can deliver an SDR frame
-     * from an HDR desktop return false.
-     */
-    virtual bool requires_hdr_for_hdr_output() const {
       return false;
     }
 

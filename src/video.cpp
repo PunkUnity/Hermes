@@ -3006,10 +3006,33 @@ namespace video {
   }
 #endif
 
+  /**
+   * An SDR client can meet a PQ capture: a physical monitor in HDR mode, or a
+   * shared display that another client set to HDR. Each client has its own
+   * encode device, so each gets the picture it asked for.
+   */
+  static void tone_map_for_sdr_client(platf::display_t &disp, platf::encode_device_t &device, const encoder_t &encoder, const config_t &config) {
+    SS_HDR_METADATA metadata {};
+    const bool known = disp.get_hdr_metadata(metadata);
+    const auto peak = sdr_tone_map_peak(known ? metadata.maxDisplayLuminance : 0, known ? metadata.maxContentLightLevel : 0);
+    const bool converts = device.enable_sdr_tone_map(peak);
+    if (config.encoder_probe) {
+      return;
+    }
+    if (converts) {
+      BOOST_LOG(info) << "Tone mapping the HDR display ("sv << peak << " nits) to SDR for this client"sv;
+    } else if (encoder.name != vulkan.name || config.videoFormat == PYROWAVE_VIDEO_FORMAT) {
+      // Vulkan Video refuses such a stream, and says why.
+      BOOST_LOG(warning) << "The display is in HDR, the client asked for SDR and this encoder cannot convert it: "
+                            "colours will look washed out. Turn HDR on in the client, or off on the host."sv;
+    }
+  }
+
   std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config) {
     std::unique_ptr<platf::encode_device_t> result;
 
-    auto colorspace = colorspace_from_client_config(config, disp.is_hdr());
+    const bool display_hdr = disp.is_hdr();
+    auto colorspace = colorspace_from_client_config(config, display_hdr);
 
     platf::pix_fmt_e pix_fmt;
     if (config.chromaSamplingType == 1) {
@@ -3072,6 +3095,10 @@ namespace video {
 
     if (result) {
       result->colorspace = colorspace;
+      // Before the encoder's frame is set, which decides the textures.
+      if (needs_sdr_tone_map(display_hdr, colorspace)) {
+        tone_map_for_sdr_client(disp, *result, encoder, config);
+      }
     }
 
     return result;
@@ -4061,8 +4088,8 @@ namespace video {
     result.capture = label;
 
     // First open a probe-only display to learn the effective output mode;
-    // virtual displays may legitimately fall back to SDR despite an HDR request,
-    // and standard Moonlight clients do not pass hdrMode on HTTP /launch.
+    // virtual displays may legitimately fall back to SDR despite an HDR request.
+    // An SDR request is checked in SDR on an HDR output too, tone-mapped.
     config_t config = stream;
     config.width = 1920;
     config.height = 1080;
@@ -4084,8 +4111,7 @@ namespace video {
     }
 
     const bool display_hdr = disp->is_hdr();
-    const bool requires_hdr = disp->requires_hdr_for_hdr_output();
-    const bool validate_hdr = stream.dynamicRange || (display_hdr && requires_hdr);
+    const bool validate_hdr = stream.dynamicRange;
     if (validate_hdr) {
       const auto mode = choose_capture_readiness_mode(
         true, display_hdr,
@@ -4108,8 +4134,10 @@ namespace video {
     disp.reset();
     disp = platf::display(encoder.platform_formats->dev_type, name, config);
     if (!disp) {
-      failure = "Capture could not open " + label +
-                (validate_hdr && display_hdr ? " in HDR mode" : "");
+      failure = display_hdr && !validate_hdr ?
+                  "The display is in HDR and encoder [" + std::string {encoder.name} +
+                    "] cannot stream it in SDR. Turn HDR on in the client, or off on the host" :
+                  "Capture could not open " + label + (display_hdr ? " in HDR mode" : "");
       return capture_readiness_status_e::failed;
     }
     if (disp->is_hdr() != display_hdr) {
@@ -4144,9 +4172,10 @@ namespace video {
       bool frame_not_ready = false;
       config.videoFormat = preferred_format;
       readiness = check_capture_frame(*disp, encoder, config, frame, stream.dynamicRange, label, failure, result, frame_not_ready);
-      if (!frame_not_ready && &encoder == &vulkan && readiness == capture_readiness_status_e::failed) {
+      if (!frame_not_ready && readiness == capture_readiness_status_e::failed) {
         // The requested display mode can exceed an individual codec's usable
-        // limits even when the adapter passed the general codec probe. Try the
+        // limits (H.264 often stops at 4096 pixels) even when the adapter
+        // passed the general codec probe. Try the
         // other advertised codecs at the same color depth on this scanout.
         for (const auto format : {1, 2}) {
           const auto &codec = format == 1 ? encoder.hevc : encoder.av1;
