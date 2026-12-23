@@ -26,6 +26,10 @@ namespace input {
 
   void print(void *input);
   void reset(std::shared_ptr<input_t> &input);
+
+  /// Release the keys and mouse buttons a stream holds. The stream goes on.
+  void release_held(std::shared_ptr<input_t> &input);
+
   void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const crypto::PERM& permission);
 
 #ifdef HERMES_BUILD_WEBTRANSPORT

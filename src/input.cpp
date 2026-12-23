@@ -523,6 +523,18 @@ namespace input {
     }
   }
 
+  /**
+   * @brief Send a left button release that is still delayed now.
+   */
+  void finish_left_release(input_t &input) {
+    if (input.mouse_left_button_timeout > DISABLE_LEFT_BUTTON_DELAY) {
+      if (task_pool.cancel(input.mouse_left_button_timeout)) {
+        platf::button_mouse(*input.platform_input, BUTTON_LEFT, true);
+      }
+      input.mouse_left_button_timeout = ENABLE_LEFT_BUTTON_DELAY;
+    }
+  }
+
   void passthrough(std::shared_ptr<input_t> &input, PNV_REL_MOUSE_MOVE_PACKET packet) {
     if (!config::input.mouse) {
       return;
@@ -542,6 +554,8 @@ namespace input {
       input->wake_wiggle_left = 0;
     }
 
+    // The next line forgets a delayed release, so send it first.
+    finish_left_release(*input);
     input->mouse_left_button_timeout = DISABLE_LEFT_BUTTON_DELAY;
     platf::move_mouse(*input->platform_input, dx, dy);
   }
@@ -665,7 +679,16 @@ namespace input {
       }
 
       input->mouse_press[button] = !release;
+    } else if (release) {
+      // No stream can hold a button that is not tracked.
+      return;
     }
+
+    // Without this, the OS sees one long press instead of two clicks.
+    if (button == BUTTON_LEFT && !release) {
+      finish_left_release(*input);
+    }
+
     /**
      * When Moonlight sends mouse input through absolute coordinates,
      * it's possible that BUTTON_RIGHT is pressed down immediately after releasing BUTTON_LEFT.
@@ -1875,11 +1898,6 @@ namespace input {
    * @param input_data The input message.
    */
   void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data, const crypto::PERM& permission) {
-    // No input permissions at all
-    if (!(permission & crypto::PERM::_all_inputs)) {
-      return;
-    }
-
     // Everything after this reads the packet as the structure its magic
     // names, and batching writes into it, so its sizes are checked first.
     NV_INPUT_HEADER header {};
@@ -1893,11 +1911,15 @@ namespace input {
       return;
     }
 
-    // Have some input permission
-    // Otherwise have all input permission
+    // At least one input permission is missing
     if ((permission & crypto::PERM::_all_inputs) != crypto::PERM::_all_inputs) {
       // Check permission
       switch (util::endian::little(header.magic)) {
+        case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
+        case KEY_UP_EVENT_MAGIC:
+          // The permission may have been revoked while the key or button was
+          // down. A release does nothing unless this stream holds it.
+          break;
         case MULTI_CONTROLLER_MAGIC_GEN5:
         case SS_CONTROLLER_ARRIVAL_MAGIC:
         case SS_CONTROLLER_TOUCH_MAGIC:
@@ -1911,7 +1933,6 @@ namespace input {
         case MOUSE_MOVE_REL_MAGIC_GEN5:
         case MOUSE_MOVE_ABS_MAGIC:
         case MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5:
-        case MOUSE_BUTTON_UP_EVENT_MAGIC_GEN5:
         case SCROLL_MAGIC_GEN5:
         case SS_HSCROLL_MAGIC:
           if (!(permission & crypto::PERM::input_mouse)) {
@@ -1920,7 +1941,6 @@ namespace input {
             break;
           }
         case KEY_DOWN_EVENT_MAGIC:
-        case KEY_UP_EVENT_MAGIC:
         case UTF8_TEXT_EVENT_MAGIC:
           if (!(permission & crypto::PERM::input_kbd)) {
             return;
@@ -1952,30 +1972,44 @@ namespace input {
     task_pool.push(passthrough_next_message, input);
   }
 
-  void reset(std::shared_ptr<input_t> &input) {
-    task_pool.cancel(input->key_press_repeat_id);
-    task_pool.cancel(input->mouse_left_button_timeout);
+  void release_keys_and_buttons(input_t &input) {
+    for (int x = 0; x < input.mouse_press.size(); ++x) {
+      if (input.mouse_press[x]) {
+        platf::button_mouse(*input.platform_input, x, true);
+        input.mouse_press[x] = false;
+      }
+    }
 
+    for (auto &kp : input.key_press) {
+      if (!kp.second) {
+        // already released
+        continue;
+      }
+      platf::keyboard_update(*input.platform_input, map_keycode(vk_from_kpid(kp.first) & 0x00FF), true, flags_from_kpid(kp.first));
+      kp.second = false;
+    }
+    input.shortcutFlags = 0;
+  }
+
+  void release_held(std::shared_ptr<input_t> &input) {
+    // left_alt_pressed and right_alt_pressed follow the client's keyboard, not
+    // the host's, so they stay: the client may be back with Alt still down.
+    task_pool.push([input]() {
+      release_keys_and_buttons(*input);
+    });
+  }
+
+  void reset(std::shared_ptr<input_t> &input) {
     // Ensure input is synchronous, by using the task_pool
     task_pool.push([input]() {
 #ifdef HERMES_BUILD_WEBTRANSPORT
       release_webtransport_gamepad(*input);
 #endif
-      for (int x = 0; x < input->mouse_press.size(); ++x) {
-        if (input->mouse_press[x]) {
-          platf::button_mouse(*input->platform_input, x, true);
-          input->mouse_press[x] = false;
-        }
-      }
-
-      for (auto &kp : input->key_press) {
-        if (!kp.second) {
-          // already released
-          continue;
-        }
-        platf::keyboard_update(*input->platform_input, map_keycode(vk_from_kpid(kp.first) & 0x00FF), true, flags_from_kpid(kp.first));
-        input->key_press[kp.first] = false;
-      }
+      // The timer ids belong to this thread. Input queued before the reset may
+      // have set new ones, so they are read here and not by the caller.
+      task_pool.cancel(input->key_press_repeat_id);
+      finish_left_release(*input);
+      release_keys_and_buttons(*input);
 
       for (auto &gamepad : input->gamepads) {
         if (gamepad.back_timeout_id) {
@@ -1992,7 +2026,6 @@ namespace input {
       const auto &port = input->touch_port.device_port;
       platf::touch_update(input->client_context.get(), port, {.eventType = LI_TOUCH_EVENT_CANCEL_ALL});
       platf::pen_update(input->client_context.get(), port, {.eventType = LI_TOUCH_EVENT_CANCEL_ALL});
-      input->shortcutFlags = 0;
       input->left_alt_pressed = false;
       input->right_alt_pressed = false;
       input->key_press_repeat_id = nullptr;
