@@ -2894,7 +2894,8 @@ namespace platf {
           BOOST_LOG(error) << "Hermes-KMS: cannot acquire initial colour state: " << strerror(errno);
           return -1;
         }
-        if (source_color.pq() && !config.dynamicRange && !config.encoder_probe) {
+        // NVENC's converter and PyroWave's on the GPU turn PQ into SDR for such a client.
+        if (source_color.pq() && !config.dynamicRange && !config.encoder_probe && mem_type != mem_type_e::cuda) {
           BOOST_LOG(error) << "Hermes-KMS output is HDR but the client requested SDR. Disable HDR on this KDE output or enable HDR in the client.";
           return -1;
         }
@@ -2974,7 +2975,12 @@ namespace platf {
         // The route NVIDIA hosts take: their EGL import of Hermes-KMS buffers
         // is unreliable, so the frame arrives here by CPU copy and is
         // uploaded to a real GPU for conversion.
-        return pyrowave::make_ram_encode_device(width, height, source_fourcc);
+        auto device = pyrowave::make_ram_encode_device(width, height, source_fourcc);
+        if (source_color.pq() && !probe_only && !dynamic_cast<pyrowave::gpu_encode_device_t *>(device.get())) {
+          BOOST_LOG(error) << "Hermes-KMS output is HDR and no GPU can convert it for PyroWave. Disable HDR on this output or use another codec."sv;
+          return nullptr;
+        }
+        return device;
       }
 #endif
 

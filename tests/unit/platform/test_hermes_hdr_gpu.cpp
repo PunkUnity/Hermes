@@ -3,6 +3,7 @@
  * @brief Opt-in tests of the real RAM upload and P010 conversion implementation.
  */
 #include "../../tests_common.h"
+#include "sdr_tone_map_reference.h"
 
 #include <array>
 #include <cmath>
@@ -99,46 +100,6 @@ TEST(HermesHdrGpu, PaddedTenBitRgbToP010) {
   }
 }
 
-namespace {
-  double pq_from_nits(double nits) {
-    const double y = std::pow(nits / 10000, 2610.0 / 16384);
-    return std::pow((3424.0 / 4096 + 2413.0 / 128 * y) / (1 + 2392.0 / 128 * y), 2523.0 / 32);
-  }
-
-  double nits_from_pq(double pq) {
-    const double p = std::pow(pq, 32.0 / 2523);
-    return 10000 * std::pow(std::max(p - 3424.0 / 4096, 0.0) / (2413.0 / 128 - 2392.0 / 128 * p), 16384.0 / 2610);
-  }
-
-  /// PQ BT.2020 to sRGB-coded BT.709, rolled off from `source` nits (BT.2390).
-  std::array<double, 3> sdr_reference(const std::array<double, 3> &pq, double source) {
-    constexpr double white = 203;
-    const double r = nits_from_pq(pq[0]), g = nits_from_pq(pq[1]), b = nits_from_pq(pq[2]);
-    std::array<double, 3> light {
-      std::max(1.6605 * r - .5876 * g - .0728 * b, 0.0),
-      std::max(-.1246 * r + 1.1329 * g - .0083 * b, 0.0),
-      std::max(-.0182 * r - .1006 * g + 1.1187 * b, 0.0),
-    };
-    const double peak = std::max({light[0], light[1], light[2]});
-    const double source_pq = pq_from_nits(source), white_pq = pq_from_nits(white);
-    double scale = 1;
-    if (peak > 0 && source_pq > white_pq) {
-      const double level = std::min(pq_from_nits(std::min(peak, 10000.0)) / source_pq, 1.0);
-      const double top = white_pq / source_pq, knee = std::max(1.5 * top - .5, 0.0);
-      if (level > knee) {
-        const double t = (level - knee) / (1 - knee), t2 = t * t, t3 = t2 * t;
-        const double mapped = (2 * t3 - 3 * t2 + 1) * knee + (t3 - 2 * t2 + t) * (1 - knee) + (3 * t2 - 2 * t3) * top;
-        scale = nits_from_pq(mapped * source_pq) / peak;
-      }
-    }
-    for (auto &c : light) {
-      const double l = std::clamp(c * scale / white, 0.0, 1.0);
-      c = l <= .0031308 ? 12.92 * l : 1.055 * std::pow(l, 1 / 2.4) - .055;
-    }
-    return light;
-  }
-}  // namespace
-
 // Runs on Mesa's software renderer too, so it needs no GPU.
 TEST(SdrToneMap, ConversionMatchesTheReference) {
   constexpr EGLenum platform_surfaceless = 0x31DD;
@@ -228,6 +189,64 @@ TEST(SdrToneMap, ConversionMatchesTheReference) {
 extern "C" {
   #include <libavcodec/avcodec.h>
   #include <libavutil/mastering_display_metadata.h>
+}
+
+TEST(HermesHdrCuda, SdrClientGetsAToneMappedPicture) {
+  if (!std::getenv("HERMES_HDR_TEST_CUDA")) {
+    GTEST_SKIP() << "Set HERMES_HDR_TEST_CUDA=1 for synthetic CUDA/NVENC HDR testing on CUDA device 0";
+  }
+  constexpr int width = 256, height = 64;
+  constexpr float source = 1000;
+  // KWin can scan PQ out in 8 bits too.
+  for (const auto layout : {cuda::pixel::layout_e::rgb10, cuda::pixel::layout_e::bgra8}) {
+    const bool ten_bit = layout == cuda::pixel::layout_e::rgb10;
+    auto converter = cuda::make_avcodec_encode_device(width, height, false, layout);
+    ASSERT_TRUE(converter);
+    ASSERT_TRUE(converter->enable_sdr_tone_map(source));
+    const auto unref = [](AVBufferRef *p) {
+      av_buffer_unref(&p);
+    };
+    AVBufferRef *raw_device = nullptr;
+    ASSERT_EQ(av_hwdevice_ctx_create(&raw_device, AV_HWDEVICE_TYPE_CUDA, "0", nullptr, 1 /* primary context */), 0);
+    std::unique_ptr<AVBufferRef, decltype(unref)> device {raw_device, unref};
+    std::unique_ptr<AVBufferRef, decltype(unref)> frames {av_hwframe_ctx_alloc(device.get()), unref};
+    ASSERT_TRUE(frames);
+    auto *frame_ctx = reinterpret_cast<AVHWFramesContext *>(frames->data);
+    frame_ctx->format = AV_PIX_FMT_CUDA;
+    frame_ctx->sw_format = AV_PIX_FMT_NV12;
+    frame_ctx->width = width;
+    frame_ctx->height = height;
+    ASSERT_EQ(av_hwframe_ctx_init(frames.get()), 0);
+    frame_t frame {av_frame_alloc()};
+    ASSERT_TRUE(frame);
+    frame->width = width;
+    frame->height = height;
+    frame->format = AV_PIX_FMT_CUDA;
+    ASSERT_EQ(converter->set_frame(frame.release(), frames.get()), 0);
+    converter->colorspace = {video::colorspace_e::rec709, false, 8};
+    converter->apply_colorspace();
+
+    std::vector<uint32_t> pixels(width * height);
+    for (int i = 0; i < width * height; ++i) {
+      const uint32_t v = i % width;
+      pixels[i] = ten_bit ? v * 4 * 0x100401U : v * 0x10101U;
+    }
+    platf::img_t image;
+    image.width = width;
+    image.height = height;
+    image.pixel_pitch = 4;
+    image.row_pitch = width * 4;
+    image.data = reinterpret_cast<uint8_t *>(pixels.data());
+    ASSERT_EQ(converter->convert(image), 0);
+    frame_t cpu {av_frame_alloc()};
+    ASSERT_TRUE(cpu);
+    ASSERT_EQ(av_hwframe_transfer_data(cpu.get(), converter->frame, 0), 0);
+    for (int x = 0; x < width; ++x) {
+      const double pq = ten_bit ? x * 4 / 1023.0 : x / 255.0;
+      EXPECT_NEAR(cpu->data[0][x], 16 + 219 * sdr_reference({pq, pq, pq}, source)[0], 1.5) << "at " << x;
+      EXPECT_NEAR(cpu->data[1][x], 128, 1) << "at " << x;
+    }
+  }
 }
 
 TEST(HermesHdrCuda, CpuUploadToCudaAndNvencMain10) {

@@ -22,6 +22,7 @@ extern "C" {
 
 // local includes
 #include "cuda.h"
+#include "game_hdr_glsl.h"
 #include "graphics.h"
 #include "misc.h"
 #include "src/logging.h"
@@ -282,11 +283,19 @@ namespace cuda {
       }
 
       sws = std::move(*sws_opt);
+      if (sdr_tone_map_peak_nits > 0 && sws.apply_sdr_tone_map(pixel::make_tone_map(sdr_tone_map_peak_nits, egl::sdr_white_nits))) {
+        return -1;
+      }
 
       linear_interpolation = width != frame->width || height != frame->height;
       sws.linear = linear_interpolation;
 
       return 0;
+    }
+
+    bool enable_sdr_tone_map(float source_peak_nits) override {
+      sdr_tone_map_peak_nits = source_peak_nits;
+      return true;
     }
 
     void apply_colorspace() override {
@@ -331,6 +340,8 @@ namespace cuda {
 
     /// Channel layout of the frames this device converts.
     pixel::layout_e layout {pixel::layout_e::bgra8};
+
+    float sdr_tone_map_peak_nits {};  ///< 0 without a tone map.
 
     sws_t sws;
   };
