@@ -229,7 +229,7 @@ namespace platf::vulkan {
       result = vkAllocateDescriptorSets(vk.act_dev, &set_allocate, &descriptors);
       if (result != VK_SUCCESS) return result;
 
-      const VkPushConstantRange range {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(float) * 12};
+      const VkPushConstantRange range {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(shader_constants_t)};
       VkPipelineLayoutCreateInfo layout_info {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
       layout_info.setLayoutCount = 1;
       layout_info.pSetLayouts = &set_layout;
@@ -520,7 +520,7 @@ namespace platf::vulkan {
       return result;
     }
 
-    void record_conversion(const imported_image_t &input, const std::array<float, 12> &matrix) const {
+    void record_conversion(const imported_image_t &input, const shader_constants_t &constants) const {
       const VkDescriptorImageInfo sample {sampler, input.view, VK_IMAGE_LAYOUT_GENERAL};
       const VkDescriptorBufferInfo storage {planes, 0, VK_WHOLE_SIZE};
       VkWriteDescriptorSet writes[2] {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
@@ -545,7 +545,7 @@ namespace platf::vulkan {
                            0, 0, nullptr, 0, nullptr, 1, &acquire);
       vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
       vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout, 0, 1, &descriptors, 0, nullptr);
-      vkCmdPushConstants(commands, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(matrix), matrix.data());
+      vkCmdPushConstants(commands, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
       const auto block_width = ten_bit ? 16u : 32u;
       vkCmdDispatch(commands, (width + block_width - 1) / block_width, (height + 15) / 16, 1);
 
@@ -598,7 +598,7 @@ namespace platf::vulkan {
       return result;
     }
 
-    VkResult write(AVFrame &frame, const scanout_t *source, const std::array<float, 12> &matrix, bool full_range) {
+    VkResult write(AVFrame &frame, const scanout_t *source, const shader_constants_t &constants, bool full_range) {
       auto &target = *reinterpret_cast<AVVkFrame *>(frame.data[0]);
       const VkFormat expected = ten_bit ? VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 :
                                           VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
@@ -635,7 +635,7 @@ namespace platf::vulkan {
       if (result != VK_SUCCESS) return result;
 
       if (source) {
-        record_conversion(input, matrix);
+        record_conversion(input, constants);
       } else {
         const std::uint32_t black = full_range ? 0 : (ten_bit ? 0x10001000u : 0x10101010u);
         const std::uint32_t neutral = ten_bit ? 0x80008000u : 0x80808080u;
@@ -730,8 +730,8 @@ namespace platf::vulkan {
     return state->init();
   }
 
-  VkResult rgb_input_t::write(AVFrame &frame, const scanout_t *source, const std::array<float, 12> &matrix, bool full_range) {
-    return state->write(frame, source, matrix, full_range);
+  VkResult rgb_input_t::write(AVFrame &frame, const scanout_t *source, const shader_constants_t &constants, bool full_range) {
+    return state->write(frame, source, constants, full_range);
   }
 
   bool rgb_input_t::supports_format(std::uint32_t fourcc, bool ten_bit) {

@@ -85,7 +85,7 @@ namespace {
       mcpp::action action;
       action.id = id.c_str();
       action.role = mcpp::roles::source;
-      action.arg("glslangValidator").arg("--target-env").arg("vulkan1.2").arg("-DHERMES_YUV_BUFFER=1");
+      action.arg("glslangValidator").arg("--target-env").arg("vulkan1.2").arg("-DHERMES_YUV_BUFFER=1").arg("-DHERMES_SDR_TONE_MAP=1");
       if (std::string_view {format} == "p010") {
         action.arg("-DHERMES_P010=1");
       }

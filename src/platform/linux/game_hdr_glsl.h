@@ -1,10 +1,21 @@
 #pragma once
 
+#include <array>
+#include <cmath>
 #include <string_view>
 
 namespace egl {
   // The light level that becomes SDR white (BT.2408 graphics white).
   inline constexpr float sdr_white_nits = 203.0f;
+
+  /// The sdr_map value for a source with this peak.
+  inline std::array<float, 3> sdr_map(float source_peak_nits) {
+    const auto pq = [](double nits) {
+      const double y = std::pow(nits / 10000.0, 2610.0 / 16384.0);
+      return static_cast<float>(std::pow((3424.0 / 4096.0 + 2413.0 / 128.0 * y) / (1.0 + 2392.0 / 128.0 * y), 2523.0 / 32.0));
+    };
+    return {pq(source_peak_nits), pq(sdr_white_nits), sdr_white_nits / 10000.0f};
+  }
 
   // game_hdr_rgb() is what the conversion shaders read their pixels through.
   //

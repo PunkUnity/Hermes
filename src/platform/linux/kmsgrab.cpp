@@ -33,6 +33,7 @@
 // local includes
 #include "cuda.h"
 #include "dmabuf_mapping.h"
+#include "game_hdr_glsl.h"
 #include "graphics.h"
 #include "kms_plane.h"
 #include "misc.h"
@@ -2412,8 +2413,14 @@ namespace platf {
         return 0;
       }
 
+      bool enable_sdr_tone_map(float source_peak_nits) override {
+        std::ranges::copy(egl::sdr_map(source_peak_nits), constants.sdr_map.begin());
+        return true;
+      }
+
       void apply_colorspace() override {
         const auto *vectors = video::new_color_vectors_from_colorspace(colorspace);
+        auto &matrix = constants.matrix;
         std::copy_n(vectors->color_vec_y, 4, matrix.begin());
         std::copy_n(vectors->color_vec_u, 4, matrix.begin() + 4);
         std::copy_n(vectors->color_vec_v, 4, matrix.begin() + 8);
@@ -2478,7 +2485,7 @@ namespace platf {
           source.producer_fence = descriptor.producer_fence;
           source.keep_alive = descriptor.source_lease;
         }
-        const auto result = input->write(*frame, descriptor.sequence ? &source : nullptr, matrix, colorspace.full_range);
+        const auto result = input->write(*frame, descriptor.sequence ? &source : nullptr, constants, colorspace.full_range);
         if (result == VK_ERROR_INCOMPATIBLE_DRIVER) {
           BOOST_LOG(error) << "Vulkan Hermes-KMS capture requires the AMD Mesa Vulkan driver and an implicitly synchronized DMA-BUF."sv;
           return -1;
@@ -2499,7 +2506,7 @@ namespace platf {
       int width, height;
       vulkan::capture_sync_t sync;
       int stalled_frames {};
-      std::array<float, 12> matrix {};
+      vulkan::shader_constants_t constants {};
       std::unique_ptr<vulkan::rgb_input_t> input;
     };
 
@@ -2554,11 +2561,6 @@ namespace platf {
           BOOST_LOG(error) << "Hermes-KMS: cannot acquire initial colour state: " << strerror(errno);
           return -1;
         }
-        // VA-API, NVENC through OpenGL and PyroWave tone-map for an SDR client.
-        if (source_color.pq() && !config.dynamicRange && !config.encoder_probe && mem_type == mem_type_e::vulkan) {
-          BOOST_LOG(error) << "Hermes-KMS output is HDR but the client requested SDR. Disable HDR on this KDE output or enable HDR in the client.";
-          return -1;
-        }
         if (source_color.known() && source_color.colorspace == VDISPLAY::hermes_kms::colorspace_bt2020_rgb && !source_color.pq()) {
           BOOST_LOG(error) << "Hermes-KMS: BT.2020 SDR capture requires a matching SDR colour conversion path.";
           return -1;
@@ -2573,8 +2575,10 @@ namespace platf {
         layout_generation = VDISPLAY::displayLayoutGeneration();
 
         if (mem_type == mem_type_e::vulkan) {
-          if (!source_color.known() || !vulkan::rgb_input_t::supports_format(source_fourcc, source_color.pq()) ||
-              (source_color.pq() && !hermes_ten_bit_format(source_fourcc))) {
+          // An SDR client's stream is 8-bit, whatever the output shows.
+          const bool hdr_stream = source_color.pq() && config.dynamicRange;
+          if (!source_color.known() || !vulkan::rgb_input_t::supports_format(source_fourcc, hdr_stream) ||
+              (hdr_stream && !hermes_ten_bit_format(source_fourcc))) {
             BOOST_LOG(error) << "Vulkan Video needs a supported packed RGB Hermes-KMS scanout with atomic color state."sv;
             return -1;
           }

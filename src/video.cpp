@@ -2129,10 +2129,6 @@ namespace video {
         BOOST_LOG(error) << "Live Vulkan Video requires a supported GPU DMA-BUF input."sv;
         return nullptr;
       }
-      if (disp->is_hdr() && !colorspace_is_hdr(colorspace)) {
-        BOOST_LOG(error) << "Vulkan Video needs an SDR scanout for an SDR stream."sv;
-        return nullptr;
-      }
       if (colorspace_is_hdr(colorspace) && !supports_vulkan_hdr_input(encode_device->host_input_format)) {
         BOOST_LOG(error) << "Vulkan Video HDR requires an active 10-bit PQ Hermes-KMS scanout."sv;
         return nullptr;
@@ -3011,7 +3007,7 @@ namespace video {
    * shared display that another client set to HDR. Each client has its own
    * encode device, so each gets the picture it asked for.
    */
-  static void tone_map_for_sdr_client(platf::display_t &disp, platf::encode_device_t &device, const encoder_t &encoder, const config_t &config) {
+  static void tone_map_for_sdr_client(platf::display_t &disp, platf::encode_device_t &device, const config_t &config) {
     SS_HDR_METADATA metadata {};
     const bool known = disp.get_hdr_metadata(metadata);
     const auto peak = sdr_tone_map_peak(known ? metadata.maxDisplayLuminance : 0, known ? metadata.maxContentLightLevel : 0);
@@ -3021,8 +3017,7 @@ namespace video {
     }
     if (converts) {
       BOOST_LOG(info) << "Tone mapping the HDR display ("sv << peak << " nits) to SDR for this client"sv;
-    } else if (encoder.name != vulkan.name || config.videoFormat == PYROWAVE_VIDEO_FORMAT) {
-      // Vulkan Video refuses such a stream, and says why.
+    } else {
       BOOST_LOG(warning) << "The display is in HDR, the client asked for SDR and this encoder cannot convert it: "
                             "colours will look washed out. Turn HDR on in the client, or off on the host."sv;
     }
@@ -3097,7 +3092,7 @@ namespace video {
       result->colorspace = colorspace;
       // Before the encoder's frame is set, which decides the textures.
       if (needs_sdr_tone_map(display_hdr, colorspace)) {
-        tone_map_for_sdr_client(disp, *result, encoder, config);
+        tone_map_for_sdr_client(disp, *result, config);
       }
     }
 
