@@ -1799,6 +1799,10 @@ namespace platf {
           return -1;
         }
 
+        if (config.videoFormat == ::video::PYROWAVE_VIDEO_FORMAT && config.dynamicRange && is_hdr()) {
+          BOOST_LOG(warning) << "This HDR display is read back in 8 bits per channel, so this 10-bit stream has 8-bit precision."sv;
+        }
+
         gbm.reset(gbm::create_device(card.fd.el));
         if (!gbm) {
           BOOST_LOG(error) << "Couldn't create GBM device: ["sv << util::hex(eglGetError()).to_string_view() << ']';

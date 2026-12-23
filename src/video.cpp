@@ -44,6 +44,7 @@ extern "C" {
 #include "logging.h"
 #include "nvenc/nvenc_base.h"
 #include "platform/common.h"
+#include "pyrowave_ten_bit.h"
 #include "sync.h"
 #include "video.h"
 #include "video_encoder_retry.h"
@@ -381,7 +382,8 @@ namespace video {
       pyrowave_device pyrowave_device_handle,
       bool owns_device,
       pyrowave_encoder pyrowave_encoder_handle,
-      size_t maximum_frame_bytes
+      size_t maximum_frame_bytes,
+      uint8_t colour_tag
     ):
         device {std::move(encode_device)},
         gpu {gpu},
@@ -389,6 +391,7 @@ namespace video {
         owns_device {owns_device},
         pyrowave_encoder_handle {pyrowave_encoder_handle},
         maximum_frame_bytes {maximum_frame_bytes},
+        colour_tag {colour_tag},
         bitstream(maximum_frame_bytes) {
     }
 
@@ -426,6 +429,8 @@ namespace video {
     bool owns_device {};
     pyrowave_encoder pyrowave_encoder_handle {};
     size_t maximum_frame_bytes {};
+    /// A display that changes its colours gets a new session.
+    uint8_t colour_tag {};
     /// Reused every frame; only the bytes a frame actually used are copied out.
     std::vector<uint8_t> bitstream;
   };
@@ -483,6 +488,21 @@ namespace video {
       available = true;
     });
     return available;
+#else
+    return false;
+#endif
+  }
+
+  bool pyrowave_ten_bit_available() {
+#ifdef HAVE_PYROWAVE
+    return pyrowave_ten_bit::offered(std::getenv(pyrowave_ten_bit::SWITCH), config::video.pyrowave, active_hevc_mode, active_av1_mode, []() {
+      static const bool passed = []() {
+        const bool works = pyrowave_available() && pyrowave::probe_ten_bit();
+        BOOST_LOG(info) << pyrowave_ten_bit::SWITCH << " is set. 10-bit PyroWave: "sv << (works ? "offered"sv : "not possible on this GPU"sv);
+        return works;
+      }();
+      return passed;
+    });
 #else
     return false;
 #endif
@@ -1999,6 +2019,8 @@ namespace video {
       return -1;
     }
 
+    pyrowave_ten_bit::tag_frame({session.bitstream.data(), encoded_size}, session.colour_tag);
+
     // Every PyroWave frame is intra, so every frame is a key frame.
     auto packet = std::make_unique<packet_raw_generic>(
       std::vector<uint8_t>(session.bitstream.begin(), session.bitstream.begin() + static_cast<std::ptrdiff_t>(encoded_size)),
@@ -2577,8 +2599,8 @@ namespace video {
     int height,
     std::unique_ptr<platf::avcodec_encode_device_t> encode_device
   ) {
-    if (!pyrowave_available() || config.dynamicRange || config.chromaSamplingType != 0 || config.width <= 0 || config.height <= 0 || (config.width & 1) || (config.height & 1)) {
-      BOOST_LOG(error) << "PyroWave requires even dimensions and 8-bit YUV 4:2:0 input"sv;
+    if (!pyrowave_available() || config.chromaSamplingType != 0 || config.width <= 0 || config.height <= 0 || (config.width & 1) || (config.height & 1)) {
+      BOOST_LOG(error) << "PyroWave requires even dimensions and YUV 4:2:0 input"sv;
       return nullptr;
     }
 
@@ -2588,7 +2610,7 @@ namespace video {
     if (!frame) {
       return nullptr;
     }
-    frame->format = AV_PIX_FMT_YUV420P;
+    frame->format = config.dynamicRange ? AV_PIX_FMT_P010 : AV_PIX_FMT_YUV420P;
     frame->width = config.width;
     frame->height = config.height;
     frame->color_range = avcodec_colorspace.range;
@@ -2603,6 +2625,9 @@ namespace video {
     if (gpu) {
       // The frame only carries the output size; the planes are the device's.
       conversion_device = std::move(encode_device);
+    } else if (config.dynamicRange) {
+      BOOST_LOG(error) << "PyroWave has no 10-bit conversion on the CPU"sv;
+      return nullptr;
     } else if (!encode_device->data) {
       auto software_device = std::make_unique<avcodec_software_encode_device_t>();
       if (software_device->init(width, height, frame.get(), AV_PIX_FMT_YUV420P, false)) {
@@ -2661,7 +2686,8 @@ namespace video {
       pyrowave_device_handle,
       owns_device,
       pyrowave_encoder_handle,
-      maximum_frame_bytes
+      maximum_frame_bytes,
+      pyrowave_ten_bit::colour_tag(colorspace).value_or(0)
     );
   }
 #endif
@@ -2968,6 +2994,26 @@ namespace video {
     };
   }
 
+#ifdef HAVE_PYROWAVE
+  /** Whether @p device can carry this 10-bit PyroWave stream; logs why not. */
+  static bool takes_ten_bit_pyrowave(platf::encode_device_t *device, const config_t &config, const sunshine_colorspace_t &colorspace) {
+    if (!pyrowave_ten_bit::colour_tag(colorspace)) {
+      BOOST_LOG(error) << "Refusing 10-bit PyroWave: it needs limited range, and Rec. 709 or HDR10 colours"sv;
+      return false;
+    }
+    auto *gpu = dynamic_cast<pyrowave::gpu_encode_device_t *>(device);
+    if (!gpu) {
+      BOOST_LOG(error) << "Refusing 10-bit PyroWave: the frames of this capture cannot be converted on the GPU, and there is no 10-bit conversion on the CPU"sv;
+      return false;
+    }
+    if (!gpu->can_encode_ten_bit(config.width, config.height)) {
+      BOOST_LOG(error) << "Refusing 10-bit PyroWave: this GPU cannot encode it at "sv << config.width << 'x' << config.height;
+      return false;
+    }
+    return true;
+  }
+#endif
+
   std::unique_ptr<platf::encode_device_t> make_encode_device(platf::display_t &disp, const encoder_t &encoder, const config_t &config) {
     std::unique_ptr<platf::encode_device_t> result;
 
@@ -3014,6 +3060,12 @@ namespace video {
       // RAM; one into system memory converts on the GPU when it can and on the
       // CPU otherwise.
       result = disp.make_pyrowave_encode_device();
+#ifdef HAVE_PYROWAVE
+      // Here and not when the encoder starts, which would be tried again.
+      if (colorspace.bit_depth == 10 && !takes_ten_bit_pyrowave(result.get(), config, colorspace)) {
+        return nullptr;
+      }
+#endif
       if (!result && encoder.platform_formats->dev_type == platf::mem_type_e::system) {
         result = disp.make_avcodec_encode_device(platf::pix_fmt_e::yuv420p);
       }

@@ -42,6 +42,12 @@ namespace pyrowave {
     virtual pyrowave_device device() const = 0;
 
     /**
+     * Whether this GPU can encode 10-bit frames of this size. set_frame() makes
+     * the 10-bit planes when it gets a P010 frame.
+     */
+    virtual bool can_encode_ten_bit(int width, int height) = 0;
+
+    /**
      * @brief Describe the last converted frame to the encoder.
      *
      * @p acquire orders the encode after the conversion that wrote the planes,
@@ -91,6 +97,9 @@ namespace pyrowave {
    * the first GPU that works, trying graphics cards before built-in GPUs.
    */
   std::unique_ptr<platf::avcodec_encode_device_t> make_ram_encode_device(int width, int height, std::uint32_t fourcc = 0);
+
+  /** Try can_encode_ten_bit() on the GPU a capture into system memory would use. */
+  bool probe_ten_bit();
 
 }  // namespace pyrowave
 

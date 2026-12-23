@@ -311,6 +311,10 @@ namespace video {
   // Vulkan device. The probe is cached for the process lifetime.
   bool pyrowave_available();
 
+  /// Whether to offer and accept 10-bit PyroWave: off without the developer
+  /// switch, see pyrowave_ten_bit.h. The GPU is probed once, and only then.
+  bool pyrowave_ten_bit_available();
+
   /**
    * @brief The most bytes one PyroWave frame may take.
    *

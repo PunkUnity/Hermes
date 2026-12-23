@@ -1571,6 +1571,9 @@ namespace nvhttp {
       tree.put("root.VirtualDisplayCapable", true);
       tree.put("root.HermesHevcHdr10Plus", std::string {video::hevc_hdr10plus_status()});
       tree.put("root.HermesAv1Hdr10Plus", std::string {video::av1_hdr10plus_status()});
+      if (video::pyrowave_ten_bit_available()) {
+        tree.put("root.HermesPyroWaveHdr10", "1");
+      }
       if (!!(named_cert_p->perm & PERM::_all_actions)) {
         tree.put("root.VirtualDisplayDriverReady", proc::vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK);
       } else {

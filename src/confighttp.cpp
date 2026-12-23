@@ -2213,7 +2213,7 @@ namespace confighttp {
         send_hestia_error(response, SimpleWeb::StatusCode::client_error_bad_request, "unsupported_codec", "PyroWave is not enabled or unavailable on this host");
         return;
       }
-      if (stream["codec"] == "pyrowave" && stream["hdr_mode"] != "sdr") {
+      if (stream["codec"] == "pyrowave" && stream["hdr_mode"] != "sdr" && !video::pyrowave_ten_bit_available()) {
         send_hestia_error(response, SimpleWeb::StatusCode::client_error_bad_request, "unsupported_codec_mode", "PyroWave currently supports SDR streams only");
         return;
       }

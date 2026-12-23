@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <thread>
 #include <unistd.h>
 
 // lib includes
@@ -262,7 +263,7 @@ namespace pyrowave {
       // driver (GBM formats, modifiers, DMA-BUF import), and set_frame() is too
       // late for a caller to choose another path. Find out now, on a tiny
       // frame.
-      if (!import_targets(64, 64, false) && !import_targets(64, 64, true)) {
+      if (!import_targets(64, 64, false, false) && !import_targets(64, 64, true, false)) {
         BOOST_LOG(warning) << "[PyroWave] This GPU cannot share planes between OpenGL and Vulkan."sv;
         return -1;
       }
@@ -278,15 +279,21 @@ namespace pyrowave {
      * only tries a tiny frame; once a stream has begun, no other GPU is tried.
      */
     bool can_encode_capture() {
-      const int even_width = width & ~1;
-      const int even_height = height & ~1;
-      if (!import_targets(even_width, even_height, false) && !import_targets(even_width, even_height, true)) {
+      return can_encode(width & ~1, height & ~1, false);
+    }
+
+    bool can_encode_ten_bit(int out_width, int out_height) override {
+      return can_encode(out_width, out_height, true);
+    }
+
+    bool can_encode(int out_width, int out_height, bool ten_bit) {
+      if (!import_targets(out_width, out_height, false, ten_bit) && !import_targets(out_width, out_height, true, ten_bit)) {
         return false;
       }
       pyrowave_encoder_create_info info {};
       info.device = pyro.get();
-      info.width = even_width;
-      info.height = even_height;
+      info.width = out_width;
+      info.height = out_height;
       info.chroma = PYROWAVE_CHROMA_SUBSAMPLING_420;
       pyrowave_encoder encoder {};
       if (!succeeded(pyrowave_encoder_create(&info, &encoder), "Encoder check"sv)) {
@@ -304,20 +311,21 @@ namespace pyrowave {
         return -1;
       }
 
+      const bool ten_bit = frame->format == AV_PIX_FMT_P010;
       bool linear = false;
-      if (!import_targets(frame->width, frame->height, false)) {
+      if (!import_targets(frame->width, frame->height, false, ten_bit)) {
         linear = true;
-        if (!import_targets(frame->width, frame->height, true)) {
+        if (!import_targets(frame->width, frame->height, true, ten_bit)) {
           BOOST_LOG(error) << "[PyroWave] Could not share a "sv << frame->width << 'x' << frame->height
                            << " target between OpenGL and Vulkan on this GPU."sv;
           return -1;
         }
       }
       BOOST_LOG(info) << "[PyroWave] Converting "sv << (vram ? "captured GPU buffers"sv : "frames uploaded from system memory"sv)
-                      << " on the GPU into "sv << (linear ? "linear"sv : "tiled"sv) << ' ' << frame->width << 'x'
+                      << " on the GPU into "sv << (linear ? "linear"sv : "tiled"sv) << (ten_bit ? " 10-bit "sv : " "sv) << frame->width << 'x'
                       << frame->height << " planes (modifier "sv << util::hex(luma.modifier).to_string_view() << ')';
 
-      auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, AV_PIX_FMT_NV12);
+      auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, ten_bit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12);
       if (!sws_opt) {
         return -1;
       }
@@ -433,10 +441,11 @@ namespace pyrowave {
       return -1;
     }
 
-    bool import_targets(int out_width, int out_height, bool linear) {
+    /// 10-bit planes are laid out as in P010: each code in the high bits of 16.
+    bool import_targets(int out_width, int out_height, bool linear, bool ten_bit) {
       nv12 = egl::nv12_t {};
       auto *native = reinterpret_cast<gbm_device *>(gbm.get());
-      if (!allocate(native, luma, out_width, out_height, DRM_FORMAT_R8, linear) || !allocate(native, chroma, out_width / 2, out_height / 2, DRM_FORMAT_GR88, linear)) {
+      if (!allocate(native, luma, out_width, out_height, ten_bit ? DRM_FORMAT_R16 : DRM_FORMAT_R8, linear) || !allocate(native, chroma, out_width / 2, out_height / 2, ten_bit ? DRM_FORMAT_GR1616 : DRM_FORMAT_GR88, linear)) {
         return false;
       }
 
@@ -453,8 +462,20 @@ namespace pyrowave {
         return false;
       }
 
-      // GR88 keeps Cb in the low byte, which Vulkan names R8G8.
-      if (!import_plane(pyro.get(), luma, VK_FORMAT_R8_UNORM) || !import_plane(pyro.get(), chroma, VK_FORMAT_R8G8_UNORM)) {
+      // Drivers that take 16-bit planes don't all render to them, and drawing
+      // into an incomplete framebuffer would only show as wrong pictures.
+      for (int x = 0; ten_bit && x < 2; ++x) {
+        gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, (*nv12_opt)->buf[x]);
+        const auto status = gl::ctx.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+          BOOST_LOG(info) << "[PyroWave] OpenGL cannot render to 16-bit planes here (0x"sv << util::hex(status).to_string_view() << ')';
+          return false;
+        }
+      }
+
+      // GR88 keeps Cb in the low byte, which Vulkan names R8G8; GR1616 likewise.
+      if (!import_plane(pyro.get(), luma, ten_bit ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM) || !import_plane(pyro.get(), chroma, ten_bit ? VK_FORMAT_R16G16_UNORM : VK_FORMAT_R8G8_UNORM)) {
         BOOST_LOG(info) << "[PyroWave] Vulkan could not import the "sv << (linear ? "linear" : "driver-chosen")
                         << " layout (modifier "sv << util::hex(luma.modifier).to_string_view() << ')';
         return false;
@@ -580,5 +601,16 @@ namespace pyrowave {
       BOOST_LOG(warning) << "[PyroWave] "sv << gpu.path << " cannot convert and encode frames of this size; trying the next GPU."sv;
     }
     return make_ram_encode_device(width, height, file_t {-1}, fourcc);
+  }
+
+  bool probe_ten_bit() {
+    bool passed = false;
+    // The device makes its EGL context current: not on the caller's thread.
+    std::thread([&passed]() {
+      const auto device = make_ram_encode_device(64, 64);
+      auto *gpu = dynamic_cast<gpu_encode_device_t *>(device.get());
+      passed = gpu && gpu->can_encode_ten_bit(64, 64);
+    }).join();
+    return passed;
   }
 }  // namespace pyrowave
