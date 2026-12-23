@@ -444,49 +444,42 @@ namespace video {
     return std::min(raw_frame_bytes, std::max<std::size_t>(16u * 1024u, bitrate_frame_bytes));
   }
 
+#ifdef HAVE_PYROWAVE
+  static bool pyrowave_api_compatible() {
+    uint32_t major = 0;
+    uint32_t minor = 0;
+    uint32_t patch = 0;
+    pyrowave_get_api_version(&major, &minor, &patch);
+    // Every 0.x release shares the soname, yet 0.x promises no ABI
+    // stability, so until 1.0 only the minor version Hermes was built
+    // against is safe to call into.
+    const bool compatible = major == PYROWAVE_API_VERSION_MAJOR &&
+                            (major == 0 ? minor == PYROWAVE_API_VERSION_MINOR : minor >= PYROWAVE_API_VERSION_MINOR);
+    if (!compatible) {
+      BOOST_LOG(error) << "Incompatible PyroWave API "sv
+                       << major << '.' << minor << '.' << patch
+                       << " (need "sv << PYROWAVE_API_VERSION_MAJOR << '.'
+                       << PYROWAVE_API_VERSION_MINOR << ".x)"sv;
+    }
+    return compatible;
+  }
+
+  // Whether a PyroWave session captures into system memory. Other threads read
+  // it while an encoder probe runs, so it only changes once that has settled.
+  static std::atomic<bool> pyrowave_captures_to_memory {true};
+#endif
+
   bool pyrowave_available() {
 #ifdef HAVE_PYROWAVE
-    static std::once_flag probe_once;
-    static bool available = false;
-    std::call_once(probe_once, []() {
-      uint32_t major = 0;
-      uint32_t minor = 0;
-      uint32_t patch = 0;
-      pyrowave_get_api_version(&major, &minor, &patch);
-      // Every 0.x release shares the soname, yet 0.x promises no ABI
-      // stability, so until 1.0 only the minor version Hermes was built
-      // against is safe to call into.
-      const bool compatible = major == PYROWAVE_API_VERSION_MAJOR &&
-                              (major == 0 ? minor == PYROWAVE_API_VERSION_MINOR : minor >= PYROWAVE_API_VERSION_MINOR);
-      if (!compatible) {
-        BOOST_LOG(error) << "Incompatible PyroWave API "sv
-                         << major << '.' << minor << '.' << patch
-                         << " (need "sv << PYROWAVE_API_VERSION_MAJOR << '.'
-                         << PYROWAVE_API_VERSION_MINOR << ".x)"sv;
-        return;
-      }
-
-      pyrowave_device device {};
-      if (!pyrowave_succeeded(pyrowave_create_default_device(&device), "Vulkan device probe"sv)) {
-        return;
-      }
-      auto cleanup_device = util::fail_guard([device]() {
-        pyrowave_device_destroy(device);
-      });
-      // A Vulkan device alone does not imply encoder support (for example,
-      // subgroup requirements can reject an otherwise usable Vulkan driver).
-      pyrowave_encoder_create_info probe_info {};
-      probe_info.device = device;
-      probe_info.width = 64;
-      probe_info.height = 64;
-      probe_info.chroma = PYROWAVE_CHROMA_SUBSAMPLING_420;
-      pyrowave_encoder encoder {};
-      if (!pyrowave_succeeded(pyrowave_encoder_create(&probe_info, &encoder), "Vulkan encoder probe"sv)) {
-        return;
-      }
-      pyrowave_encoder_destroy(encoder);
-      available = true;
-    });
+    static const bool compatible = pyrowave_api_compatible();
+    if (!compatible) {
+      return false;
+    }
+    if (pyrowave_captures_to_memory) {
+      static const bool available = pyrowave::probe(true);
+      return available;
+    }
+    static const bool available = pyrowave::probe(false);
     return available;
 #else
     return false;
@@ -2654,13 +2647,12 @@ namespace video {
       pyrowave_device_handle = gpu.device->device();
     }
     if (!pyrowave_device_handle) {
-      if (!pyrowave_succeeded(pyrowave_create_default_device(&pyrowave_device_handle), "device creation"sv)) {
+      pyrowave_device_handle = pyrowave::open_encoder_device(config.width, config.height);
+      if (!pyrowave_device_handle) {
+        BOOST_LOG(error) << "No GPU can encode PyroWave at "sv << config.width << 'x' << config.height;
         return nullptr;
       }
       owns_device = true;
-      // The game renders in another process; async compute keeps the encode
-      // from queueing behind its graphics work.
-      pyrowave_device_set_queue_type(pyrowave_device_handle, VK_QUEUE_COMPUTE_BIT);
     }
 
     pyrowave_encoder_create_info encoder_info {};
@@ -4406,6 +4398,10 @@ namespace video {
         break;
       });
     }
+
+#ifdef HAVE_PYROWAVE
+    pyrowave_captures_to_memory = pyrowave_capture_encoder() == &software;
+#endif
 
     if (chosen_encoder == nullptr) {
       const auto output_name {display_device::map_output_name(config::video.output_name)};

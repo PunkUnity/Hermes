@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <optional>
 #include <poll.h>
 #include <thread>
 #include <unistd.h>
@@ -89,6 +90,34 @@ namespace pyrowave {
       // compute queue keeps the encode from waiting behind a busy game.
       pyrowave_device_set_queue_type(device.get(), VK_QUEUE_COMPUTE_BIT);
       return device;
+    }
+
+    /** The first Vulkan device that starts, for frames in system memory. */
+    device_ptr create_default_device() {
+      pyrowave_device raw {};
+      if (!succeeded(pyrowave_create_default_device(&raw), "Default Vulkan device creation"sv)) {
+        return nullptr;
+      }
+      pyrowave_device_set_queue_type(raw, VK_QUEUE_COMPUTE_BIT);
+      return device_ptr {raw};
+    }
+
+    /**
+     * A Vulkan device alone does not imply encoder support: for example,
+     * subgroup requirements can reject an otherwise usable driver.
+     */
+    bool encoder_works(pyrowave_device device, int width, int height) {
+      pyrowave_encoder_create_info info {};
+      info.device = device;
+      info.width = width;
+      info.height = height;
+      info.chroma = PYROWAVE_CHROMA_SUBSAMPLING_420;
+      pyrowave_encoder encoder {};
+      if (!succeeded(pyrowave_encoder_create(&info, &encoder), "Encoder check"sv)) {
+        return false;
+      }
+      pyrowave_encoder_destroy(encoder);
+      return true;
     }
 
     /** One GBM buffer, shared by the OpenGL conversion and the Vulkan encoder. */
@@ -290,17 +319,7 @@ namespace pyrowave {
       if (!import_targets(out_width, out_height, false, ten_bit) && !import_targets(out_width, out_height, true, ten_bit)) {
         return false;
       }
-      pyrowave_encoder_create_info info {};
-      info.device = pyro.get();
-      info.width = out_width;
-      info.height = out_height;
-      info.chroma = PYROWAVE_CHROMA_SUBSAMPLING_420;
-      pyrowave_encoder encoder {};
-      if (!succeeded(pyrowave_encoder_create(&info, &encoder), "Encoder check"sv)) {
-        return false;
-      }
-      pyrowave_encoder_destroy(encoder);
-      return true;
+      return encoder_works(pyro.get(), out_width, out_height);
     }
 
     int set_frame(AVFrame *frame, AVBufferRef * /* hw_frames_ctx */) override {
@@ -601,6 +620,34 @@ namespace pyrowave {
       BOOST_LOG(warning) << "[PyroWave] "sv << gpu.path << " cannot convert and encode frames of this size; trying the next GPU."sv;
     }
     return make_ram_encode_device(width, height, file_t {-1}, fourcc);
+  }
+
+  pyrowave_device open_encoder_device(int width, int height) {
+    const auto &adapter = config::video.adapter_name;
+    const auto gpus = adapter.empty() ? platf::gpus_cards_first() : std::vector<platf::gpu_node_t> {{adapter}};
+    device_ptr device;
+    const bool found = platf::any_gpu_can(
+      gpus,
+      !adapter.empty(),
+      [&](const platf::gpu_node_t &gpu) -> std::optional<bool> {
+        file_t file = ::open(gpu.path.c_str(), O_RDWR | O_CLOEXEC);
+        device = file.el < 0 ? nullptr : create_device(file.el);
+        if (!device) {
+          return std::nullopt;
+        }
+        return encoder_works(device.get(), width, height);
+      },
+      [&]() {
+        device = create_default_device();
+        return device && encoder_works(device.get(), width, height);
+      }
+    );
+    return found ? device.release() : nullptr;
+  }
+
+  bool probe(bool any_gpu) {
+    const device_ptr device {any_gpu ? open_encoder_device(64, 64) : create_default_device().release()};
+    return device && encoder_works(device.get(), 64, 64);
   }
 
   bool probe_ten_bit() {
