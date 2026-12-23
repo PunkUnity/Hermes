@@ -765,6 +765,12 @@ namespace nvhttp {
     return true;
   }
 
+  /// The frame rate of a display mode in thousandths, from "60", "59.94" or "59940".
+  static int parse_mode_fps(const std::string &text) {
+    const auto fps = atof(text.c_str());
+    return (int) (fps < 1000 ? fps * 1000 : fps);
+  }
+
   std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, bool input_only, const args_t &args, const crypto::named_cert_t* named_cert_p) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
@@ -820,11 +826,7 @@ namespace nvhttp {
         launch_session->height = atoi(segment.c_str());
       }
       if (x == 2) {
-        auto fps = atof(segment.c_str());
-        if (fps < 1000) {
-          fps *= 1000;
-        };
-        launch_session->fps = (int)fps;
+        launch_session->fps = parse_mode_fps(segment);
         break;
       }
       x++;
@@ -835,6 +837,17 @@ namespace nvhttp {
       launch_session->width = 1920;
       launch_session->height = 1080;
       launch_session->fps = 60000; // 60fps * 1000 denominator
+    } else if (launch_session->fps <= 0) {
+      // "1920x1080" also ends with x == 2, but leaves the frame rate unset.
+      // An override without one keeps the rate the client asked for.
+      const auto client_mode = get_arg(args, "mode", "");
+      if (const auto last = client_mode.rfind('x'); last != std::string::npos && client_mode.find('x') != last) {
+        launch_session->fps = parse_mode_fps(client_mode.substr(last + 1));
+      }
+      if (launch_session->fps <= 0) {
+        launch_session->fps = 60000;
+      }
+      BOOST_LOG(warning) << "The display mode has no valid frame rate, using "sv << launch_session->fps / 1000.0 << " fps"sv;
     }
 
     launch_session->device_name = named_cert_p->name.empty() ? "HermesDisplay"s : named_cert_p->name;
