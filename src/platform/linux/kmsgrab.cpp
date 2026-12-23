@@ -2575,9 +2575,9 @@ namespace platf {
         layout_generation = VDISPLAY::displayLayoutGeneration();
 
         if (mem_type == mem_type_e::vulkan) {
-          // An SDR client's stream is 8-bit, whatever the output shows.
+          // HDR needs a 10-bit scanout. SDR doesn't, in a 10-bit stream either.
           const bool hdr_stream = source_color.pq() && config.dynamicRange;
-          if (!source_color.known() || !vulkan::rgb_input_t::supports_format(source_fourcc, hdr_stream) ||
+          if (!source_color.known() || !vulkan::rgb_input_t::supports_format(source_fourcc) ||
               (hdr_stream && !hermes_ten_bit_format(source_fourcc))) {
             BOOST_LOG(error) << "Vulkan Video needs a supported packed RGB Hermes-KMS scanout with atomic color state."sv;
             return -1;

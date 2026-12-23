@@ -57,7 +57,7 @@ namespace platf::vulkan {
     /// A null source initializes the dummy encoder input using GPU commands.
     VkResult write(AVFrame &frame, const scanout_t *source, const shader_constants_t &constants, bool full_range);
 
-    static bool supports_format(std::uint32_t fourcc, bool ten_bit);
+    static bool supports_format(std::uint32_t fourcc);
 
   private:
     struct state_t;
