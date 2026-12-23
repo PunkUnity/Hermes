@@ -1041,6 +1041,16 @@ namespace VDISPLAY {
    */
   hdr_launch_mode_t virtualDisplayHdrMode(bool requested, const kscreen_hdr_state_t &state, bool driver_reports_frame_color);
 
+  /// The virtual displays that have no HDR.
+  enum class sdr_display_e {
+    none,  ///< Hermes-KMS, or no virtual displays at all.
+    evdi,
+    hyprland,
+  };
+
+  /// Whether the virtual displays Hermes makes here are ones without HDR.
+  sdr_display_e sdrVirtualDisplay();
+
   /** Match only the owned KDE virtual output to the connecting client's HDR request. */
   bool configureVirtualDisplayHdr(const std::string &displayName, bool hdr);
 

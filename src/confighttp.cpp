@@ -54,6 +54,7 @@
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "globals.h"
+#include "hdr_notice.h"
 #include "http_listener.h"
 #include "httpcommon.h"
 #include "log_redaction.h"
@@ -2240,15 +2241,25 @@ namespace confighttp {
                        << " client_version=" << input["client"]["version"]
                        << " client_platform=" << input["client"]["platform"];
 
-      const auto applied = nvhttp::describe_applied_settings(
+      auto applied = nvhttp::describe_applied_settings(
         app["id"].get<std::string>(),
         virtual_display["enabled"].get<bool>(),
         stream["scale_factor"].get<int>(),
         stream["hdr_mode"] == "hdr"
       );
       bool hdr = stream["hdr_mode"] == "hdr";
-      const bool hdr_off_for_app = hdr && applied.is_object() && !applied["hdr"].value("effective", true);
-      hdr = hdr && !hdr_off_for_app;
+      hdr_notice::request_t sdr;
+      const auto running = proc::proc.running_app(app["id"].get<std::string>(), client->uuid);
+      if (hdr && applied.is_object() && !applied["hdr"].value("effective", true)) {
+        sdr.app_is_sdr = applied["hdr"].value("source", std::string {}) == "app_forced";
+        sdr.sdr_desktop = !sdr.app_is_sdr;
+      }
+      if (hdr && running) {
+        sdr.sdr_desktop = running->sdr_desktop;
+        sdr.started_in_sdr = running->started_in_sdr;
+        sdr.own_session = running->isolated;
+      }
+      hdr = hdr && !hdr_notice::stream_is_sdr(sdr);
       // What the launch will actually do: an app can force the virtual display
       // on or off, and an isolated app runs on a display of its own rather
       // than the Plasma desktop.
@@ -2271,10 +2282,27 @@ namespace confighttp {
       auto notices = plasma_hdr_notices(
         desktop_virtual_display, hdr, app["launch_mode"].get<std::string>()
       );
-      if (hdr_off_for_app) {
-        const auto notice = "This app is set to SDR on the host, so the stream is SDR."s;
+      if (hdr) {
+        // A running app stays on the display it has, unless each client gets
+        // its own. Inside a Gamescope session Hermes makes none.
+        const bool own_display = config::video.virtual_display_backend == "hermes_kms" && config::video.hermes_kms_multi_output;
+        const bool on_virtual_display = running && (running->virtual_display || running->isolated || !own_display) ?
+                                          running->virtual_display :
+                                          desktop_virtual_display && platf::detect_session_environment().kind != platf::session_environment_e::gamescope_session;
+        if (on_virtual_display) {
+          const auto display = VDISPLAY::sdrVirtualDisplay();
+          sdr.evdi_display = display == VDISPLAY::sdr_display_e::evdi;
+          sdr.hyprland_display = display == VDISPLAY::sdr_display_e::hyprland;
+        }
+        hdr = !hdr_notice::stream_is_sdr(sdr);
+      }
+      if (stream["hdr_mode"] == "hdr" && applied.is_object()) {
+        applied["hdr"]["effective"] = hdr;
+        applied["hdr"]["source"] = sdr.app_is_sdr ? "app_forced" : sdr.sdr_desktop ? "private_desktop" : hdr ? "client" : sdr.evdi_display || sdr.hyprland_display ? "display_backend" : "isolated_session";
+      }
+      if (const auto notice = hdr_notice::reason(sdr); !notice.empty()) {
         BOOST_LOG(info) << "[HestiaAPI] Notice for the client: "sv << notice;
-        notices.push_back(notice);
+        notices.emplace_back(notice);
       }
       if (config::video.encoder == "vulkan") {
         const auto status = video::get_encoder_status();
@@ -2302,7 +2330,7 @@ namespace confighttp {
           {"hdr", hdr},
           {"kscreen_enabled", false},
         }},
-        {"settings", applied},
+        {"settings", std::move(applied)},
         {"warnings", {"Prepared settings will be applied when the normal stream launches."}},
         {"notices", std::move(notices)},
       };

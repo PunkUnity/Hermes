@@ -273,6 +273,7 @@ namespace proc {
       bool user_unit {false};
       std::string kwin_wayland_socket;
       std::string kwin_pipewire_socket;
+      bool started_in_sdr {false};
       std::optional<bool> detached_drm_hdr;  ///< Set for a DRM desktop with a fixed EDID for this generation.
       std::string audio_sink;
       std::string mic_source;  ///< Empty where the client's microphone is not streamed.
@@ -2192,6 +2193,7 @@ exec "$@"
     runtime->client_uuid = launch_session->unique_id;
     runtime->client_name = launch_session->device_name;
     runtime->app = app;
+    runtime->started_in_sdr = !launch_session->enable_hdr;
     runtime->profile = choose_isolated_profile(app);
     runtime->runtime_id = "hermes-s" + std::to_string(launch_session->id);
     runtime->wayland_display = "wayland-" + runtime->runtime_id;
@@ -4212,7 +4214,8 @@ exec "$@"
     _env["HERMES_CLIENT_ENABLE_SOPS"] = launch_session->enable_sops ? "true" : "false";
     _env["HERMES_GAMESCOPE_BACKEND"] = config::video.gamescope_backend;
     _env["HERMES_SESSION_ENVIRONMENT"] = session_env.describe();
-    if (!launch_session->enable_hdr) {
+    _started_in_sdr = !launch_session->enable_hdr;
+    if (_started_in_sdr) {
       for (const auto *name : {"DXVK_HDR", "PROTON_ENABLE_HDR"}) {
         const auto existing = _env.find(name);
         _hdr_restore.emplace_back(name, existing != _env.end() ? std::optional<std::string> {existing->to_string()} : std::nullopt);
@@ -4793,6 +4796,34 @@ exec "$@"
 
   std::string proc_t::get_last_run_app_name() {
     return _app_name;
+  }
+
+  std::optional<proc_t::running_app_t> proc_t::running_app(const std::string &app_id, const std::string &client_uuid) {
+    // The same order as serverinfo, which is what the client resumes by.
+    if (const int isolated_app = running_for_client(client_uuid); isolated_app > 0) {
+      std::lock_guard<std::mutex> lock(isolated_runtimes_mutex);
+      const auto runtime = find_isolated_client_locked(client_uuid);
+      if (!runtime || runtime->app.id != app_id) {
+        return std::nullopt;
+      }
+      const bool desktop = runtime->profile == "desktop";
+      return running_app_t {
+        .isolated = true,
+        .virtual_display = false,
+        // Only a desktop on a Hermes-KMS card of its own can be in HDR.
+        .sdr_desktop = desktop && !runtime->detached_drm_hdr.has_value(),
+        .started_in_sdr = desktop ? !runtime->detached_drm_hdr.value_or(true) : runtime->started_in_sdr,
+      };
+    }
+    if (const int app = running(); app <= 0 || std::to_string(app) != app_id) {
+      return std::nullopt;
+    }
+    return running_app_t {
+      .isolated = false,
+      .virtual_display = virtual_display,
+      .sdr_desktop = false,
+      .started_in_sdr = _started_in_sdr && (!_app.cmd.empty() || !_app.detached.empty()),
+    };
   }
 
   std::string proc_t::get_running_app_uuid() {

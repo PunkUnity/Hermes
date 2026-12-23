@@ -532,6 +532,17 @@ namespace VDISPLAY {
     return config::video.virtual_display_backend == "hermes_kms" ? VirtualDisplayBackend::HERMES_KMS : VirtualDisplayBackend::EVDI;
   }
 
+  sdr_display_e sdrVirtualDisplay() {
+    switch (selected_backend()) {
+      case VirtualDisplayBackend::EVDI:
+        return sdr_display_e::evdi;
+      case VirtualDisplayBackend::HYPRLAND_HEADLESS:
+        return sdr_display_e::hyprland;
+      default:
+        return sdr_display_e::none;
+    }
+  }
+
   static const char *backend_name(VirtualDisplayBackend backend) {
     switch (backend) {
       case VirtualDisplayBackend::HERMES_KMS:

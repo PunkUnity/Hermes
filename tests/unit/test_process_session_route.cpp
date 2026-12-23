@@ -4,6 +4,7 @@
  */
 #include "../tests_common.h"
 
+#include <src/hdr_notice.h>
 #include <src/process.h>
 
 TEST(ProcessSessionRoute, VirtualDisplayRequestIsExplicitPolicy) {
@@ -100,6 +101,23 @@ TEST(ProcessHdrSetting, OffWinsOverTheClient) {
     EXPECT_FALSE(launch.enable_hdr);
     EXPECT_TRUE(launch.force_sdr);
   }
+}
+
+TEST(HdrNotice, GivesOneReasonAndTheMostSpecificFirst) {
+  EXPECT_TRUE(hdr_notice::reason({}).empty());
+  EXPECT_NE(hdr_notice::reason({.started_in_sdr = true}).find("started in SDR"), std::string_view::npos);
+  EXPECT_NE(hdr_notice::reason({.evdi_display = true, .started_in_sdr = true}).find("Hermes-KMS"), std::string_view::npos);
+  EXPECT_NE(hdr_notice::reason({.hyprland_display = true}).find("Hyprland"), std::string_view::npos);
+  EXPECT_FALSE(hdr_notice::stream_is_sdr({.started_in_sdr = true}));
+  EXPECT_TRUE(hdr_notice::stream_is_sdr({.started_in_sdr = true, .own_session = true}));
+  EXPECT_TRUE(hdr_notice::stream_is_sdr({.hyprland_display = true}));
+  EXPECT_NE(hdr_notice::reason({.sdr_desktop = true, .evdi_display = true}).find("private desktop"), std::string_view::npos);
+  EXPECT_NE(hdr_notice::reason({.app_is_sdr = true, .sdr_desktop = true}).find("set to SDR"), std::string_view::npos);
+}
+
+TEST(ProcessHdrSetting, NothingRunningCanBeResumed) {
+  EXPECT_FALSE(proc::proc.running_app("1", "client"));
+  EXPECT_FALSE(proc::proc.running_app("0", "client"));
 }
 
 TEST(ProcessSessionRoute, DisabledCapabilityAlwaysUsesHost) {

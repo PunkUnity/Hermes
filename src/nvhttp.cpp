@@ -122,8 +122,11 @@ namespace nvhttp {
     bool display_effective = display.use;
     std::string display_source = source_name(display.source);
     // An isolated app runs on a display of its own whatever was asked.
-    if (proc::resolve_session_route(*app, experimental_isolated_sessions_enabled(), display.use,
-                                    config::video.isolation_method) != proc::session_route_e::shared) {
+    const auto route = proc::resolve_session_route(*app, experimental_isolated_sessions_enabled(), display.use,
+                                                   config::video.isolation_method);
+    const bool sdr_desktop = route == proc::session_route_e::isolated_desktop &&
+                             !(config::video.hermes_kms_detached_drm && config::video.hermes_kms_session_compositor == "plasma");
+    if (route != proc::session_route_e::shared) {
       display_effective = true;
       display_source = "isolated_session";
     }
@@ -142,8 +145,8 @@ namespace nvhttp {
       }},
       {"hdr", {
         {"requested", hdr},
-        {"effective", hdr && app->hdr != "off"},
-        {"source", app->hdr == "off" ? "app_forced" : "client"},
+        {"effective", hdr && app->hdr != "off" && !sdr_desktop},
+        {"source", app->hdr == "off" ? "app_forced" : sdr_desktop ? "private_desktop" : "client"},
       }},
     };
   }

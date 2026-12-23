@@ -160,7 +160,8 @@ namespace nvhttp {
    * What the next launch of app `app_id` will apply for the settings a client
    * asks for, and who decides each one: {"virtual_display": {"requested",
    * "effective", "source"}, "scale_factor": {...}, "hdr": {...}}. Sources: "client",
-   * "app_forced", "app", "host_default", "headless", "isolated_session".
+   * "app_forced", "app", "host_default", "headless", "isolated_session", and
+   * for hdr "private_desktop", which has none.
    * Null when no app has that id.
    */
   nlohmann::json describe_applied_settings(const std::string &app_id, bool virtual_display, int scale_factor, bool hdr);
