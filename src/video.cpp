@@ -3019,7 +3019,8 @@ namespace video {
       BOOST_LOG(info) << "Tone mapping the HDR display ("sv << peak << " nits) to SDR for this client"sv;
     } else {
       BOOST_LOG(warning) << "The display is in HDR, the client asked for SDR and this encoder cannot convert it: "
-                            "colours will look washed out. Turn HDR on in the client, or off on the host."sv;
+                            "colours will look washed out. "sv
+                         << (config.force_sdr ? "Turn HDR off on the host's display."sv : "Turn HDR on in the client, or off on the host."sv);
     }
   }
 

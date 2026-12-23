@@ -86,6 +86,22 @@ TEST(ProcessSessionRoute, ClientScaleWinsUnlessTheAppForcesIt) {
   EXPECT_EQ(scale.source, proc::scale_factor_source_e::app_forced);
 }
 
+TEST(ProcessHdrSetting, OffWinsOverTheClient) {
+  for (const bool asked : {false, true}) {
+    proc::ctx_t app {};
+    rtsp_stream::launch_session_t launch {};
+    launch.enable_hdr = asked;
+    proc::apply_hdr_setting(app, launch);
+    EXPECT_EQ(launch.enable_hdr, asked);
+    EXPECT_FALSE(launch.force_sdr);
+
+    app.hdr = "off";
+    proc::apply_hdr_setting(app, launch);
+    EXPECT_FALSE(launch.enable_hdr);
+    EXPECT_TRUE(launch.force_sdr);
+  }
+}
+
 TEST(ProcessSessionRoute, DisabledCapabilityAlwaysUsesHost) {
   proc::ctx_t app {};
   app.isolation_method = "kwin_virtual";

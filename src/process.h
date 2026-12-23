@@ -123,6 +123,8 @@ namespace proc {
     /// Signal Dolby Vision Game content for this application.
     bool dolby_vision_game {false};
     bool game_hdr_mapping {false};
+    /// client: HDR when the client asks for it. off: always SDR.
+    std::string hdr {"client"};
     // default: follow the global isolation_method when a virtual display is requested.
     // gamescope/kwin_virtual: always run in that isolated session.
     std::string isolation_method;
@@ -196,6 +198,12 @@ namespace proc {
 
   /** A phrase for the log: "forced by the app", "the client's choice", ... */
   std::string_view describe(virtual_display_source_e source);
+
+  /**
+   * Turn HDR off for a launch or resume of an app whose `hdr` setting is off,
+   * whatever the client asked for.
+   */
+  void apply_hdr_setting(const ctx_t &app, rtsp_stream::launch_session_t &launch_session);
 
   /** Who decided a launch's resolution scale. */
   enum class scale_factor_source_e {
@@ -403,6 +411,8 @@ namespace proc {
     bool placebo {};
     /// What the frame limit replaced in _env: each variable and its value before, if it had one.
     std::vector<std::pair<std::string, std::optional<std::string>>> _frame_limit_restore;
+    /// The same for the variables that turn HDR off in the app.
+    std::vector<std::pair<std::string, std::optional<std::string>>> _hdr_off_restore;
     /// The app shut down the desktop's Steam to start its own; start it again when the app ends.
     bool _reopen_desktop_steam {};
     bool _desktop_steam_flatpak {};

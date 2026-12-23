@@ -73,7 +73,8 @@ namespace rtsp_stream {
 #endif
 
   static bool can_request_ten_bit_pyrowave(const launch_session_t &session) {
-    return session.enable_hdr && video::pyrowave_ten_bit_available();
+    // A client that asked for HDR may have no 8-bit format to fall back to.
+    return (session.enable_hdr || session.force_sdr) && video::pyrowave_ten_bit_available();
   }
 
   /// The source the client's microphone may play into; empty for none.

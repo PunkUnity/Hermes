@@ -2243,8 +2243,12 @@ namespace confighttp {
       const auto applied = nvhttp::describe_applied_settings(
         app["id"].get<std::string>(),
         virtual_display["enabled"].get<bool>(),
-        stream["scale_factor"].get<int>()
+        stream["scale_factor"].get<int>(),
+        stream["hdr_mode"] == "hdr"
       );
+      bool hdr = stream["hdr_mode"] == "hdr";
+      const bool hdr_off_for_app = hdr && applied.is_object() && !applied["hdr"].value("effective", true);
+      hdr = hdr && !hdr_off_for_app;
       // What the launch will actually do: an app can force the virtual display
       // on or off, and an isolated app runs on a display of its own rather
       // than the Plasma desktop.
@@ -2258,22 +2262,27 @@ namespace confighttp {
       // With no monitor lit, the launch makes a virtual display on the desktop
       // even when nothing asked for one (see "No monitor is lit on this host"
       // in process.cpp), so the stream is that display.
-      if (!desktop_virtual_display && !isolated && stream["hdr_mode"] == "hdr") {
+      if (!desktop_virtual_display && !isolated && hdr) {
         const bool monitor_lit = video::display_present();
         BOOST_LOG(info) << "[HestiaAPI] HDR prepare without a virtual display: a monitor is "sv
                         << (monitor_lit ? "lit, so the stream is that monitor."sv : "not lit, so the launch makes a virtual display."sv);
         desktop_virtual_display = !monitor_lit;
       }
       auto notices = plasma_hdr_notices(
-        desktop_virtual_display, stream["hdr_mode"] == "hdr", app["launch_mode"].get<std::string>()
+        desktop_virtual_display, hdr, app["launch_mode"].get<std::string>()
       );
+      if (hdr_off_for_app) {
+        const auto notice = "This app is set to SDR on the host, so the stream is SDR."s;
+        BOOST_LOG(info) << "[HestiaAPI] Notice for the client: "sv << notice;
+        notices.push_back(notice);
+      }
       if (config::video.encoder == "vulkan") {
         const auto status = video::get_encoder_status();
         if (status.probed && status.encoder != "vulkan") {
           const auto notice = "Vulkan Video has not passed the encoder probe. Launch requires a working Vulkan encoder."s;
           BOOST_LOG(warning) << "[HestiaAPI] Notice for the client: "sv << notice;
           notices.push_back(std::move(notice));
-        } else if (status.encoder == "vulkan" && stream["hdr_mode"] == "hdr" &&
+        } else if (status.encoder == "vulkan" && hdr &&
                    (config::video.hevc_hdr10plus || config::video.hevc_dolby_vision)) {
           const auto notice = "Vulkan (beta) supports HDR10. HDR10+ and Dolby Vision require the VA-API encoder."s;
           BOOST_LOG(info) << "[HestiaAPI] Notice for the client: "sv << notice;
@@ -2290,7 +2299,7 @@ namespace confighttp {
           {"width", stream["requested_width"]},
           {"height", stream["requested_height"]},
           {"fps", stream["requested_fps"]},
-          {"hdr", stream["hdr_mode"] == "hdr"},
+          {"hdr", hdr},
           {"kscreen_enabled", false},
         }},
         {"settings", applied},

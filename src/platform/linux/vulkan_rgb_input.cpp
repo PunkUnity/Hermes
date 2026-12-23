@@ -42,14 +42,14 @@ namespace platf::vulkan {
     // this time is hung; report it instead of blocking capture forever.
     constexpr std::uint64_t conversion_timeout_ns = std::chrono::nanoseconds {std::chrono::seconds {2}}.count();
 
-    VkFormat rgb_format(std::uint32_t fourcc, bool ten_bit) {
+    VkFormat rgb_format(std::uint32_t fourcc) {
       switch (fourcc) {
         case DRM_FORMAT_XRGB8888:
         case DRM_FORMAT_ARGB8888:
-          return ten_bit ? VK_FORMAT_UNDEFINED : VK_FORMAT_B8G8R8A8_UNORM;
+          return VK_FORMAT_B8G8R8A8_UNORM;
         case DRM_FORMAT_XBGR8888:
         case DRM_FORMAT_ABGR8888:
-          return ten_bit ? VK_FORMAT_UNDEFINED : VK_FORMAT_R8G8B8A8_UNORM;
+          return VK_FORMAT_R8G8B8A8_UNORM;
         case DRM_FORMAT_XRGB2101010:
         case DRM_FORMAT_ARGB2101010:
           return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
@@ -377,7 +377,7 @@ namespace platf::vulkan {
     }
 
     VkResult import(const scanout_t &source, imported_image_t &input) {
-      const auto image_format = rgb_format(source.fourcc, ten_bit);
+      const auto image_format = rgb_format(source.fourcc);
       struct stat first {};
       if (image_format == VK_FORMAT_UNDEFINED || source.producer_fence < 0 || source.fds[0] < 0 ||
           source.modifier == DRM_FORMAT_MOD_INVALID || fstat(source.fds[0], &first) < 0) {
@@ -734,7 +734,7 @@ namespace platf::vulkan {
     return state->write(frame, source, constants, full_range);
   }
 
-  bool rgb_input_t::supports_format(std::uint32_t fourcc, bool ten_bit) {
-    return rgb_format(fourcc, ten_bit) != VK_FORMAT_UNDEFINED;
+  bool rgb_input_t::supports_format(std::uint32_t fourcc) {
+    return rgb_format(fourcc) != VK_FORMAT_UNDEFINED;
   }
 }

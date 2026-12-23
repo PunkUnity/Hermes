@@ -3022,6 +3022,7 @@ namespace stream {
       session->config.monitor.kwin_wayland_socket = launch_session.kwin_wayland_socket;
       session->config.monitor.kwin_pipewire_socket = launch_session.kwin_pipewire_socket;
       session->config.monitor.strict_gpu_only = launch_session.strict_gpu_only;
+      session->config.monitor.force_sdr = launch_session.force_sdr;
       if (!launch_session.kwin_wayland_socket.empty()) {
         session->config.monitor.display_name = "kwin:" + launch_session.kwin_wayland_socket;
       }

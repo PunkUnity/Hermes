@@ -42,9 +42,9 @@ namespace video {
 
     /* See video::config_t declaration for details */
 
-    BOOST_LOG(info) << "Client dynamicRange: " << config.dynamicRange << ", Display is HDR: " << hdr_display;
+    BOOST_LOG(info) << "Client dynamicRange: " << config.dynamicRange << ", Display is HDR: " << hdr_display << (config.force_sdr ? ", the app is set to SDR" : "");
 
-    if (config.dynamicRange > 0 && hdr_display) {
+    if (config.accepts_hdr() && hdr_display) {
       // Rec. 2020 with ST 2084 perceptual quantizer
       colorspace.colorspace = colorspace_e::bt2020;
     } else {
@@ -90,6 +90,10 @@ namespace video {
 
     if (colorspace.colorspace == colorspace_e::bt2020sdr && colorspace.bit_depth != 10) {
       BOOST_LOG(error) << "BT.2020 SDR colorspace expects 10-bit color depth, falling back to Rec. 709";
+      colorspace.colorspace = colorspace_e::rec709;
+    }
+    if (hdr_display && config.force_sdr && colorspace.colorspace == colorspace_e::bt2020sdr) {
+      // What the tone map makes.
       colorspace.colorspace = colorspace_e::rec709;
     }
 

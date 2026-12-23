@@ -81,6 +81,13 @@ namespace video {
     bool hevc_dolby_vision {false};
     // Peak HDR luminance reported by the client for host game tone mapping.
     std::uint16_t game_hdr_peak_nits {};
+    // The app is set to SDR: no HDR, whatever the client and the display say.
+    bool force_sdr {false};
+
+    /// The client takes HDR when the display has it.
+    bool accepts_hdr() const {
+      return dynamicRange > 0 && !force_sdr;
+    }
   };
 
   platf::mem_type_e map_base_dev_type(AVHWDeviceType type);

@@ -135,6 +135,26 @@ TEST(PyroWaveFrameBudget, SurvivesAMissingFrameRateOrBitrate) {
   EXPECT_EQ(video::pyrowave_frame_budget(pyrowave_config(1280, 720, 0, 0)), 16u * 1024u);
 }
 
+TEST(ForceSdr, AnAppSetToSdrIsNeverStreamedInHdr) {
+  using enum video::colorspace_e;
+  video::config_t config {};
+  config.dynamicRange = 1;
+  config.encoderCscMode = 1 << 1;
+  EXPECT_EQ(video::colorspace_from_client_config(config, true).colorspace, bt2020);
+
+  config.force_sdr = true;
+  auto colorspace = video::colorspace_from_client_config(config, true);
+  EXPECT_EQ(colorspace.colorspace, rec709);
+  EXPECT_EQ(colorspace.bit_depth, 10u);
+  EXPECT_TRUE(video::needs_sdr_tone_map(true, colorspace));
+  EXPECT_FALSE(video::needs_sdr_tone_map(false, video::colorspace_from_client_config(config, false)));
+
+  // The tone map makes BT.709, so a client's BT.2020 SDR is kept only without one.
+  config.encoderCscMode = 2 << 1;
+  EXPECT_EQ(video::colorspace_from_client_config(config, true).colorspace, rec709);
+  EXPECT_EQ(video::colorspace_from_client_config(config, false).colorspace, bt2020sdr);
+}
+
 TEST(SdrToneMap, OnlyForAnSdrStreamOfAnHdrDisplay) {
   using enum video::colorspace_e;
   EXPECT_TRUE(video::needs_sdr_tone_map(true, {rec709, false, 8}));

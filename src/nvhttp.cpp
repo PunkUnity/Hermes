@@ -103,7 +103,7 @@ namespace nvhttp {
     }
   }  // namespace
 
-  nlohmann::json describe_applied_settings(const std::string &app_id, bool virtual_display, int scale_factor) {
+  nlohmann::json describe_applied_settings(const std::string &app_id, bool virtual_display, int scale_factor, bool hdr) {
     const auto apps = proc::proc.get_apps();
     const auto app = std::find_if(apps.begin(), apps.end(), [&](const proc::ctx_t &candidate) {
       return candidate.id == app_id;
@@ -139,6 +139,11 @@ namespace nvhttp {
         {"requested", scale_factor},
         {"effective", scale.percent},
         {"source", source_name(scale.source)},
+      }},
+      {"hdr", {
+        {"requested", hdr},
+        {"effective", hdr && app->hdr != "off"},
+        {"source", app->hdr == "off" ? "app_forced" : "client"},
       }},
     };
   }
@@ -1777,7 +1782,7 @@ namespace nvhttp {
 
         pt::ptree app_node;
 
-        app_node.put("IsHdrSupported"s, video::active_hevc_mode == 3 ? 1 : 0);
+        app_node.put("IsHdrSupported"s, video::active_hevc_mode == 3 && app.hdr != "off" ? 1 : 0);
         app_node.put("AppTitle"s, app_name);
         app_node.put("UUID", app.uuid);
         app_node.put("IDX", app.idx);
@@ -2041,6 +2046,9 @@ namespace nvhttp {
                       << ": " << launch_session->width << 'x' << launch_session->height
                       << '@' << hestia_prepare->fps << "Hz virtual_display=" << launch_session->virtual_display
                       << " launch_mode=" << launch_session->launch_mode;
+    }
+    if (requested_app) {
+      proc::apply_hdr_setting(*requested_app, *launch_session);
     }
 
     auto session_route = proc::session_route_e::shared;
@@ -2427,6 +2435,9 @@ namespace nvhttp {
     const auto current_app = std::ranges::find(apps, std::to_string(current_appid), &proc::ctx_t::id);
     launch_session->dolby_vision_game = current_app != apps.end() && current_app->dolby_vision_game;
     launch_session->game_hdr_mapping = current_app != apps.end() && current_app->game_hdr_mapping;
+    if (!isolated_resume && current_app != apps.end()) {
+      proc::apply_hdr_setting(*current_app, *launch_session);
+    }
 
     if ((!isolated_resume && !proc::proc.allow_client_commands) ||
         !named_cert_p->allow_client_commands) {

@@ -148,6 +148,31 @@ namespace proc {
     return decide_virtual_display(app, launch_session, headless_mode).use;
   }
 
+  /// Undo changes to an environment, newest first: each variable and its value before, if it had one.
+  static void restore_variables(
+    boost::process::v1::environment &env,
+    const std::vector<std::pair<std::string, std::optional<std::string>>> &before
+  ) {
+    for (auto it = before.rbegin(); it != before.rend(); ++it) {
+      if (it->second) {
+        env[it->first] = *it->second;
+      } else {
+        env.erase(it->first);
+      }
+    }
+  }
+
+  void apply_hdr_setting(const ctx_t &app, rtsp_stream::launch_session_t &launch_session) {
+    if (app.hdr != "off") {
+      return;
+    }
+    if (launch_session.enable_hdr) {
+      BOOST_LOG(info) << "[Settings] HDR off for [" << app.name << "]: the client asked for on, but the app is set to SDR.";
+    }
+    launch_session.enable_hdr = false;
+    launch_session.force_sdr = true;
+  }
+
   scale_factor_decision_t decide_scale_factor(
     const ctx_t &app,
     const rtsp_stream::launch_session_t &launch_session,
@@ -1439,6 +1464,10 @@ namespace proc {
             break;
           }
         }
+      }
+      if (session.force_sdr) {
+        assignments.emplace_back("DXVK_HDR=0");
+        assignments.emplace_back("PROTON_ENABLE_HDR=0");
       }
       return assignments;
     }
@@ -2767,6 +2796,8 @@ exec "$@"
        "seatd.sock")
         .string();
     runtime->env = _env;
+    // The shared app's HDR-off variables are not this session's.
+    restore_variables(runtime->env, _hdr_off_restore);
     populate_session_environment(runtime->env, app, *launch_session, *runtime);
     std::error_code socket_ec;
     if (!std::filesystem::is_socket(runtime->seatd_socket, socket_ec) ||
@@ -3688,6 +3719,8 @@ exec "$@"
       }
       return false;
     }
+    // The setting the session was started with: its display cannot change.
+    apply_hdr_setting(runtime->app, *launch_session);
     if (runtime->user_unit) {
       std::lock_guard<std::mutex> mode_lock(runtime->process_mutex);
       if (runtime->stopping.load()) {
@@ -4162,8 +4195,11 @@ exec "$@"
     _env["HERMES_GAMESCOPE_BACKEND"] = config::video.gamescope_backend;
     _env["HERMES_SESSION_ENVIRONMENT"] = session_env.describe();
     if (!launch_session->enable_hdr) {
-      _env["DXVK_HDR"] = "0";
-      _env["PROTON_ENABLE_HDR"] = "0";
+      for (const auto *name : {"DXVK_HDR", "PROTON_ENABLE_HDR"}) {
+        const auto existing = _env.find(name);
+        _hdr_off_restore.emplace_back(name, existing != _env.end() ? std::optional<std::string> {existing->to_string()} : std::nullopt);
+        _env[name] = "0";
+      }
     }
 
     if (_app.limit_fps) {
@@ -4604,14 +4640,10 @@ exec "$@"
 
     // Undo this app's frame limit, newest first, so a variable set twice ends
     // with the value it had before either.
-    for (auto it = _frame_limit_restore.rbegin(); it != _frame_limit_restore.rend(); ++it) {
-      if (it->second) {
-        _env[it->first] = *it->second;
-      } else {
-        _env.erase(it->first);
-      }
-    }
+    restore_variables(_env, _frame_limit_restore);
     _frame_limit_restore.clear();
+    restore_variables(_env, _hdr_off_restore);
+    _hdr_off_restore.clear();
 
     if (std::exchange(_reopen_desktop_steam, false)) {
       std::vector<std::string> environment;
@@ -5427,6 +5459,14 @@ exec "$@"
           ctx.limit_fps = app_node.value("limit-fps", false);
           ctx.dolby_vision_game = app_node.value("dolby-vision-game", false);
           ctx.game_hdr_mapping = app_node.value("game-hdr-mapping", false);
+          if (const auto it = app_node.find("hdr"); it != app_node.end()) {
+            const auto value = it->is_string() ? it->get<std::string>() : it->dump();
+            if (value == "client" || value == "off") {
+              ctx.hdr = value;
+            } else {
+              BOOST_LOG(warning) << "Unknown hdr '" << value << "' for app " << name << "; using client.";
+            }
+          }
           ctx.isolation_method = app_node.value("isolation-method", "default");
           if (ctx.isolation_method != "default" &&
               ctx.isolation_method != "gamescope" &&

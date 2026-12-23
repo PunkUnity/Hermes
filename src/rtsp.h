@@ -74,6 +74,7 @@ namespace rtsp_stream {
     int surround_info;
     std::string surround_params;
     bool enable_hdr;
+    bool force_sdr {false};  ///< The app is set to SDR: a 10-bit client gets 10-bit SDR.
     bool prefer_vulkan_video {false};  ///< Used when the host selects its encoder automatically.
     bool strict_gpu_only {false};  ///< The client asked that no frame go through CPU memory.
     bool dolby_vision_game {false};  ///< The host app opts into Dolby Vision Game signaling.
