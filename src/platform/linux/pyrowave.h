@@ -98,6 +98,12 @@ namespace pyrowave {
    */
   std::unique_ptr<platf::avcodec_encode_device_t> make_ram_encode_device(int width, int height, std::uint32_t fourcc = 0);
 
+  /**
+   * Whether a stream can be encoded on the configured adapter or, when none is
+   * set, on any GPU. Creates Vulkan devices, so callers keep the result.
+   */
+  bool probe();
+
   /** Try can_encode_ten_bit() on the GPU a capture into system memory would use. */
   bool probe_ten_bit();
 

@@ -6,6 +6,7 @@
 
 // standard includes
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -32,6 +33,25 @@ namespace platf {
   inline std::vector<gpu_node_t> cards_first(std::vector<gpu_node_t> nodes) {
     std::ranges::stable_sort(nodes, {}, &gpu_node_t::kind);
     return nodes;
+  }
+
+  /**
+   * @brief Whether a GPU can take the work, asking no more of them than needed.
+   * @param gpus GPUs in the order they are preferred.
+   * @param chosen Whether the user picked the GPU, so that its "no" is final.
+   * @param gpu_can Asks one GPU; nothing when it cannot be used at all.
+   * @param default_can Asks the default device, which takes over from GPUs that
+   * cannot be used.
+   */
+  template<class Gpu, class Default>
+  bool any_gpu_can(const std::vector<gpu_node_t> &gpus, bool chosen, Gpu &&gpu_can, Default &&default_can) {
+    for (const auto &gpu : gpus) {
+      const std::optional<bool> can = gpu_can(gpu);
+      if (can && (*can || chosen)) {
+        return *can;
+      }
+    }
+    return default_can();
   }
 
   /**

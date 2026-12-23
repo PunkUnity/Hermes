@@ -308,7 +308,8 @@ namespace video {
   extern encoder_t software;
 
   // True only when this build has a compatible PyroWave C API and a usable
-  // Vulkan device. The probe is cached for the process lifetime.
+  // Vulkan device: the configured adapter or, when none is set, any GPU, as
+  // for a stream. The probe is cached for the process lifetime.
   bool pyrowave_available();
 
   /// Whether to offer and accept 10-bit PyroWave: off without the developer
