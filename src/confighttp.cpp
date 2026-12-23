@@ -51,6 +51,7 @@
 #include "crypto.h"
 #include "media_probe.h"
 #include "display_device.h"
+#include "entry_handler.h"
 #include "file_handler.h"
 #include "globals.h"
 #include "http_listener.h"
@@ -4900,6 +4901,7 @@ fi')CLIP";
           return;
         BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << "]: "sv << err.what();
         BOOST_LOG(fatal) << "Another host is most likely already bound to it. Hermes, Apollo and Sunshine all use this port, so only one of them can run at a time."sv;
+        lifetime::mark_failed();
         shutdown_event->raise(true);
         return;
       }

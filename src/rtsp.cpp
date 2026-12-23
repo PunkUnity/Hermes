@@ -26,6 +26,7 @@ extern "C" {
 // local includes
 #include "client_mic_router.h"
 #include "config.h"
+#include "entry_handler.h"
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -1642,6 +1643,7 @@ namespace rtsp_stream {
     boost::system::error_code ec;
     if (server.bind(net::af_from_enum_string(config::sunshine.address_family), net::map_port(rtsp_stream::RTSP_SETUP_PORT), ec)) {
       BOOST_LOG(fatal) << "Couldn't bind RTSP server to port ["sv << net::map_port(rtsp_stream::RTSP_SETUP_PORT) << "], " << ec.message();
+      lifetime::mark_failed();
       shutdown_event->raise(true);
 
       return;
