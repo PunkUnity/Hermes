@@ -33,6 +33,23 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   the details to include.
 
 ### Fixed
+- A client that crashed or lost its network no longer leaves its keys and
+  mouse buttons held down on the host for ten seconds. They are released after
+  one second of silence. A key released after the input permission is turned
+  off is let go too.
+- A display mode override without a frame rate, such as `1920x1080`, no longer
+  crashes Hermes when the stream starts. It keeps the client's frame rate, or
+  uses 60 fps. The pairing page refuses an override in the wrong format.
+- A session whose video encoder keeps failing ends after 20 tries in a row and
+  names the encoder in the log, instead of restarting it forever with no
+  picture.
+- Hermes exits with an error when another program uses one of its ports, so
+  systemd tries again.
+- UPnP also forwards the port of the Hestia API, the microphone and the
+  bandwidth test, so Hestia can prepare a session from outside the network. The
+  web UI still refuses requests from outside the allowed origin.
+- PyroWave (experimental) is offered when any GPU can encode frames captured
+  into system memory, not only the default one, and the stream uses that GPU.
 - The install script no longer stops without a word, before enabling the
   Hermes service, when the kernel headers, the Hermes-KMS release or a
   recommended package such as EVDI cannot be installed. It goes on without
@@ -53,6 +70,8 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   ([#249](https://github.com/Open-Pantheon/Hermes/issues/249)).
 
 ### Changed
+- PyroWave (experimental) uses a graphics card before a built-in GPU for frames
+  captured into system memory. A GPU set by hand still decides alone.
 - The install script always uses the latest Hermes-KMS release instead of a fixed
   one, and updates the driver together with its installed helper packages.
 
