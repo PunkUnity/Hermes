@@ -46,6 +46,7 @@ config_changed=0
 config_backed_up=0
 service_was_active=0
 updated_hermes=0
+hermes_apt_flags=()
 updated_kms=0
 updated_gamescope=0
 updated_evdi=0
@@ -393,7 +394,7 @@ package_fits() {
   local file=$1 output
   case "$distro" in
     ubuntu)
-      if output=$(LC_ALL=C apt-get install --simulate --no-remove -y "$file" 2>&1); then return 0; fi
+      if output=$(LC_ALL=C apt-get install --simulate --no-remove -y ${hermes_apt_flags[@]+"${hermes_apt_flags[@]}"} "$file" 2>&1); then return 0; fi
       printf '%s\n' "$output" | grep -E 'Depends:|^E: ' | head -n 6 | explain || true
       return 1
       ;;
@@ -962,6 +963,20 @@ candidate_relation() {
   fi
 }
 
+# Two builds of the same version differ only in the commit after the "+". That
+# says nothing about which one is newer, but package managers sort by it.
+same_version_builds() {
+  local build='^([^+]+)[+][0-9a-f]{7,40}(-.*)?$' version
+  [ "$1" != "$2" ] && [[ "$1" =~ $build ]] || return 1
+  version=${BASH_REMATCH[1]}
+  [[ "$2" =~ $build ]] && [ "${BASH_REMATCH[1]}" = "$version" ]
+}
+
+# apt refuses a package it sorts below the installed one unless it is told to.
+allow_hermes_downgrade() {
+  if [ "$distro" = ubuntu ]; then hermes_apt_flags=(--allow-downgrades); fi
+}
+
 cached_asset_matches() {
   local component=$1 digest=$2 file
   [ "$DRY_RUN" = 0 ] || return 1
@@ -1292,7 +1307,7 @@ preflight() {
 
 install_hermes() {
   step "Hermes"
-  local tag=latest assets url
+  local tag=latest assets url installed
   [ "$CHANNEL" = nightly ] && tag=nightly
   info "Looking for the ${CHANNEL} package in ${HERMES_REPO}..."
   # A failed lookup (offline, rate limited) is not a missing package, so it
@@ -1313,9 +1328,13 @@ install_hermes() {
     fi
     [ -n "$url" ] || die "no Hermes package for $(system_name) in the releases at https://github.com/${HERMES_REPO}/releases."
   fi
+  installed=$(installed_package_version "$(hermes_package_name)" || true)
+  if [ "$CHANNEL" = nightly ] && same_version_builds "$installed" "$(hermes_asset_version "$url")"; then
+    allow_hermes_downgrade
+  fi
   fetch_hermes_package "$assets" ||
     die "none of the published Hermes packages can be installed on $(system_name); nothing was installed."
-  if ! install_local_package "$hermes_file"; then
+  if ! install_local_package ${hermes_apt_flags[@]+"${hermes_apt_flags[@]}"} "$hermes_file"; then
     keep_hermes_after_error "$(hermes_asset_version "$hermes_file")"
   fi
   ok "Hermes installed."
@@ -2311,6 +2330,13 @@ update_hermes() {
     die "No $CHANNEL package for $(system_name); leaving Hermes $installed installed."
   candidate=$(hermes_asset_version "$url") || die "Could not parse candidate Hermes version."
   relation=$(candidate_relation "$installed" "$candidate")
+  if [ "$relation" = older ]; then
+    allow_hermes_downgrade
+    # The nightly is always the latest main, so another build is an update.
+    if [ "$CHANNEL" = nightly ] && same_version_builds "$installed" "$candidate"; then
+      relation=newer
+    fi
+  fi
   info "Installed Hermes $installed; selected $CHANNEL candidate $candidate."
   if [ "$relation" = same ] && [ "$CHANNEL" = release ]; then
     ok "Already on the latest stable Hermes package."
@@ -2338,7 +2364,7 @@ update_hermes() {
   if [ "$relation" = same ]; then
     install_local_update_package "$hermes_file" || keep_hermes_after_error "$candidate"
   else
-    install_local_package "$hermes_file" || keep_hermes_after_error "$candidate"
+    install_local_package ${hermes_apt_flags[@]+"${hermes_apt_flags[@]}"} "$hermes_file" || keep_hermes_after_error "$candidate"
   fi
   updated_hermes=1
   remember_asset "hermes-$CHANNEL" "$digest"

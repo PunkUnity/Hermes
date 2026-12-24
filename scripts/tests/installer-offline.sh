@@ -252,6 +252,56 @@ grep -q 'systemctl --user restart hermes' "$workdir/service-commands"
 [ -s "$workdir/update-digest" ]
 [ -f "$workdir/update-backup" ]
 
+# The commit in a nightly's version does not order builds: --yes must update to
+# one that sorts lower, and apt must be told to accept it.
+while read -r expected first second; do
+  if same_version_builds "$first" "$second"; then result=yes; else result=no; fi
+  [ "$result" = "$expected" ] || { echo "FAIL: same_version_builds $first $second: $result" >&2; exit 1; }
+done <<'EOF'
+yes 0.8.1+733a73f-1 0.8.1+18f9c58-1
+yes 0.8.1+733a73f-1.fc45 0.8.1+18f9c58-1.fc44
+yes 0.8.1+733a73f 0.8.1+18f9c58
+no 0.8.1+18f9c58-1 0.8.1+18f9c58-1
+no 0.9.0+733a73f-1 0.8.1+18f9c58-1
+no 0.8.1-1 0.8.1+18f9c58-1
+no 0.8.1+20261201.rc1.733a73f 0.8.1+18f9c58
+EOF
+for scenario in update install stable newer-version; do
+  (
+    distro=ubuntu
+    distro_version=24.04
+    CHANNEL=nightly
+    ASSUME_YES=1
+    current=0.8.1+733a73f
+    [ "$scenario" != stable ] || CHANNEL=release
+    [ "$scenario" != newer-version ] || current=0.9.0+733a73f
+    installed_package_version() { echo "$current"; }
+    release_assets() { echo 'https://example.invalid/hermes_0.8.1%2B18f9c58_ubuntu24.04_amd64.deb'; }
+    download() { printf 'nightly' > "$2"; }
+    backup_config_for_update() { :; }
+    remember_asset() { :; }
+    install_local_package() { printf '%s\n' "$*" > "$workdir/nightly-$scenario"; }
+    if [ "$scenario" = install ]; then install_hermes; else update_hermes; fi >/dev/null
+  )
+done
+for scenario in update install; do
+  grep -q -- '^--allow-downgrades .*hermes_0.8.1+18f9c58_' "$workdir/nightly-$scenario"
+done
+[ ! -e "$workdir/nightly-stable" ]
+[ ! -e "$workdir/nightly-newer-version" ]
+
+# The check whether a package fits must accept the same downgrade.
+(
+  distro=ubuntu
+  apt-get() { [[ " $* " == *' --allow-downgrades '* ]]; }
+  if package_fits nightly.deb >/dev/null; then
+    echo "FAIL: package_fits allows a downgrade nobody asked for" >&2
+    exit 1
+  fi
+  allow_hermes_downgrade
+  package_fits nightly.deb
+)
+
 # The KMS updater must never add a missing optional driver or Gamescope.
 (
   kms_installed_version() { return 1; }
