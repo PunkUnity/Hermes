@@ -863,6 +863,11 @@ namespace stream {
           break;
         case ENET_EVENT_TYPE_CONNECT:
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+          // By default ENet drops a client once one message went unanswered six
+          // times, even while the client's own messages still arrive. A bad mobile
+          // link does that within seconds. A client that is really gone is found by
+          // the ping timeout. The limit of 2 also keeps the retries close together.
+          enet_peer_timeout(event.peer, 2, 30000, 30000);
           break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
