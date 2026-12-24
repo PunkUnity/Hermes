@@ -95,9 +95,12 @@ jobs:
   # Build version (VERSION file + commit stamp)
   # ===========================================
   # A stable release (a `v*` tag) ships the bare VERSION number. Every other
-  # build — nightly, PR, manual dispatch — gets the short commit appended as
-  # SemVer build metadata (`0.5.1+abc1234`), so any nightly a user reports from
-  # can be traced back to the exact commit that produced it.
+  # build — nightly, PR, manual dispatch — gets its commit's UTC time and short
+  # hash appended as SemVer build metadata (`0.5.1+20261224105536.abc1234`), so
+  # any nightly a user reports from can be traced back to the exact commit that
+  # produced it, and package managers see that a newer build is newer. Hashes
+  # alone sort at random. Fourteen digits also sort above every version from
+  # before the time was added, on pacman and rpm.
   #
   # `+` is the one separator all three package formats accept (Arch pkgver
   # forbids `-`, rpm Version forbids `-`), and under SemVer build metadata
@@ -118,17 +121,18 @@ jobs:
         id: compute
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
+          commit_time="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M%S HEAD)"
+          [[ "$commit_time" =~ ^[0-9]{14}$ ]]
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             build_version="${version}"
           elif [[ "${GITHUB_REF_NAME}" =~ ^release/[a-z]+-[0-9]{4}-rc([0-9]+)$ ]]; then
             # RPM/ALPM sort numeric segments above alpha segments. A numeric
-            # source date sorts after RC1's seven-character hexadecimal suffix
-            # on all three package managers; use the commit date for repeatability.
+            # commit time sorts after RC1's seven-character hexadecimal suffix
+            # on all three package managers, and after every older nightly.
             rc_number="${BASH_REMATCH[1]}"
-            source_date="$(git show -s --format=%cs HEAD | tr -d '-')"
-            build_version="${version}+${source_date}.rc${rc_number}.${GITHUB_SHA:0:7}"
+            build_version="${version}+${commit_time}.rc${rc_number}.${GITHUB_SHA:0:7}"
           else
-            build_version="${version}+${GITHUB_SHA:0:7}"
+            build_version="${version}+${commit_time}.${GITHUB_SHA:0:7}"
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "build_version=${build_version}" >> "$GITHUB_OUTPUT"

@@ -997,7 +997,7 @@ candidate_relation() {
 # Two builds of the same version differ only in the commit after the "+". That
 # says nothing about which one is newer, but package managers sort by it.
 same_version_builds() {
-  local build='^([^+]+)[+][0-9a-f]{7,40}(-.*)?$' version
+  local build='^([^+]+)[+]([0-9]{14}[.])?[0-9a-f]{7,40}(-.*)?$' version
   [ "$1" != "$2" ] && [[ "$1" =~ $build ]] || return 1
   version=${BASH_REMATCH[1]}
   [[ "$2" =~ $build ]] && [ "${BASH_REMATCH[1]}" = "$version" ]
