@@ -987,8 +987,10 @@ candidate_relation() {
     elif [ "$result" -lt 0 ]; then echo older
     else echo same; fi
   else
-    first=$(printf '%s\n%s\n' "$installed" "$candidate" | LC_ALL=C sort -V | head -n1)
-    if [ "$first" = "$candidate" ]; then echo older; else echo newer; fi
+    # sort -V puts "+" before "-", and so 0.8.1+<build>-1 before 0.8.1-1. rpm
+    # compares version and release apart; "~" sorts before everything.
+    first=$(printf '%s\n%s\n' "${installed/-/\~}" "${candidate/-/\~}" | LC_ALL=C sort -V | head -n1)
+    if [ "$first" = "${candidate/-/\~}" ]; then echo older; else echo newer; fi
   fi
 }
 

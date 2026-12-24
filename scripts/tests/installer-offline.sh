@@ -256,6 +256,19 @@ mkdir -p "$kernel_modules_dir/$(uname -r)/kernel"
 [ -s "$workdir/update-digest" ]
 [ -f "$workdir/update-backup" ]
 
+# A nightly of the installed stable version is an update on Fedora too.
+while read -r expected installed candidate; do
+  result=$(distro=fedora; candidate_relation "$installed" "$candidate")
+  [ "$result" = "$expected" ] || { echo "FAIL: candidate_relation $installed $candidate: $result" >&2; exit 1; }
+done <<'EOF'
+newer 0.8.1-1.fc44 0.8.1+abcdef1-1.fc44
+older 0.8.1+abcdef1-1.fc44 0.8.1-1.fc44
+newer 0.8.1+abcdef1-1.fc44 0.8.2-1.fc44
+newer 0.8.1-1.fc44 0.8.1-2.fc44
+older 0.10.0-1.fc44 0.9.9-1.fc44
+same 0.8.1-1.fc44 0.8.1-1.fc44
+EOF
+
 # The commit in a nightly's version does not order builds: --yes must update to
 # one that sorts lower, and apt must be told to accept it.
 while read -r expected first second; do

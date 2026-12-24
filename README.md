@@ -54,6 +54,8 @@ For manual installation, image-based distributions, or building from source, see
 curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/install.sh | bash -s -- --update
 ```
 
+Add `--nightly` at the end if you use nightly builds. More in [Updating](https://open-pantheon.github.io/Hermes/getting_started/#updating).
+
 ### Nightly builds
 
 To install the latest development build:

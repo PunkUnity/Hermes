@@ -30,7 +30,7 @@ systemd. It also runs on
 `sha256sum`. Use the [image-based instructions](#image-based-distributions-bazzite-silverblue-steamos)
 for Bazzite, Silverblue, or SteamOS. You can
 [read the script on GitHub](https://github.com/Open-Pantheon/Hermes/blob/main/scripts/install.sh)
-or [preview the commands](#update-preview-or-inspect) before installing.
+or [preview the commands](#preview-or-inspect) before installing.
 
 ### Other distributions
 
@@ -128,14 +128,11 @@ with the lines the script prints, and try [building from source](building.md).
    enabled pre-login streaming, run `hermes --prelogin status` after reboot
    and test with a paired client while the host is at its login screen.
 
-### Update, preview or inspect
+### Preview or inspect
 
 ```bash
 # Print planned commands without installing packages or adjusting configuration.
 curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/install.sh | bash -s -- --dry-run
-
-# Update Hermes and existing stack components through the stable channel.
-curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/install.sh | bash -s -- --update
 
 # Show the current installer options.
 curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/install.sh | bash -s -- --help
@@ -149,16 +146,61 @@ curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/i
   [distribution that was not tested](#other-distributions). The release Hermes-KMS install prompt defaults
   to yes. Development builds, independent sessions, and pre-login setup
   default to no.
-- Use `--update --dry-run` to preview an update. Update mode considers existing
-  components and can offer to repair a missing DKMS build. If your driver was
-  installed from `main`, rerun the interactive installer and choose its source
-  option to update that driver.
 - Use `--prelogin-access` on an existing pre-login setup to grant the Hermes
   account read access to the existing Hermes-KMS host render node. This is
   a targeted repair for an access warning, separate from setting up pre-login
   streaming from scratch.
 - If GitHub rate-limits release lookups, retry later or provide a `GITHUB_TOKEN`
   or `GH_TOKEN` for your own quota.
+
+## Updating
+
+The dashboard at `https://localhost:47990` says when a new version is out and
+shows the command that installs it. It is the same on Arch, CachyOS, Ubuntu,
+Fedora and the other systems the script supports:
+
+```bash
+# Stable releases
+curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/install.sh | bash -s -- --update
+
+# Nightly builds
+curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/install.sh | bash -s -- --update --nightly
+```
+
+Run it in a terminal on the host, as the user who runs Hermes. Over SSH works
+too. The script:
+
+1. Finds the package for your system and asks before installing it.
+2. Updates the parts of the stack that are already installed, such as
+   Hermes-KMS and Gamescope. It does not add new ones, and your settings and
+   paired devices stay.
+3. Asks whether to restart Hermes. The default is no, because a restart ends
+   active streams, but the old version keeps running until you do. To restart
+   later:
+
+   ```bash
+   systemctl --user restart hermes
+   ```
+
+The dashboard then shows the new version. It looks for nightly builds only if
+**Nightly Update Notifications** is on in the general settings.
+
+- On Arch and CachyOS, `pacman -Syu` alone does not update Hermes, because the
+  package comes from GitHub and not from a pacman repository.
+- Add `--dry-run` to see what an update would do.
+- Update mode can offer to repair a missing DKMS build. If your driver was
+  installed from `main`, rerun the interactive installer and choose its source
+  option to update that driver.
+- The script updates packages only. If you built Hermes yourself, pull the new
+  sources and build again. For a [container](container.md), run
+  `docker compose build --no-cache` and then `docker compose up -d` in
+  `packaging/container`.
+- The script does not run on Bazzite and other Fedora Atomic images. Download
+  the new `.rpm` from the
+  [releases](https://github.com/Open-Pantheon/Hermes/releases), replace the
+  layered package with
+  `rpm-ostree uninstall hermes --install=./hermes-<version>.fc44.x86_64.rpm`,
+  and reboot.
 
 ## Binaries
 
