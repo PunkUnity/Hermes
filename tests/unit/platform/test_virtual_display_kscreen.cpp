@@ -543,6 +543,97 @@ TEST(KScreenHdr, RejectsMissingDisconnectedAndMalformedState) {
 }
 
 namespace {
+  /// `kscreen-doctor -o` with a monitor of the user's before the virtual one.
+  std::string doctor_text(const std::string &peak, const std::string &average, const std::string &min, const std::string &uuid = {}) {
+    const std::string yellow = "\033[01;33m", plain = "\033[0;0m";
+    const auto screen = [&](const std::string &name, const std::string &p, const std::string &a, const std::string &m) {
+      return "\033[01;32mOutput: " + plain + "1 " + name + uuid + "\n" +
+             yellow + "\tHDR: " + plain + "enabled\n" +
+             yellow + "\t\tSDR brightness: " + plain + "200 nits\n" +
+             yellow + "\t\tPeak brightness: " + plain + p + "\n" +
+             yellow + "\t\tMax average brightness: " + plain + a + "\n" +
+             yellow + "\t\tMin brightness: " + plain + m + "\n";
+    };
+    return screen("DP-1", "450 nits", "350 nits", "0.01 nits") + screen("Virtual-1", peak, average, min);
+  }
+
+  const std::string overridden = "\033[01;33m, overridden with: \033[0;0m";
+}  // namespace
+
+TEST(KScreenBrightness, ReadsTheOverridesOfTheOutput) {
+  // Plasma 6.4 and later say unknown, earlier ones 0.
+  for (const std::string unknown : {"unknown", "0 nits"}) {
+    const auto none = VDISPLAY::kscreenBrightness(doctor_text(unknown, unknown, "0 nits", " 1a2b"), "Virtual-1");
+    ASSERT_TRUE(none);
+    EXPECT_FALSE(none->peak_reported);
+    EXPECT_EQ(none->peak_override, 0u);
+    EXPECT_EQ(none->average_override, 0u);
+    EXPECT_FALSE(none->min_overridden);
+
+    const auto set = VDISPLAY::kscreenBrightness(
+      doctor_text(unknown + overridden + "1300 nits", unknown + overridden + "800 nits", "0 nits" + overridden + "5e-08 nits"),
+      "Virtual-1"
+    );
+    ASSERT_TRUE(set);
+    EXPECT_FALSE(set->peak_reported);
+    EXPECT_EQ(set->peak_override, 1300u);
+    EXPECT_EQ(set->average_override, 800u);
+    EXPECT_TRUE(set->min_overridden);
+  }
+  const auto monitor = VDISPLAY::kscreenBrightness(doctor_text("unknown", "unknown", "0 nits"), "DP-1");
+  ASSERT_TRUE(monitor);
+  EXPECT_TRUE(monitor->peak_reported);
+}
+
+TEST(KScreenBrightness, SaysNothingWithoutTheOutputInHdr) {
+  EXPECT_FALSE(VDISPLAY::kscreenBrightness("", "Virtual-1"));
+  EXPECT_FALSE(VDISPLAY::kscreenBrightness("\033[", "Virtual-1"));
+  EXPECT_FALSE(VDISPLAY::kscreenBrightness("Output: 2 Virtual-1\n\tHDR: disabled\n", "Virtual-1"));
+  EXPECT_FALSE(VDISPLAY::kscreenBrightness(doctor_text("unknown", "unknown", "0 nits"), "Virtual-2"));
+}
+
+TEST(KScreenBrightness, SetsTheClientsScreenAndTakesItBack) {
+  const video::hdr_luminance_t phone {1300, 5}, tablet {600, 0};
+  const VDISPLAY::kscreen_brightness_t clean;
+  const VDISPLAY::kscreen_brightness_t has_phone {.peak_override = 1300, .min_overridden = true};
+  const auto command = [](const auto &state, std::optional<video::hdr_luminance_t> ours, std::optional<video::hdr_luminance_t> wanted) {
+    return VDISPLAY::kscreenBrightnessCommand("Virtual-1", state, ours, wanted);
+  };
+
+  const std::string set_phone =
+    "kscreen-doctor output.Virtual-1.maxBrightnessOverride.1300"
+    " output.Virtual-1.minBrightnessOverride.5";
+  EXPECT_EQ(command(clean, std::nullopt, phone), set_phone);
+  EXPECT_EQ(command(clean, phone, phone), set_phone);  // The user reset it in between.
+  EXPECT_EQ(command(has_phone, phone, phone), "");
+  EXPECT_EQ(command(has_phone, phone, tablet),
+            "kscreen-doctor output.Virtual-1.maxBrightnessOverride.600"
+            " output.Virtual-1.minBrightnessOverride.disable");
+  EXPECT_EQ(command(has_phone, phone, std::nullopt),
+            "kscreen-doctor output.Virtual-1.maxBrightnessOverride.disable"
+            " output.Virtual-1.minBrightnessOverride.disable");
+  EXPECT_EQ(command(clean, phone, std::nullopt), "");
+}
+
+TEST(KScreenBrightness, KeepsWhatTheUserChose) {
+  const video::hdr_luminance_t phone {1300, 5}, tablet {600, 0};
+  for (const auto &chosen : {
+         VDISPLAY::kscreen_brightness_t {.peak_override = 700},
+         VDISPLAY::kscreen_brightness_t {.peak_override = 1300, .average_override = 400},
+         VDISPLAY::kscreen_brightness_t {.average_override = 400},
+         VDISPLAY::kscreen_brightness_t {.min_overridden = true},
+       }) {
+    EXPECT_EQ(VDISPLAY::kscreenBrightnessCommand("Virtual-1", chosen, std::nullopt, phone), "");
+    EXPECT_EQ(VDISPLAY::kscreenBrightnessCommand("Virtual-1", chosen, phone, phone), "");
+    EXPECT_EQ(VDISPLAY::kscreenBrightnessCommand("Virtual-1", chosen, phone, std::nullopt), "");
+  }
+  // Added by the user to the peak that Hermes set.
+  EXPECT_EQ(VDISPLAY::kscreenBrightnessCommand("Virtual-1", {.peak_override = 600, .min_overridden = true}, tablet, phone), "");
+  EXPECT_EQ(VDISPLAY::kscreenBrightnessCommand("Virtual-1", {.peak_override = 1300, .average_override = 400, .min_overridden = true}, phone, tablet), "");
+  EXPECT_EQ(VDISPLAY::kscreenBrightnessCommand("Virtual-1;reboot", {}, std::nullopt, phone), "");
+}
+
+namespace {
 
   /** The kcminputrc key KWin binds the touch device through, as the tools address it. */
   const std::string kTouchBindingKey =

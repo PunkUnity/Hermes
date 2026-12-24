@@ -62,3 +62,10 @@ TEST(LaunchModeTest, ACompleteModeIsKept) {
 TEST(LaunchModeTest, AModeWithoutAHeightFallsBackCompletely) {
   expect_mode(*launch("2560"), 1920, 1080, 60000);
 }
+
+TEST(LaunchLuminanceTest, TheClientsScreenIsReadFromTheLaunchArguments) {
+  const auto screen = launch("", {{"hdrMode", "1"}, {"hdrMaxLuminance", "1300"}, {"hdrMaxFrameAverageLuminance", "800"}, {"hdrMinLuminance", "5"}})->client_luminance;
+  EXPECT_EQ(screen, (video::hdr_luminance_t {1300, 5}));
+  EXPECT_FALSE(launch("")->client_luminance);
+  EXPECT_FALSE(launch("", {{"hdrMaxLuminance", "1300"}, {"hdrMinLuminance", "0.0005"}})->client_luminance);
+}

@@ -867,6 +867,11 @@ namespace nvhttp {
     launch_session->surround_params = (get_arg(args, "surroundParams", ""));
     launch_session->gcmap = util::from_view(get_arg(args, "gcmap", "0"));
     launch_session->enable_hdr = util::from_view(get_arg(args, "hdrMode", "0"));
+    launch_session->client_luminance = video::parse_hdr_luminance(
+      get_arg(args, "hdrMaxLuminance", ""),
+      get_arg(args, "hdrMaxFrameAverageLuminance", ""),
+      get_arg(args, "hdrMinLuminance", "")
+    );
     launch_session->prefer_vulkan_video = config::video.encoder.empty() && get_arg(args, "preferVulkanVideo", "0") == "1";
     launch_session->strict_gpu_only = get_arg(args, "strictGpuOnly", "0") == "1";
     launch_session->virtual_display = util::from_view(get_arg(args, "virtualDisplay", "0")) || named_cert_p->always_use_virtual_display;
@@ -2510,7 +2515,7 @@ namespace nvhttp {
         }
       }
 
-      if (!VDISPLAY::configureVirtualDisplayHdr(proc::proc.display_name, launch_session->enable_hdr)) {
+      if (!VDISPLAY::configureVirtualDisplayHdr(proc::proc.display_name, launch_session->enable_hdr, launch_session->client_luminance)) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 503);
         tree.put("root.<xmlattr>.status_message", "The virtual display could not apply the requested HDR/SDR mode.");

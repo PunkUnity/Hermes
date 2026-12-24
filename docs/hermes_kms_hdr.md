@@ -132,6 +132,46 @@ report frame colour (UAPI below 14). The output is switched to SDR, as for an SD
 client, so the session starts as it did before HDR capture existed instead of
 being refused.
 
+## The client's screen
+
+With an HDR launch or resume, a client can say how bright its screen gets, so
+that the desktop and games fit their picture to it:
+
+| Argument | Unit |
+| --- | --- |
+| `hdrMaxLuminance` | cd/m², 100 to 10000 |
+| `hdrMaxFrameAverageLuminance` | cd/m², at most the peak |
+| `hdrMinLuminance` | 0.0001 cd/m² |
+
+All are whole numbers and only the peak is required. Hermes ignores all three
+when one is malformed or they contradict each other, and a minimum of 0 counts
+as not given. The peak and the minimum are used for a Hermes-KMS virtual display
+that streams HDR, never for a monitor:
+
+- On KDE, Hermes sets them as KWin's brightness overrides of the virtual output,
+  as `kscreen-doctor output.NAME.maxBrightnessOverride` does. KWin remembers
+  them, so Hermes takes its own back for the next HDR client that names no
+  screen. It keeps a note of them in `client-luminance-NAME` in
+  `~/.local/state/hermes`.
+- A Hermes-KMS driver with `HERMES_KMS_CAP_HDR_LUMINANCE` puts them in the EDID
+  of the session's display, for any compositor. No released driver has it yet;
+  others are not asked.
+
+The frame average is only checked. KWin would take one from the EDID of a display
+it does not know yet as the brightness of SDR content, and keep that for every
+later client. Before Plasma 6.4.6, `kscreen-doctor` also cannot remove an override
+of it.
+
+Your own settings come first. An override you made for the virtual output in
+KDE stays as it is, and with the module option `hdr_reference_peak_nits` the
+client's values are not used.
+
+A resume applies the new client's values before its stream starts, and only when
+nobody else is streaming. A Detached desktop keeps those it was started with. The
+HDR10 metadata of the stream still describes the picture, not the client's screen.
+
+## Encoder probes
+
 Encoder capability probes use synthetic images, including SDR/H.264 probes on
 an HDR output. Their internal probe-only display cannot enter real capture.
 If the compositor fails to switch, an actual SDR session is tone-mapped or

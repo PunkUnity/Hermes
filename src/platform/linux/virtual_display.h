@@ -22,6 +22,7 @@
 #include <sys/types.h>
 
 // local includes
+#include "src/hdr_luminance.h"
 #include "src/uuid.h"
 #include "hermes_kms_color.h"
 #include "monitor_restore.h"
@@ -271,6 +272,8 @@ namespace VDISPLAY {
    * @param hdr Whether the client requested HDR. For an SDR stream, a
    *        Hermes-KMS output managed by the greeter or an isolated
    *        compositor is connected SDR-only when the driver supports it.
+   * @param luminance What the client's screen can show, for the EDID of an HDR
+   *        output on a Hermes-KMS that takes it per session.
    * @return The name of the created virtual display, or empty string on failure.
    */
   std::string createVirtualDisplay(
@@ -283,7 +286,8 @@ namespace VDISPLAY {
     std::optional<uid_t> session_owner_uid = std::nullopt,
     virtual_display_layout_e layout = virtual_display_layout_e::extend,
     bool isolated_session = false,
-    bool hdr = false
+    bool hdr = false,
+    std::optional<video::hdr_luminance_t> luminance = std::nullopt
   );
 
   /**
@@ -1010,6 +1014,36 @@ namespace VDISPLAY {
   };
   std::optional<kscreen_hdr_state_t> kscreenHdrState(const std::string &json_text, const std::string &output);
 
+  /** What KWin knows of an HDR output's luminance, and what replaces it; 0 is none. */
+  struct kscreen_brightness_t {
+    bool peak_reported {false};  ///< The output's EDID names a peak.
+    std::uint32_t peak_override {0};
+    std::uint32_t average_override {0};
+    bool min_overridden {false};
+  };
+
+  /**
+   * @brief Read an output's luminance from `kscreen-doctor -o`; its JSON has none.
+   * @return Nothing when the output is not listed or not in HDR.
+   */
+  std::optional<kscreen_brightness_t> kscreenBrightness(std::string_view text, const std::string &output);
+
+  /**
+   * @brief Build the kscreen-doctor call that fits an output to the client's screen.
+   *
+   * An override that Hermes did not set is the user's choice and stays.
+   *
+   * @param ours What Hermes last set on this output, if anything.
+   * @param wanted What the output should have, or nothing to take back `ours`.
+   * @return Empty when nothing is to change.
+   */
+  std::string kscreenBrightnessCommand(
+    const std::string &output,
+    const kscreen_brightness_t &state,
+    const std::optional<video::hdr_luminance_t> &ours,
+    const std::optional<video::hdr_luminance_t> &wanted
+  );
+
   /**
    * @brief What went wrong with a kscreen-doctor layout command, read from its output.
    *
@@ -1051,8 +1085,12 @@ namespace VDISPLAY {
   /// Whether the virtual displays Hermes makes here are ones without HDR.
   sdr_display_e sdrVirtualDisplay();
 
-  /** Match only the owned KDE virtual output to the connecting client's HDR request. */
-  bool configureVirtualDisplayHdr(const std::string &displayName, bool hdr);
+  /** Match only the owned KDE virtual output to the connecting client's HDR request and screen. */
+  bool configureVirtualDisplayHdr(
+    const std::string &displayName,
+    bool hdr,
+    const std::optional<video::hdr_luminance_t> &luminance = std::nullopt
+  );
 
   /** Activate a virtual output using the current session's display protocol. */
   bool activateVirtualDisplayOutput(const std::string &displayName);

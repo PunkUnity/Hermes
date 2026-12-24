@@ -15,6 +15,7 @@
 
 // local includes
 #include "crypto.h"
+#include "hdr_luminance.h"
 #include "thread_safe.h"
 #include "uuid.h"
 
@@ -74,6 +75,7 @@ namespace rtsp_stream {
     int surround_info;
     std::string surround_params;
     bool enable_hdr;
+    std::optional<video::hdr_luminance_t> client_luminance;  ///< What the client's screen can show in HDR.
     bool force_sdr {false};  ///< The app is set to SDR: a 10-bit client gets 10-bit SDR.
     bool prefer_vulkan_video {false};  ///< Used when the host selects its encoder automatically.
     bool strict_gpu_only {false};  ///< The client asked that no frame go through CPU memory.
