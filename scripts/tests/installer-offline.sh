@@ -192,6 +192,10 @@ grep -q 'systemctl --user restart hermes' "$workdir/service-commands"
 [ ! -e "$workdir/unexpected-evdi-install" ]
 
 
+# The other tests run on an installed kernel, also in a container.
+kernel_modules_dir="$workdir/modules"
+mkdir -p "$kernel_modules_dir/$(uname -r)/kernel"
+
 # Version parsing must agree with the package managers, not just GitHub tags.
 (
   distro=arch
@@ -301,6 +305,183 @@ done
   allow_hermes_downgrade
   package_fits nightly.deb
 )
+
+# A running kernel that is no longer installed needs a restart, not a repair,
+# and the note names the kernels without the driver.
+for scenario in ready lts-only none newer-release development dry-run current; do
+  (
+    MODE=update
+    DRY_RUN=0
+    distro=arch
+    notes=()
+    [ "$scenario" != dry-run ] || DRY_RUN=1
+    kernel_modules_dir="$workdir/modules-$scenario"
+    mkdir -p "$kernel_modules_dir/7.3.10-1-cachyos/kernel" "$kernel_modules_dir/6.18.69-1-lts/kernel"
+    [ "$scenario" != current ] || mkdir -p "$kernel_modules_dir/7.3.9-2-cachyos/kernel"
+    uname() { echo 7.3.9-2-cachyos; }
+    dkms() {
+      case "$scenario:$*" in
+        none:* | current:*) ;;
+        lts-only:*7.3.10*) ;;
+        *'-k '*) printf 'hermes-kms/0.5.0, %s, x86_64: installed\n' "${*: -1}" ;;
+      esac
+    }
+    keep_installed_kms_main() { [ "$scenario" = development ] && touch "$workdir/kept-development"; }
+    kms_installed_version() { echo 0.5.0; }
+    find_kms_release() {
+      KMS_RELEASE=v0.5.0
+      [ "$scenario" != newer-release ] || KMS_RELEASE=v0.6.0
+      kms_expected_version=${KMS_RELEASE#v}
+    }
+    ask() { touch "$workdir/asked-$scenario"; return 1; }
+    as_root() { touch "$workdir/changed-$scenario"; }
+    update_kms > "$workdir/kernel-$scenario" 2>&1
+    [ "$scenario" = current ] || [ "$restart_pending" = 1 ]
+    printf '%s\n' "${notes[@]}" >> "$workdir/kernel-$scenario"
+  )
+done
+for scenario in ready newer-release development dry-run; do
+  grep -Fq 'It is ready for: 6.18.69-1-lts, 7.3.10-1-cachyos.' "$workdir/kernel-$scenario"
+done
+grep -Fq 'It is ready for: 6.18.69-1-lts. It is missing for: 7.3.10-1-cachyos.' "$workdir/kernel-lts-only"
+grep -Fq 'It is missing for: 6.18.69-1-lts, 7.3.10-1-cachyos.' "$workdir/kernel-none"
+for scenario in ready lts-only none newer-release development dry-run; do
+  [ ! -e "$workdir/asked-$scenario" ]
+  [ ! -e "$workdir/changed-$scenario" ]
+done
+[ ! -e "$workdir/kept-development" ]
+[ -e "$workdir/asked-current" ]
+
+# A dry run sees a driver that is in place.
+(
+  MODE=update
+  DRY_RUN=1
+  mkdir -p "$workdir/modules-dry/$(uname -r)/kernel"
+  kernel_modules_dir="$workdir/modules-dry"
+  dkms() { printf 'hermes-kms/0.5.0, %s, x86_64: installed\n' "$(uname -r)"; }
+  keep_installed_kms_main() { return 1; }
+  kms_installed_version() { echo 0.5.0; }
+  find_kms_release() { KMS_RELEASE=v0.5.0; kms_expected_version=0.5.0; }
+  ask() { exit 1; }
+  update_kms | grep -Fq 'already installed for this kernel'
+)
+
+# EVDI counts as updated only when its version changed.
+for scenario in same new failed; do
+  (
+    MODE=update
+    DRY_RUN=0
+    distro=ubuntu
+    notes=()
+    updated_evdi=0
+    need_reboot=0
+    installed_package_version() { cat "$workdir/evdi-version"; }
+    echo 1.14.1 > "$workdir/evdi-version"
+    ask() { return 0; }
+    pkg_install() {
+      [ "$scenario" != failed ] || return 1
+      [ "$scenario" != new ] || echo 1.14.2 > "$workdir/evdi-version"
+    }
+    update_evdi >/dev/null
+    printf '%s %s %s\n' "$updated_evdi" "$need_reboot" "${#notes[@]}" > "$workdir/evdi-$scenario"
+  )
+done
+[ "$(cat "$workdir/evdi-same")" = '0 0 0' ]
+[ "$(cat "$workdir/evdi-new")" = '1 1 0' ]
+[ "$(cat "$workdir/evdi-failed")" = '0 0 1' ]
+
+# A Gamescope that was installed counts as updated even if its check fails, and
+# a failed install does not end the run.
+for scenario in unverified failed other-error; do
+  (
+    MODE=update
+    DRY_RUN=0
+    distro=ubuntu
+    distro_version=24.04
+    notes=()
+    updated_gamescope=0
+    installed_package_version() { cat "$workdir/gamescope-version"; }
+    echo 0.9.0 > "$workdir/gamescope-version"
+    gamescope_binary() { echo /usr/bin/true; }
+    release_assets() { echo 'https://example.invalid/gamescope-hermes_0.7.0_ubuntu24.04_amd64.deb'; }
+    ask() { return 0; }
+    download_verified() { echo gamescope > "$2"; }
+    verify_gamescope_binary() { return 1; }
+    install_local_package() { printf '%s\n' "$*" > "$workdir/gamescope-args"
+      [ "$scenario" = failed ] || echo 0.7.0 > "$workdir/gamescope-version"
+      [ "$scenario" = unverified ]
+    }
+    update_gamescope >/dev/null
+    printf '%s %s\n' "$updated_gamescope" "${#notes[@]}" > "$workdir/gamescope-$scenario"
+  )
+done
+[ "$(cat "$workdir/gamescope-unverified")" = '1 1' ]
+[ "$(cat "$workdir/gamescope-failed")" = '0 1' ]
+[ "$(cat "$workdir/gamescope-other-error")" = '1 2' ]
+grep -q '^--allow-downgrades ' "$workdir/gamescope-args"
+
+# A restart counts only when Hermes keeps running, and a Hermes that was
+# stopped before the update is not reported as a fault.
+for scenario in runs crashes; do
+  (
+    MODE=update
+    DRY_RUN=0
+    updated_hermes=1
+    service_was_active=1
+    ask() { return 0; }
+    sleep() { :; }
+    systemctl() { [ "$scenario" = runs ] || [[ "$*" != *is-active* ]]; }
+    finish_update_service > "$workdir/restart-$scenario" 2>&1
+  )
+done
+grep -Fq 'Hermes restarted with the new executable.' "$workdir/restart-runs"
+grep -Fq 'Hermes is not running after the restart' "$workdir/restart-crashes"
+for state in inactive failed activating; do
+  (
+    MODE=update
+    DRY_RUN=0
+    service_was_active=0
+    hermes() { :; }
+    check_hermes_libraries() { :; }
+    check_isolation_method() { :; }
+    systemctl() { echo "$state"; return 3; }
+    restart_pending=1
+    post_install_checks > "$workdir/state-$state" 2>&1
+  )
+done
+grep -Fq 'Service not active' "$workdir/state-failed"
+grep -Fq 'Service not active' "$workdir/state-activating"
+mv "$workdir/state-inactive" "$workdir/stopped"
+grep -Fq 'stopped, as it was before the update' "$workdir/stopped"
+grep -Fq 'After a reboot, use' "$workdir/stopped"
+if grep -Fq 'Service not active' "$workdir/stopped"; then
+  echo "FAIL: a service stopped on purpose is reported as a fault" >&2
+  exit 1
+fi
+
+# An update says what it updated, and does not ask for a first login.
+(
+  MODE=update
+  DRY_RUN=0
+  notes=()
+  updated_hermes=1 updated_kms=0 updated_gamescope=1 updated_evdi=0
+  summary > "$workdir/summary-some"
+  updated_hermes=0 updated_gamescope=0
+  summary > "$workdir/summary-none"
+  MODE=install
+  summary > "$workdir/summary-install"
+  distro=arch distro_version='' distro_packaged=1
+  [ "$(system_name)" = arch ]
+  distro=ubuntu distro_version=24.04
+  [ "$(system_name)" = 'ubuntu 24.04' ]
+)
+grep -Fq 'Updated: Hermes, Gamescope.' "$workdir/summary-some"
+grep -Fq 'Updated: nothing.' "$workdir/summary-none"
+if grep -q 'create a username' "$workdir/summary-some"; then
+  echo "FAIL: an update asks for a first login" >&2
+  exit 1
+fi
+grep -q 'create a username' "$workdir/summary-install"
 
 # The KMS updater must never add a missing optional driver or Gamescope.
 (

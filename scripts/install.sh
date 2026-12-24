@@ -45,6 +45,8 @@ need_reboot=0
 config_changed=0
 config_backed_up=0
 service_was_active=0
+kernel_modules_dir=/lib/modules
+restart_pending=0
 updated_hermes=0
 hermes_apt_flags=()
 updated_kms=0
@@ -251,7 +253,7 @@ package_manager_name() {
 # How to call this system in a message.
 system_name() {
   if [ "$distro_packaged" = 1 ]; then
-    echo "${distro} ${distro_version}"
+    echo "${distro}${distro_version:+ $distro_version}"
   else
     echo "$distro_label"
   fi
@@ -572,7 +574,7 @@ kernel_headers_package() {
 }
 
 kernel_headers_present() {
-  [ -f "/lib/modules/$(uname -r)/build/Makefile" ]
+  [ -f "${kernel_modules_dir}/$(uname -r)/build/Makefile" ]
 }
 
 # What DKMS needs to build a driver. The headers package may have another name
@@ -946,6 +948,33 @@ hermes_asset_version() {
   esac
 }
 
+# Whether the running kernel is no longer installed, as after a kernel update
+# on Arch. Modules for it can no longer be built or loaded.
+running_kernel_replaced() {
+  [ ! -d "${kernel_modules_dir}/$(uname -r)/kernel" ] && ! kernel_headers_present
+}
+
+# Says which installed kernels have Hermes-KMS and which do not.
+kms_restart_note() {
+  local dir kernel status ready="" missing=""
+  for dir in "${kernel_modules_dir}"/*/kernel; do
+    [ -d "$dir" ] || continue
+    kernel=${dir%/kernel}
+    kernel=${kernel##*/}
+    status=$(dkms status -m hermes-kms -k "$kernel" 2>/dev/null || true)
+    if [[ "$status" == *': installed'* ]]; then
+      ready+=", $kernel"
+    else
+      missing+=", $kernel"
+    fi
+  done
+  printf 'The running kernel %s is no longer installed. Restart before updating or testing Hermes-KMS.' "$(uname -r)"
+  if [ -n "$ready" ]; then printf ' It is ready for: %s.' "${ready#, }"; fi
+  if [ -n "$missing" ]; then
+    printf ' It is missing for: %s. After starting that kernel, run this updater again.' "${missing#, }"
+  fi
+}
+
 # Prints newer, older or same for candidate relative to installed version.
 candidate_relation() {
   local installed=$1 candidate=$2 result first
@@ -1292,7 +1321,7 @@ preflight() {
     service_was_active=1
   fi
   if [ "$DRY_RUN" = 0 ]; then
-    info "sudo will ask for your password once."
+    info "sudo may ask for your password."
     sudo -v || die "sudo is needed to install packages."
     if ! sudo test -w /usr; then
       die "/usr is read-only, as on image-based systems, so packages cannot be installed here. See https://open-pantheon.github.io/Hermes/getting_started#image-based-distributions-bazzite-silverblue-steamos."
@@ -2233,6 +2262,11 @@ check_hermes_libraries() {
   notes+=("Hermes is installed but cannot start here: libraries are missing (see the post-install checks). Please report it at https://github.com/${HERMES_REPO}/issues.")
 }
 
+# Stopped, and not failed or in between two tries to start.
+hermes_is_stopped() {
+  [ "$(systemctl --user is-active hermes 2>/dev/null || true)" = inactive ]
+}
+
 post_install_checks() {
   step "Post-install checks"
   if [ "$DRY_RUN" = 1 ]; then
@@ -2247,6 +2281,8 @@ post_install_checks() {
   fi
   if systemctl --user is-active --quiet hermes 2>/dev/null; then
     ok "Hermes user service is active."
+  elif [ "$MODE" = update ] && [ "$service_was_active" = 0 ] && hermes_is_stopped; then
+    info "Hermes user service is stopped, as it was before the update."
   else
     warn "Service not active: run systemctl --user status hermes."
   fi
@@ -2269,7 +2305,11 @@ post_install_checks() {
     fi
   done
   info "Package checks cannot verify real GPU capture, input or private sessions."
-  info "After a reboot, use the Hermes Audio/Video diagnostics and test a stream."
+  if [ "$need_reboot" = 1 ] || [ "$restart_pending" = 1 ]; then
+    info "After a reboot, use the Hermes Audio/Video diagnostics and test a stream."
+  else
+    info "Use the Hermes Audio/Video diagnostics and test a stream."
+  fi
 }
 
 summary() {
@@ -2279,9 +2319,17 @@ summary() {
     return 0
   fi
   if [ "$MODE" = update ]; then
-    info "Update summary (1=updated; 0=unchanged/skipped): Hermes=$updated_hermes KMS=$updated_kms Gamescope=$updated_gamescope EVDI=$updated_evdi"
+    local updated=""
+    [ "$updated_hermes" = 1 ] && updated+=", Hermes"
+    [ "$updated_kms" = 1 ] && updated+=", Hermes-KMS"
+    [ "$updated_gamescope" = 1 ] && updated+=", Gamescope"
+    [ "$updated_evdi" = 1 ] && updated+=", EVDI"
+    updated=${updated#, }
+    info "Updated: ${updated:-nothing}."
+    info "Web UI: https://localhost:47990"
+  else
+    info "Web UI: https://localhost:47990 (create a username and password on first visit)."
   fi
-  info "Web UI: https://localhost:47990 (create a username and password on first visit)."
   [ "$kms_ready" = 1 ] && info "Hermes-KMS: DKMS installed for this kernel."
   [ "$did_kwin_virtual" = 1 ] && info "KWin virtual desktop: enabled (needs KDE Plasma 6 Wayland)."
   [ "$did_broker" = 1 ] && info "Private-seat brokers: configured."
@@ -2375,8 +2423,13 @@ update_hermes() {
 # release is never downgraded.
 update_kms() {
   step "Update existing Hermes-KMS"
-  keep_installed_kms_main && return 0
   local current core_version relation native_version src
+  if running_kernel_replaced && [ -n "$(kms_installed_version || true)" ]; then
+    restart_pending=1
+    if [ "$DRY_RUN" = 1 ]; then warn "$(kms_restart_note)"; else notes+=("$(kms_restart_note)"); fi
+    return 0
+  fi
+  keep_installed_kms_main && return 0
   current=$(kms_installed_version || true)
   if [ -z "$current" ]; then
     info "Hermes-KMS is not installed; skipping optional driver."
@@ -2397,7 +2450,8 @@ update_kms() {
     return 0
   fi
   if [ "$relation" = same ]; then
-    if has_kms_installed; then
+    # Looking changes nothing, so a dry run looks too.
+    if DRY_RUN=0 has_kms_installed; then
       kms_ready=1
       ok "Hermes-KMS $current is already installed for this kernel."
       return 0
@@ -2536,14 +2590,23 @@ update_gamescope() {
     ok "Gamescope rolling artifact unchanged and the patched binary is usable."
     return 0
   fi
+  local install=(install_local_package)
   if [ "$relation" = same ]; then
-    install_local_update_package "$file"
-  else
-    install_local_package "$file"
+    install=(install_local_update_package)
+  elif [ "$relation" = older ] && [ "$distro" = ubuntu ]; then
+    install+=(--allow-downgrades)
   fi
+  if ! "${install[@]}" "$file"; then
+    # The package manager also reports an error about another package.
+    if [ "$(installed_package_version "$(gamescope_package_name)" || true)" != "$candidate" ] || [ "$relation" = same ]; then
+      notes+=("Gamescope was not updated; the package manager's output above says why.")
+      return 0
+    fi
+    notes+=("Gamescope is installed, but the package manager reported an error; its output above says why.")
+  fi
+  updated_gamescope=1
   if verify_gamescope_binary; then
     did_gamescope=1
-    updated_gamescope=1
     remember_asset gamescope "$digest"
     ok "Hermes Gamescope updated."
   else
@@ -2552,36 +2615,49 @@ update_gamescope() {
 }
 
 update_evdi() {
-  local package
+  local package before failed=0
   case "$distro" in
     arch) package=evdi ;;
     ubuntu) package=evdi-dkms ;;
     fedora) return 0 ;;
   esac
-  [ -n "$(installed_package_version "$package" || true)" ] || return 0
+  before=$(installed_package_version "$package" || true)
+  [ -n "$before" ] || return 0
   step "Optional EVDI update"
   ask "Update the already installed EVDI package?" n || return 0
   if [ "$distro" = ubuntu ]; then
-    pkg_install evdi-dkms
+    pkg_install evdi-dkms || failed=1
   elif command -v paru >/dev/null 2>&1; then
-    run paru -S --noconfirm evdi
+    run paru -S --noconfirm evdi || failed=1
   elif command -v yay >/dev/null 2>&1; then
-    run yay -S --noconfirm evdi
+    run yay -S --noconfirm evdi || failed=1
   else
     warn "Cannot update AUR EVDI without a configured AUR helper."
     return 0
   fi
-  if [ "$DRY_RUN" = 0 ]; then
+  [ "$DRY_RUN" = 0 ] || return 0
+  if [ "$failed" = 1 ]; then
+    notes+=("EVDI was not updated completely; the output above says why.")
+  elif [ "$(installed_package_version "$package" || true)" = "$before" ]; then
+    ok "EVDI $before is already the latest version."
+  else
     updated_evdi=1
     need_reboot=1
   fi
+}
+
+# systemd reports a restart as done before Hermes had time to fail.
+hermes_stays_active() {
+  [ "$DRY_RUN" = 0 ] || return 0
+  sleep 3
+  systemctl --user is-active --quiet hermes 2>/dev/null
 }
 
 finish_update_service() {
   [ "$updated_hermes" = 1 ] || return 0
   step "Hermes service after update"
   if [ "$service_was_active" = 0 ]; then
-    info "Hermes was stopped; preserving its stopped/disabled state."
+    info "Hermes was not running before the update, so it was not started."
     return 0
   fi
   explain <<'EOF'
@@ -2590,10 +2666,10 @@ Restarting disconnects clients, so it requires confirmation.
 EOF
   if ask "Restart the existing Hermes service now?" n; then
     run systemctl --user daemon-reload
-    if run systemctl --user restart hermes; then
+    if run systemctl --user restart hermes && hermes_stays_active; then
       ok "Hermes restarted with the new executable."
     else
-      warn "Hermes service could not be restarted; check its status."
+      warn "Hermes is not running after the restart; check systemctl --user status hermes."
     fi
   else
     notes+=("Hermes was updated but not restarted; restart it when no sessions are active.")
