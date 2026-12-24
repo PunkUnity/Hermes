@@ -74,11 +74,12 @@ meant to be stable.
 ### The commit is part of the version
 
 A stable release (a `v*` tag) ships the bare `VERSION` number. Every other
-build — nightly, PR, manual dispatch — appends its short commit:
+build — nightly, PR, manual dispatch — appends the UTC time of its commit and
+its short hash:
 
 ```
-0.5.1          # the v0.5.1 tag
-0.5.1+abc1234  # a nightly built from commit abc1234
+0.5.1                         # the v0.5.1 tag
+0.5.1+20261224105536.abc1234  # a nightly built from commit abc1234
 ```
 
 That version is what the boot log prints, what `/api/config` returns, and what
@@ -86,7 +87,8 @@ the Web UI home page shows, so a bug report from a nightly identifies the exact
 source it was built from. `+` is SemVer build metadata: it sorts *equal* to the
 plain version rather than below it, which is correct — a nightly is 0.5.1 plus
 commits, not a 0.5.1 pre-release. It is also the one separator that Arch
-`pkgver`, `dpkg` and `rpm` all accept.
+`pkgver`, `dpkg` and `rpm` all accept. The time is there for them: hashes alone
+sort at random, so a package manager could take a newer nightly for an older one.
 
 The `version` job in [`build.yml`](https://github.com/Open-Pantheon/Hermes/blob/main/.github/workflows/build.yml) computes it once
 and every package job passes it to mcpp as `BUILD_VERSION` along with
@@ -94,3 +96,53 @@ and every package job passes it to mcpp as `BUILD_VERSION` along with
 defaults to `BRANCH=local` and uses `pkgver` as `BUILD_VERSION`. An mcpp build
 from a checkout without both variables set appends `.<short-commit>` to the
 version on a feature branch and `.dirty` if Git detects tracked worktree changes.
+
+## The Arch package repository
+
+`pacman -Syu` can update Hermes from a signed package repository. It needs no
+server, because its files are part of the GitHub releases:
+
+| Repository | Served from | Contains |
+| --- | --- | --- |
+| `[hermes]` | the latest stable release | that release |
+| `[hermes-nightly]` | the `nightly` prerelease | the newest build of `main` |
+
+The `arch-repository` job in `build.yml` signs the packages and writes the
+database with `scripts/arch-repository.sh`. The installer offers to add the
+repository on Arch systems. Neither happens until there is a signing key.
+
+### Create the signing key
+
+A maintainer does this once, on a computer they trust:
+
+```bash
+scripts/create-arch-repository-key.sh ~/hermes-package-key
+```
+
+The script says what to do with the files it writes: the signing key becomes the
+secret `ARCH_REPO_SIGNING_KEY` of a GitHub environment named `arch-repository`,
+which only `main` and the release tags may use. The primary key and the
+revocation certificate stay offline. Commit the public key and the installer,
+which now holds its fingerprint.
+
+Set the secret before merging that commit. The next push to `main` then
+publishes `[hermes-nightly]`. `[hermes]` starts with the next stable release,
+and the installer does not offer a repository that is not there yet.
+
+`pacman -Syu` can fail for a few seconds while a nightly is being published,
+between the new database and its signature. Running it again is enough.
+
+### If the signing key leaks
+
+Users trust the key for every package it signs. Whoever can push to `main` or
+create `v*` tags can use it, so keep both limited to release maintainers.
+
+1. Remove the `ARCH_REPO_SIGNING_KEY` secret. Releases and nightlies stop until
+   there is a new one; the published ones stay up.
+2. With the offline primary key, revoke the signing subkey and add a new one.
+   Export the public key to `packaging/linux/arch/hermes-packages.asc`, and the
+   new subkey to the secret.
+3. Tell users to run the installer with `--update` again. Their computers trust
+   the leaked key, and refuse the new one, until pacman has the new key file.
+
+Without the primary key it takes a new key, and every user has to agree to it.

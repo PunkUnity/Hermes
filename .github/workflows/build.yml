@@ -95,9 +95,12 @@ jobs:
   # Build version (VERSION file + commit stamp)
   # ===========================================
   # A stable release (a `v*` tag) ships the bare VERSION number. Every other
-  # build — nightly, PR, manual dispatch — gets the short commit appended as
-  # SemVer build metadata (`0.5.1+abc1234`), so any nightly a user reports from
-  # can be traced back to the exact commit that produced it.
+  # build — nightly, PR, manual dispatch — gets its commit's UTC time and short
+  # hash appended as SemVer build metadata (`0.5.1+20261224105536.abc1234`), so
+  # any nightly a user reports from can be traced back to the exact commit that
+  # produced it, and package managers see that a newer build is newer. Hashes
+  # alone sort at random. Fourteen digits also sort above every version from
+  # before the time was added, on pacman and rpm.
   #
   # `+` is the one separator all three package formats accept (Arch pkgver
   # forbids `-`, rpm Version forbids `-`), and under SemVer build metadata
@@ -118,17 +121,18 @@ jobs:
         id: compute
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
+          commit_time="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M%S HEAD)"
+          [[ "$commit_time" =~ ^[0-9]{14}$ ]]
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             build_version="${version}"
           elif [[ "${GITHUB_REF_NAME}" =~ ^release/[a-z]+-[0-9]{4}-rc([0-9]+)$ ]]; then
             # RPM/ALPM sort numeric segments above alpha segments. A numeric
-            # source date sorts after RC1's seven-character hexadecimal suffix
-            # on all three package managers; use the commit date for repeatability.
+            # commit time sorts after RC1's seven-character hexadecimal suffix
+            # on all three package managers, and after every older nightly.
             rc_number="${BASH_REMATCH[1]}"
-            source_date="$(git show -s --format=%cs HEAD | tr -d '-')"
-            build_version="${version}+${source_date}.rc${rc_number}.${GITHUB_SHA:0:7}"
+            build_version="${version}+${commit_time}.rc${rc_number}.${GITHUB_SHA:0:7}"
           else
-            build_version="${version}+${GITHUB_SHA:0:7}"
+            build_version="${version}+${commit_time}.${GITHUB_SHA:0:7}"
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "build_version=${build_version}" >> "$GITHUB_OUTPUT"
@@ -1453,6 +1457,61 @@ jobs:
           if-no-files-found: error
 
   # ===========================================
+  # Arch package repository (database and signatures)
+  # ===========================================
+  # Lets `pacman -Syu` update Hermes. The files are published in the same
+  # release as the packages: [hermes] is served from the latest stable release
+  # and [hermes-nightly] from the nightly one. The signing key is a secret
+  # of the `arch-repository` environment, which only main and release tags may
+  # use, and only the step that signs sees it. Without the public
+  # key in packaging/linux/arch, releases go out without a repository. Once it is
+  # there, a missing secret stops them: a release without a database would make
+  # pacman -Syu fail for everyone who uses the repository.
+  arch-repository:
+    # Wherever release or nightly runs: they need this job.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: build-arch-pkg
+    runs-on: ubuntu-latest
+    environment: arch-repository
+    container:
+      image: archlinux:latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the Arch packages
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: hermes-streaming-arch-pkg
+          path: target/arch-packages/
+      - name: Sign the packages and write the database
+        shell: bash
+        env:
+          ARCH_REPO_SIGNING_KEY: ${{ secrets.ARCH_REPO_SIGNING_KEY }}
+        run: |
+          if [ ! -s packaging/linux/arch/hermes-packages.asc ]; then
+            echo "::notice title=Arch package repository::Not published: there is no signing key yet"
+            exit 0
+          fi
+          if [ -z "$ARCH_REPO_SIGNING_KEY" ]; then
+            echo "::error title=Arch package repository::The ARCH_REPO_SIGNING_KEY secret is not set"
+            exit 1
+          fi
+          name=hermes
+          if [ "$GITHUB_REF" = refs/heads/main ]; then name=hermes-nightly; fi
+          scripts/arch-repository.sh "$name" target/arch-packages target/arch-repository
+      - name: Upload the repository files
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: arch-repository
+          path: target/arch-repository/
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # ===========================================
   # Create Release (on tag)
   # ===========================================
   # Promoting a nightly to a stable release is done by pushing a vX.Y.Z tag
@@ -1462,7 +1521,7 @@ jobs:
   # build job needs [test], this release cannot publish unless the suite passed.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build-deb, build-arch-pkg, build-rpm, package-loader]
+    needs: [test, build-deb, build-arch-pkg, arch-repository, build-rpm, package-loader]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1495,7 +1554,7 @@ jobs:
   # commit so the release always points at the newest build.
   nightly:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [version, test, build-deb, build-arch-pkg, build-rpm, package-loader]
+    needs: [version, test, build-deb, build-arch-pkg, arch-repository, build-rpm, package-loader]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -1527,6 +1586,10 @@ jobs:
           done
           printf '%s\n' "${packages[@]}" | grep -E '^hermes-streaming-[0-9].*[.]pkg[.]tar[.]zst$'
           printf '%s\n' "${packages[@]}" > "$RUNNER_TEMP/hermes-nightly-assets.txt"
+          # Published last: pacman must not see a package that is not there yet.
+          if [ -d target/release-artifacts/arch-repository/database ]; then
+            mv target/release-artifacts/arch-repository/database target/arch-database
+          fi
 
       # Moved through the API rather than with `git push`. The push is
       # authenticated as the github-actions App, and GitHub refuses a ref push
@@ -1567,6 +1630,27 @@ jobs:
           prerelease: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the pacman database
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -d target/arch-database ]; then
+            # A release cannot swap two files at once, so keep the time between
+            # a new database and its signature short, and never stop in between.
+            for files in "hermes-nightly.db hermes-nightly.db.sig" "hermes-nightly.files hermes-nightly.files.sig"; do
+              for attempt in 1 2 3 4 5; do
+                # shellcheck disable=SC2086 # two file names
+                if (cd target/arch-database && gh release upload nightly $files --clobber --repo "$GITHUB_REPOSITORY"); then
+                  continue 2
+                fi
+                sleep $((attempt * 3))
+              done
+              exit 1
+            done
+          fi
 
       # Keep the previous packages until all replacements have been uploaded.
       # If the upload fails or the run is cancelled, do not remove stale assets.

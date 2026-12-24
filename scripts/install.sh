@@ -23,6 +23,10 @@ GAMESCOPE_RELEASE="hermes-nightly"
 GAMESCOPE_SOURCE_PREFIX="/opt/hermes-gamescope"
 CARD_BROKER_ALLOW="/etc/hermes/card-broker.allow"
 SESSION_BROKER_ALLOW="/etc/hermes/session-broker.allow"
+PACMAN_CONF="/etc/pacman.conf"
+# The fingerprint of packaging/linux/arch/hermes-packages.asc. While it is
+# empty there is no pacman repository, and the installer does not offer one.
+ARCH_REPO_KEY=""
 
 ASSUME_YES=0
 DRY_RUN=0
@@ -995,7 +999,7 @@ candidate_relation() {
 # Two builds of the same version differ only in the commit after the "+". That
 # says nothing about which one is newer, but package managers sort by it.
 same_version_builds() {
-  local build='^([^+]+)[+][0-9a-f]{7,40}(-.*)?$' version
+  local build='^([^+]+)[+]([0-9]{14}[.])?[0-9a-f]{7,40}(-.*)?$' version
   [ "$1" != "$2" ] && [[ "$1" =~ $build ]] || return 1
   version=${BASH_REMATCH[1]}
   [[ "$2" =~ $build ]] && [ "${BASH_REMATCH[1]}" = "$version" ]
@@ -2363,6 +2367,86 @@ install_local_update_package() {
   esac
 }
 
+# The repository files are part of the releases themselves: releases/latest is
+# the newest stable one, and "nightly" the rolling build.
+pacman_repository_server() {
+  case "$1" in
+    hermes) echo "https://github.com/${HERMES_REPO}/releases/latest/download" ;;
+    hermes-nightly) echo "https://github.com/${HERMES_REPO}/releases/download/nightly" ;;
+  esac
+}
+
+has_pacman_repository() {
+  pacman-conf --config "$PACMAN_CONF" --repo-list 2>/dev/null | grep -Fqx "$1"
+}
+
+# Gives pacman the current public key file, after checking that it holds the
+# pinned key and no other. Also needed later: a replaced signing key reaches a
+# computer only this way.
+add_pacman_key() {
+  local key_file="${workdir}/hermes-packages.asc" keys
+  download "https://raw.githubusercontent.com/${HERMES_REPO}/main/packaging/linux/arch/hermes-packages.asc" "$key_file" ||
+    return 1
+  [ "$DRY_RUN" = 0 ] || return 0
+  keys=$(gpg --batch --with-colons --show-keys "$key_file" 2>/dev/null |
+    awk -F: '$1 == "pub" { primary = 1 } $1 == "fpr" && primary { print $10; primary = 0 }' || true)
+  if [ "$keys" != "$ARCH_REPO_KEY" ]; then
+    warn "The downloaded key is not the one this installer expects."
+    return 1
+  fi
+  as_root pacman-key --add "$key_file"
+}
+
+# Lets pacman -Syu update Hermes. Trusting a key and adding a repository
+# affects the whole system, so --yes does not do it.
+offer_pacman_repository() {
+  [ "$distro" = arch ] && [ -n "$ARCH_REPO_KEY" ] || return 0
+  local name=hermes other=hermes-nightly server section
+  if [ "$CHANNEL" = nightly ]; then name=hermes-nightly other=hermes; fi
+  server=$(pacman_repository_server "$name")
+  if has_pacman_repository "$name" || has_pacman_repository "$other"; then
+    add_pacman_key ||
+      notes+=("The key of the Hermes package repository could not be refreshed. If pacman reports an invalid signature, run this again.")
+    if ! has_pacman_repository "$name"; then
+      notes+=("pacman updates Hermes from [$other]. To follow this channel instead, change that section in $PACMAN_CONF to [$name] with Server = $server")
+    fi
+    return 0
+  fi
+  # A repository without a database would make every pacman -Sy fail.
+  curl -fsSL -o /dev/null "${server}/${name}.db" 2>/dev/null || return 0
+  step "Updates through pacman"
+  explain <<EOF
+Hermes can come from its own signed package repository. pacman -Syu then
+updates it together with the rest of the system. This adds [$name] to the end
+of $PACMAN_CONF and makes pacman trust the key that signs Hermes packages.
+Restart Hermes yourself after such an update.
+EOF
+  ask "Add the $name package repository to pacman?" n || return 0
+  if ! add_pacman_key || ! as_root pacman-key --lsign-key "$ARCH_REPO_KEY"; then
+    notes+=("The key for the Hermes package repository could not be added, so neither was the repository.")
+    return 0
+  fi
+  # Fetch the database with a configuration of its own. This tests the
+  # repository first, and pacman -S refuses to work while the database of a
+  # configured repository is missing. Refreshing the others here would leave
+  # the system half updated.
+  section=$(printf '[%s]\nSigLevel = Required\nServer = %s' "$name" "$server")
+  printf '[options]\nArchitecture = auto\n%s\n' "$section" > "${workdir}/pacman-hermes.conf"
+  if ! as_root pacman -Sy --config "${workdir}/pacman-hermes.conf"; then
+    notes+=("pacman could not read the Hermes package repository, so it was not added.")
+    return 0
+  fi
+  if [ "$DRY_RUN" = 1 ]; then
+    info "Dry-run: would add [$name] to $PACMAN_CONF."
+    return 0
+  fi
+  if ! printf '\n%s\n' "$section" | as_root tee -a "$PACMAN_CONF" >/dev/null; then
+    notes+=("Could not write $PACMAN_CONF; the Hermes package repository was not added.")
+    return 0
+  fi
+  ok "pacman -Syu now updates Hermes from [$name]."
+}
+
 update_hermes() {
   step "Update Hermes host"
   local installed tag=latest assets url candidate relation digest
@@ -2705,6 +2789,7 @@ run_updater() {
   update_gamescope
   update_evdi
   update_isolation_method
+  offer_pacman_repository
   finish_update_service
   post_install_checks
   summary
@@ -2752,6 +2837,7 @@ main() {
   install_kms
   install_evdi_if_needed
   install_isolated
+  offer_pacman_repository
   setup_prelogin
   enable_service
   post_install_checks

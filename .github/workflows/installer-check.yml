@@ -5,12 +5,18 @@ on:
     paths:
       - 'scripts/install.sh'
       - 'scripts/tests/installer-*.sh'
+      - 'scripts/*arch-repository*.sh'
+      - 'scripts/tests/arch-repository.sh'
+      - 'packaging/linux/arch/**'
       - 'README.md'
       - '.github/workflows/installer-check.yml'
   pull_request:
     paths:
       - 'scripts/install.sh'
       - 'scripts/tests/installer-*.sh'
+      - 'scripts/*arch-repository*.sh'
+      - 'scripts/tests/arch-repository.sh'
+      - 'packaging/linux/arch/**'
       - 'README.md'
       - '.github/workflows/installer-check.yml'
   workflow_dispatch:
@@ -19,6 +25,20 @@ permissions:
   contents: read
 
 jobs:
+  # A real pacman installs from a repository signed with a throwaway key.
+  arch-repository:
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Python
+        run: pacman -Syu --noconfirm --needed python
+      - name: Pacman repository test
+        run: bash scripts/tests/arch-repository.sh
+
   installer:
     runs-on: ubuntu-24.04
     steps:
@@ -46,7 +66,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck --severity=error scripts/install.sh scripts/tests/installer-offline.sh scripts/tests/installer-dry-run.sh
+          shellcheck --severity=error scripts/install.sh scripts/tests/installer-offline.sh scripts/tests/installer-dry-run.sh \
+            scripts/arch-repository.sh scripts/create-arch-repository-key.sh scripts/tests/arch-repository.sh
 
   # Resolves every supported distribution's packages from the real releases
   # (Hermes stable and nightly, the latest Hermes-KMS) through a full --dry-run.

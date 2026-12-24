@@ -268,6 +268,8 @@ yes 0.8.1+733a73f 0.8.1+18f9c58
 no 0.8.1+18f9c58-1 0.8.1+18f9c58-1
 no 0.9.0+733a73f-1 0.8.1+18f9c58-1
 no 0.8.1-1 0.8.1+18f9c58-1
+yes 0.8.1+20261224105536.3220e5b-1 0.8.1+fc9c58a-1
+yes 0.8.1+20261224105536.3220e5b-1 0.8.1+20261225105536.18f9c58-1
 no 0.8.1+20261201.rc1.733a73f 0.8.1+18f9c58
 EOF
 for scenario in update install stable newer-version; do
@@ -1508,5 +1510,63 @@ if (
 fi
 grep -Fq 'the installer stopped during "Some step"' "$workdir/unexplained"
 grep -Fq 'last command it ran was: false' "$workdir/unexplained"
+
+# The pacman repository is offered only when there is one, and is added only
+# with consent and the pinned key.
+for scenario in added no-key no-database declined wrong-key bad-database configured other-channel other-distro; do
+  (
+    trap '[ "$?" = 0 ] || echo "FAIL: pacman repository, scenario $scenario" >&2' EXIT
+    distro=arch
+    CHANNEL=nightly
+    notes=()
+    PACMAN_CONF="$workdir/pacman-$scenario.conf"
+    printf '[options]\n' > "$PACMAN_CONF"
+    ARCH_REPO_KEY=EXPECTED
+    case "$scenario" in
+      no-key) ARCH_REPO_KEY="" ;;
+      configured) printf '[hermes-nightly]\n' >> "$PACMAN_CONF" ;;
+      other-channel) printf '[hermes]\n' >> "$PACMAN_CONF" ;;
+      other-distro) distro=ubuntu ;;
+    esac
+    before=$(< "$PACMAN_CONF")
+    pacman-conf() { sed -n 's/^\[\(.*\)\]$/\1/p' "$PACMAN_CONF" | grep -vx options; }
+    curl() { [ "$scenario" != no-database ] && [[ "$*" == *download/nightly/hermes-nightly.db ]]; }
+    download() { echo key > "$2"; }
+    ask() { asked=1; [ "$scenario" != declined ]; }
+    gpg() {
+      printf 'pub:::\nfpr:::::::::EXPECTED:\nsub:::\nfpr:::::::::SUBKEY:\n'
+      [ "$scenario" != wrong-key ] || printf 'pub:::\nfpr:::::::::OTHER:\n'
+    }
+    as_root() {
+      case "$1" in
+        pacman-key) echo "$*" >> "$PACMAN_CONF.keys" ;;
+        pacman) [ "$scenario" != bad-database ] && grep -Fqx '[hermes-nightly]' "$workdir/pacman-hermes.conf" ;;
+        tee) "$@" ;;
+        *) exit 1 ;;
+      esac
+    }
+    asked=0
+    offer_pacman_repository >/dev/null
+    if [ "$scenario" = added ]; then
+      grep -Fqx '[hermes-nightly]' "$PACMAN_CONF"
+      grep -Fqx 'SigLevel = Required' "$PACMAN_CONF"
+      grep -Fqx "pacman-key --lsign-key EXPECTED" "$PACMAN_CONF.keys"
+    else
+      [ "$(< "$PACMAN_CONF")" = "$before" ]
+      expect_asked=0 expect_keys="" expect_notes=0
+      case "$scenario" in
+        declined) expect_asked=1 ;;
+        wrong-key) expect_asked=1 expect_notes=1 ;;
+        bad-database) expect_asked=1 expect_notes=1 expect_keys=$'--add\n--lsign-key' ;;
+        # A replaced signing key has to reach computers that have the repository.
+        configured) expect_keys=--add ;;
+        other-channel) expect_keys=--add expect_notes=1 ;;
+      esac
+      [ "$asked" = "$expect_asked" ]
+      [ "${#notes[@]}" = "$expect_notes" ]
+      [ "$(awk '{ print $2 }' "$PACMAN_CONF.keys" 2>/dev/null || true)" = "$expect_keys" ]
+    fi
+  )
+done
 
 echo "Installer offline helper tests passed."
