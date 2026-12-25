@@ -35,6 +35,7 @@
 #include "dmabuf_mapping.h"
 #include "game_hdr_glsl.h"
 #include "graphics.h"
+#include "hermes_kms_capture.h"
 #include "kms_plane.h"
 #include "misc.h"
 #include "pyrowave.h"
@@ -2789,7 +2790,8 @@ namespace platf {
           ++sequence;
         }
         img->sequence = sequence;
-        img->frame_timestamp = std::chrono::steady_clock::now();
+        // When only the cursor moved, the commit time is that of an older picture.
+        img->frame_timestamp = VDISPLAY::hermes_kms::capture_time(primary_advanced ? frame.commit_ns : 0, std::chrono::steady_clock::now());
         attach_hermes_cursor(
           *img,
           cursor_requested,
@@ -3117,10 +3119,10 @@ namespace platf {
           }
         }
 
-        // The frame exists from here on. Stamp it now, so the copy below is
-        // part of the reported processing latency instead of hiding before
-        // the timestamp the way it used to.
-        const auto frame_ready = std::chrono::steady_clock::now();
+        // Taken before the copy below, so that it is part of the reported
+        // processing latency even without a commit time. When only the cursor
+        // moved, the commit time is that of an older picture.
+        const auto captured = VDISPLAY::hermes_kms::capture_time(frame.sequence != last_sequence ? frame.commit_ns : 0, std::chrono::steady_clock::now());
 
         std::optional<cursor_t> pending_cursor;
         uint64_t pending_cursor_sequence = last_cursor_sequence;
@@ -3209,7 +3211,7 @@ namespace platf {
         }
         last_cursor_requested = cursor_requested;
 
-        img_out->frame_timestamp = frame_ready;
+        img_out->frame_timestamp = captured;
         return platf::capture_e::ok;
       }
 

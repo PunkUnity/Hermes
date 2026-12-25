@@ -1230,6 +1230,7 @@ namespace VDISPLAY {
     uint32_t offset[4] {0, 0, 0, 0};
     int sync_file_fd {-1};
     uint64_t sequence {0};
+    uint64_t commit_ns {0};  ///< When the compositor's commit put the picture on the display, CLOCK_MONOTONIC.
     long long acquire_ns {0};  ///< Time spent in the ACQUIRE_FRAME ioctl only.
 
     void close();  ///< Close all owned fds (dma_buf_fd[] and sync_file_fd).

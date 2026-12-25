@@ -9277,6 +9277,7 @@ namespace VDISPLAY {
     out.modifier = frame.modifier;
     out.plane_count = frame.plane_count;
     out.sequence = frame.sequence;
+    out.commit_ns = frame.timestamp_ns;
     out.sync_file_fd = frame.sync_file_fd;
     for (uint32_t i = 0; i < 4; ++i) {
       out.dma_buf_fd[i] = frame.dma_buf_fd[i];
