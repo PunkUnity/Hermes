@@ -60,12 +60,13 @@ namespace {
   };
 
   /// The encode loop's use of the limiter: pictures arrive one @ref latency after their capture.
-  std::vector<sent_t> run(const std::vector<time_point> &pictures, duration frame) {
-    limiter_t limiter {frame, idle};
+  /// @param longest_wait What the minimum frame rate allows between frames.
+  std::vector<sent_t> run(const std::vector<time_point> &pictures, duration frame, duration longest_wait = idle) {
+    limiter_t limiter {frame};
     std::vector<sent_t> out;
     auto now = start;
     for (std::size_t i = 0; i < pictures.size() || limiter.holding();) {
-      const auto timeout = now + limiter.wait(now, idle);
+      const auto timeout = now + limiter.wait(now, longest_wait);
       std::optional<limiter_t::frame_t> arrived;
       if (i < pictures.size() && (!limiter.holding() || pictures[i] + latency <= timeout)) {
         now = std::max(now, pictures[i] + latency);
@@ -192,7 +193,7 @@ TEST(VideoFrameLimiter, SendsTheNewestPictureOfABurstAfterAStall) {
 }
 
 TEST(VideoFrameLimiter, SendsAHeldPictureAtOnceForAKeyFrame) {
-  limiter_t limiter {period(60), idle};
+  limiter_t limiter {period(60)};
   EXPECT_TRUE(limiter.next(limiter_t::frame_t {0, start}, start));
   EXPECT_FALSE(limiter.next(limiter_t::frame_t {1, start + 1ms}, start + 1ms));
   ASSERT_TRUE(limiter.holding());
@@ -206,7 +207,7 @@ TEST(VideoFrameLimiter, SendsAHeldPictureAtOnceForAKeyFrame) {
 }
 
 TEST(VideoFrameLimiter, RepeatsWaitTheIdleTimeAndDoNotDelayTheNextPicture) {
-  limiter_t limiter {period(60), idle};
+  limiter_t limiter {period(60)};
   EXPECT_EQ(limiter.wait(start, idle), idle);
   EXPECT_TRUE(limiter.next(limiter_t::frame_t {0, start}, start));
   // Nothing new: the encode loop repeats the previous picture.
@@ -215,17 +216,23 @@ TEST(VideoFrameLimiter, RepeatsWaitTheIdleTimeAndDoNotDelayTheNextPicture) {
   EXPECT_TRUE(limiter.next(limiter_t::frame_t {1, start + idle + 1ms}, start + idle + 1ms));
 }
 
-TEST(VideoFrameLimiter, HoldsNoLongerThanTheMinimumFrameRateAllows) {
-  limiter_t limiter {period(60), 5ms};
-  EXPECT_TRUE(limiter.next(limiter_t::frame_t {0, start}, start));
-  EXPECT_FALSE(limiter.next(limiter_t::frame_t {1, start + 1ms}, start + 1ms));
-  EXPECT_EQ(limiter.wait(start + 1ms, 5ms), 5ms);
-  EXPECT_TRUE(limiter.next(std::nullopt, start + 6ms));
+TEST(VideoFrameLimiter, AMinimumFrameRateAboveTheStreamsSendsNothingLateOrTooOften) {
+  for (const double display : {60.05, 75.0, 120.0, 144.0, 240.0}) {
+    for (const double minimum : {30.0, 60.0, 120.0, 240.0, 1000.0}) {
+      SCOPED_TRACE(std::to_string(display) + " on 60, at least " + std::to_string(minimum));
+      const auto pictures = captures(display, static_cast<std::size_t>(display * 60), 200us);
+      const auto sent = run(pictures, period(60), period(minimum));
+      expect_sound(pictures, sent, period(60));
+      EXPECT_GE(sent.size(), 3600 * 99 / 100);
+      // Only the last picture may have to wait.
+      EXPECT_LE(measure(pictures, sent).delayed, 1);
+    }
+  }
 }
 
 TEST(VideoFrameLimiter, ReleasesAReplacedPicture) {
   // Held pictures are capture buffers, which the display needs back.
-  video::frame_limiter_t<std::shared_ptr<int>> limiter {period(60), idle};
+  video::frame_limiter_t<std::shared_ptr<int>> limiter {period(60)};
   EXPECT_TRUE(limiter.next({{std::make_shared<int>(0), start}}, start));
   auto held = std::make_shared<int>(1);
   EXPECT_FALSE(limiter.next({{held, start + 1ms}}, start + 1ms));

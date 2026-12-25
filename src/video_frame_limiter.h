@@ -36,16 +36,15 @@ namespace video {
       clock_t::time_point captured;
     };
 
-    /**
-     * @param period Time between frames at the client's rate.
-     * @param longest_wait Longest time the stream may go without a frame.
-     */
-    frame_limiter_t(clock_t::duration period, clock_t::duration longest_wait):
+    /// @param period Time between frames at the client's rate.
+    explicit frame_limiter_t(clock_t::duration period):
         period {period},
         early {period * 3 / 4},
         // Longer than a period: at a display rate just above the stream's, the
         // next picture must win, or every one would be sent late from then on.
-        hold {std::min(period * 5 / 4, longest_wait)} {}
+        // Not shortened by a high minimum frame rate, for the same reason: each
+        // late picture would also move the next turn further ahead of the clock.
+        hold {period * 5 / 4} {}
 
     /// Whether a picture is waiting for a newer one.
     [[nodiscard]] bool holding() const {

@@ -2851,7 +2851,7 @@ namespace video {
     }
 
     using limiter_t = frame_limiter_t<std::shared_ptr<platf::img_t>>;
-    limiter_t limiter {encode_frame_period, max_frametime};
+    limiter_t limiter {encode_frame_period};
     bool missing_frame_timestamp_warning_logged = false;
 
     while (true) {
