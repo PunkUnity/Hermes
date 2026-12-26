@@ -4,12 +4,14 @@ on:
   push:
     paths:
       - 'scripts/install.sh'
+      - 'hermes.install'
       - 'scripts/tests/installer-*.sh'
       - 'README.md'
       - '.github/workflows/installer-check.yml'
   pull_request:
     paths:
       - 'scripts/install.sh'
+      - 'hermes.install'
       - 'scripts/tests/installer-*.sh'
       - 'README.md'
       - '.github/workflows/installer-check.yml'

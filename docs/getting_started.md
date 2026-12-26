@@ -170,10 +170,13 @@ curl -fsSL https://raw.githubusercontent.com/Open-Pantheon/Hermes/main/scripts/i
 Run it in a terminal on the host, as the user who runs Hermes. Over SSH works
 too. The script:
 
-1. Finds the package for your system and asks before installing it.
-2. Updates the parts of the stack that are already installed, such as
-   Hermes-KMS and Gamescope. It does not add new ones, and your settings and
-   paired devices stay.
+1. Looks for a newer version of Hermes. If there is none, it says that Hermes
+   is up to date. Otherwise it shows the installed and the new version and asks
+   before updating.
+2. Does the same for the parts of the stack that are already installed:
+   Hermes-KMS, Gamescope and EVDI. It does not add new ones, and your settings
+   and paired devices stay. It also offers to install the current Gamescope
+   again if the installed one does not start.
 3. Asks whether to restart Hermes. The default is no, because a restart ends
    active streams, but the old version keeps running until you do. To restart
    later:

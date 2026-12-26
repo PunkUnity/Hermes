@@ -236,7 +236,7 @@ mkdir -p "$kernel_modules_dir/$(uname -r)/kernel"
 )
 [ ! -e "$workdir/unexpected-downgrade" ]
 
-# A newer package is installed and a record of the artifact is made.
+# A newer package is installed after a backup of the configuration.
 (
   distro=ubuntu
   distro_version=24.04
@@ -248,12 +248,10 @@ mkdir -p "$kernel_modules_dir/$(uname -r)/kernel"
   download() { printf 'new hermes package' > "$2"; }
   backup_config_for_update() { touch "$workdir/update-backup"; }
   install_local_package() { printf '%s\n' "$1" > "$workdir/update-installed"; }
-  remember_asset() { printf '%s' "$2" > "$workdir/update-digest"; }
   update_hermes >/dev/null
   [ "$updated_hermes" = 1 ]
 )
 [ -f "$workdir/update-installed" ]
-[ -s "$workdir/update-digest" ]
 [ -f "$workdir/update-backup" ]
 
 # A nightly of the installed stable version is an update on Fedora too.
@@ -298,7 +296,6 @@ for scenario in update install stable newer-version; do
     release_assets() { echo 'https://example.invalid/hermes_0.8.1%2B18f9c58_ubuntu24.04_amd64.deb'; }
     download() { printf 'nightly' > "$2"; }
     backup_config_for_update() { :; }
-    remember_asset() { :; }
     install_local_package() { printf '%s\n' "$*" > "$workdir/nightly-$scenario"; }
     if [ "$scenario" = install ]; then install_hermes; else update_hermes; fi >/dev/null
   )
@@ -378,7 +375,7 @@ done
   kms_installed_version() { echo 0.5.0; }
   find_kms_release() { KMS_RELEASE=v0.5.0; kms_expected_version=0.5.0; }
   ask() { exit 1; }
-  update_kms | grep -Fq 'already installed for this kernel'
+  update_kms | grep -Fq 'Hermes-KMS 0.5.0 is up to date and installed for this kernel.'
 )
 
 # EVDI counts as updated only when its version changed.
@@ -391,6 +388,7 @@ for scenario in same new failed; do
     updated_evdi=0
     need_reboot=0
     installed_package_version() { cat "$workdir/evdi-version"; }
+    offered_version() { echo 1.14.2; }
     echo 1.14.1 > "$workdir/evdi-version"
     ask() { return 0; }
     pkg_install() {
@@ -603,22 +601,280 @@ core=hermes-kms-dkms_0.5.0-1_all.deb broker=hermes-kms-seatd_0.5.0-1_all.deb com
 )
 [ ! -e "$workdir/unexpected-kms-install" ]
 
-# Gamescope rolling releases can reuse a version string. Compare artifact
-# digests and skip installing when the package is unchanged.
+# Every component is compared first. The same version is up to date: nothing is
+# asked or downloaded. Otherwise both versions are shown before the question.
+update_case() {
+  # $1 = component, $2 = installed, $3 = available, $4 = answer, $5 = Gamescope works
+  # Not named like the variables of the functions under test, which would hide them.
+  local component=$1 have=$2 offered=$3 answer=$4 works=${5:-yes}
+  rm -f "$workdir/asked" "$workdir/changed"
+  (
+    MODE=update CHANNEL=nightly distro=arch DRY_RUN=${dry:-0}
+    KMS_RELEASE="" kms_ready=0 did_gamescope=0 notes=()
+    updated_hermes=0 updated_gamescope=0 updated_evdi=0
+    installed_package_version() { echo "$have"; }
+    keep_installed_kms_main() { return 1; }
+    running_kernel_replaced() { return 1; }
+    kernel_headers_present() { return 0; }
+    dkms() { printf 'hermes-kms/%s, %s, x86_64: installed\n' "${have%-1}" "$(uname -r)"; }
+    paru() { :; }
+    offered_version() { echo "$offered"; }
+    release_assets() {
+      case "$component" in
+        hermes) echo "https://example.invalid/hermes-streaming-${offered/+/%2B}-x86_64.pkg.tar.zst" ;;
+        gamescope) echo "https://example.invalid/gamescope-hermes-$offered-x86_64.pkg.tar.zst" ;;
+        kms) kms_release_files "v${offered%%.r*}" "hermes-kms-dkms-git-$offered-any.pkg.tar.zst" SHA256SUMS ;;
+      esac
+    }
+    gamescope_binary() { echo "$workdir/gamescope-$works"; }
+    ask() { printf '%s [%s]\n' "$1" "$2" | tee -a "$workdir/asked"; [ "$answer" = y ]; }
+    download() { echo "download ${2##*/}" >> "$workdir/changed"; echo package > "$2"; }
+    download_checked_kms() { echo "download ${3##*/}" >> "$workdir/changed"; }
+    run() { echo "run $*" >> "$workdir/changed"; }
+    as_root() { echo "root $*" >> "$workdir/changed"; }
+    pkg_install() { echo "install $*" >> "$workdir/changed"; }
+    backup_config_for_update() { :; }
+    "update_$component"
+    echo "flags kms_ready=$kms_ready did_gamescope=$did_gamescope updated=$updated_hermes$updated_gamescope$updated_evdi"
+  ) > "$workdir/update-output" 2>&1
+}
+printed() {
+  local line
+  for line in "$@"; do
+    grep -Fq -- "$line" "$workdir/update-output" || {
+      echo "FAIL: an update did not print: $line" >&2
+      cat "$workdir/update-output" >&2
+      exit 1
+    }
+  done
+}
+untouched() {
+  if [ -e "$workdir/changed" ]; then echo "FAIL: an update changed something: $(cat "$workdir/changed")" >&2; exit 1; fi
+}
+not_asked() {
+  untouched
+  if [ -e "$workdir/asked" ]; then echo "FAIL: an update asked: $(cat "$workdir/asked")" >&2; exit 1; fi
+}
+printf '#!/bin/sh\necho "  --prefer-drm"\n' > "$workdir/gamescope-yes"
+printf '#!/bin/sh\nexit 127\n' > "$workdir/gamescope-no"
+chmod +x "$workdir/gamescope-yes" "$workdir/gamescope-no"
+
+nightly=0.8.1+20261226005222.7daf26d-1
+scope=3.17.3.r3011.gd6e056c-1
+for dry in 0 1; do
+  update_case hermes "$nightly" "$nightly" y
+  printed "Hermes $nightly is up to date (latest nightly)."; not_asked
+  # Builds from before the time was added name their commit as well.
+  update_case hermes 0.8.1+3220e5b-1 0.8.1+3220e5b-1 y
+  printed 'Hermes 0.8.1+3220e5b-1 is up to date'; not_asked
+  update_case gamescope "$scope" "$scope" y
+  printed "Hermes Gamescope $scope is up to date." did_gamescope=1 updated=000; not_asked
+  update_case kms 0.5.0.r213.g18b3b8c-1 0.5.0.r213.g18b3b8c-1 y
+  printed 'Hermes-KMS 0.5.0.r213.g18b3b8c-1 is up to date' kms_ready=1; not_asked
+  # Another commit with the release's version number is not called the release.
+  update_case kms 0.5.0.r220.gabcdef1-1 0.5.0.r213.g18b3b8c-1 y
+  printed 'installed for this kernel and newer than the latest release, 0.5.0.r213.g18b3b8c-1.' kms_ready=1; not_asked
+  update_case kms 0.5.0.r213.gabcdef1-1 0.5.0.r213.g18b3b8c-1 y
+  printed 'The latest release, 0.5.0.r213.g18b3b8c-1, has the same driver version.' kms_ready=1; not_asked
+  if grep -q 'up to date' "$workdir/update-output"; then echo "FAIL: a development build was called up to date" >&2; exit 1; fi
+  update_case evdi 1.14.11-1 1.14.11-1 y
+  printed 'EVDI 1.14.11-1 is up to date; paru has no newer version.'; not_asked
+  update_case evdi 1.14.12-1 1.14.11-1 y
+  printed 'EVDI 1.14.12-1 is up to date'; not_asked
+done
+dry=0
+
+# Something newer: both versions, then the question; "no" changes nothing.
+update_case hermes 0.8.1+3220e5b-1 "$nightly" n
+printed 'Installed: Hermes 0.8.1+3220e5b-1' "Available: Hermes $nightly (nightly)" "Update Hermes to $nightly (nightly)? [y]" updated=000; untouched
+update_case gamescope 3.17.3.r3000.gb2beab3-1 "$scope" n
+printed 'Installed: Hermes Gamescope 3.17.3.r3000.gb2beab3-1' "Available: Hermes Gamescope $scope" 'Update Hermes Gamescope? [y]' updated=000; untouched
+update_case gamescope "$scope" 3.17.3.r3000.gb2beab3-1 n
+printed "Installed: Hermes Gamescope $scope" 'Available: Hermes Gamescope 3.17.3.r3000.gb2beab3-1' 'Explicitly downgrade Gamescope? [n]'; untouched
+update_case kms 0.5.0.r213.g18b3b8c-1 0.6.0.r300.g1234567-1 n
+printed 'Installed: Hermes-KMS 0.5.0.r213.g18b3b8c-1' 'Available: Hermes-KMS 0.6.0' 'Update Hermes-KMS? [y]'; untouched
+# A build from before the release has its driver version, but is older.
+update_case kms 0.5.0.r100.gaaaaaaa-1 0.5.0.r213.g18b3b8c-1 n
+printed 'Installed: Hermes-KMS 0.5.0.r100.gaaaaaaa-1' 'Available: Hermes-KMS 0.5.0.r213.g18b3b8c-1' 'Update Hermes-KMS? [y]' kms_ready=1; untouched
+update_case kms 0.5.0.r100.gaaaaaaa-1 0.5.0.r213.g18b3b8c-1 y
+grep -Fxq 'download hermes-kms-dkms-git-0.5.0.r213.g18b3b8c-1-any.pkg.tar.zst' "$workdir/changed"
+update_case evdi 1.14.11-1 1.14.12-1 n
+printed 'Installed: EVDI 1.14.11-1' 'Available: EVDI 1.14.12-1' 'Update EVDI? [n]' updated=000; untouched
+update_case evdi 1.14.11-1 1.14.12-1 y
+grep -Fxq 'run paru -S --noconfirm evdi' "$workdir/changed"
+# Without an answer from the package manager the question stays.
+update_case evdi 1.14.11-1 '' n
+printed 'Could not find out whether there is a newer EVDI than the installed 1.14.11-1.' 'Update the already installed EVDI package? [n]'; untouched
+
+# The latest Gamescope that does not start is offered again, and only then.
+update_case gamescope "$scope" "$scope" n no
+printed "Hermes Gamescope $scope is the latest version, but the installed one does not work." "Reinstall Hermes Gamescope $scope? [y]" did_gamescope=0; untouched
+update_case gamescope "$scope" "$scope" y no
+grep -Fxq "download gamescope-hermes-$scope-x86_64.pkg.tar.zst" "$workdir/changed"
+grep -Fq 'root pacman -U --noconfirm ' "$workdir/changed"
+
+# The rolling Gamescope is rebuilt under the same version. An older record of
+# another file, which former installers kept, does not bring the question back.
 (
-  distro=ubuntu
-  distro_version=24.04
-  installed_package_version() { echo 0.7.0; }
-  gamescope_binary() { echo /opt/hermes-gamescope/bin/gamescope; }
-  release_assets() { echo 'https://example.invalid/gamescope-hermes_0.7.0_ubuntu24.04_amd64.deb'; }
-  ask() { return 0; }
-  download() { printf 'rolling package' > "$2"; }
-  cached_asset_matches() { return 0; }
-  verify_gamescope_binary() { return 0; }
-  install_local_update_package() { touch "$workdir/unexpected-gamescope-reinstall"; }
-  update_gamescope >/dev/null
+  XDG_STATE_HOME="$workdir/state"
+  mkdir -p "$XDG_STATE_HOME/hermes/installer"
+  printf 'a%.0s' {1..64} > "$XDG_STATE_HOME/hermes/installer/gamescope.sha256"
+  printf 'https://example.invalid/gamescope-hermes-%s-x86_64.pkg.tar.zst %s\n' "$scope" "$(printf 'b%.0s' {1..64})" > "$workdir/asset-digests"
+  update_case gamescope "$scope" "$scope" y
 )
-[ ! -e "$workdir/unexpected-gamescope-reinstall" ]
+printed "Hermes Gamescope $scope is up to date."; not_asked
+rm -f "$workdir/asset-digests"
+
+# The available EVDI is read from what apt and the AUR helpers print. A tool
+# that fails or knows no version gives nothing, and does not end the run.
+mkdir -p "$workdir/evdi-bin"
+printf '#!/bin/sh\n[ "$1" = policy ] || exit 1\nprintf "%%s:\\n  Installed: 1.14.1\\n  Candidate: ${CANDIDATE}\\n  Version table:\\n *** 1.14.1 100\\n" "$2"\n' > "$workdir/evdi-bin/apt-cache"
+printf '#!/bin/sh\n[ "$1" = -Si ] || exit 1\nprintf "Repository      : aur\\nName            : %%s\\nVersion         : 1.14.11-1\\nDescription     : Version : 9\\n" "$2"\n' > "$workdir/evdi-bin/paru"
+printf '#!/bin/sh\necho "error: no such package" >&2\nexit 1\n' > "$workdir/evdi-bin/yay"
+chmod +x "$workdir/evdi-bin/"*
+(
+  PATH="$workdir/evdi-bin:$PATH"
+  export CANDIDATE=1.14.2+dfsg-1
+  [ "$(offered_version apt evdi-dkms)" = 1.14.2+dfsg-1 ]
+  CANDIDATE='(none)'
+  [ -z "$(offered_version apt evdi-dkms)" ]
+  [ "$(offered_version paru evdi)" = 1.14.11-1 ]
+  version=$(offered_version yay evdi)
+  [ -z "$version" ]
+)
+
+# The plain installer does not offer an installed Gamescope or Hermes-KMS
+# again either. It still offers the development driver and the backend choice.
+(
+  distro=arch did_gamescope=0 kms_ready=0 KMS_RELEASE="" notes=()
+  XDG_CONFIG_HOME="$workdir/config-plain"
+  installed_package_version() {
+    case "$1" in gamescope-hermes) echo "$scope" ;; *) echo 0.5.0.r213.g18b3b8c-1 ;; esac
+  }
+  dkms() { printf 'hermes-kms/0.5.0.r213.g18b3b8c, %s, x86_64: installed\n' "$(uname -r)"; }
+  kms_main_provenance() { return 1; }
+  gamescope_binary() { echo "$workdir/gamescope-yes"; }
+  release_assets() {
+    case "$1" in
+      "$KMS_REPO") kms_release_files v0.5.0 hermes-kms-dkms-git-0.5.0.r213.g18b3b8c-1-any.pkg.tar.zst ;;
+      *) echo "https://example.invalid/gamescope-hermes-$scope-x86_64.pkg.tar.zst" ;;
+    esac
+  }
+  ask() { echo "$1" >> "$workdir/plain-asked"; [ "$2" = y ]; }
+  download() { exit 96; }
+  as_root() { exit 97; }
+  install_gamescope
+  install_kms
+  [ "$did_gamescope:$kms_ready:$need_reboot" = 1:1:0 ]
+  [ "$(config_value virtual_display_backend)" = hermes_kms ]
+  install_kms
+) > "$workdir/plain-output" 2>&1 || { cat "$workdir/plain-output" >&2; exit 1; }
+[ "$(cat "$workdir/plain-asked")" = "Build Hermes-KMS from upstream main (experimental)?
+Make Hermes-KMS Hermes' virtual display backend?
+Build Hermes-KMS from upstream main (experimental)?" ]
+# The other states of an installed driver: a newer release is offered with both
+# versions, a missing build is named, and a newer driver is never replaced.
+plain_kms() {
+  # $1 = installed, $2 = kernel DKMS built it for, $3 = answer, $4 = distribution
+  local have=$1 kernel=$2 answer=$3 family=${4:-arch} file
+  rm -f "$workdir/asked" "$workdir/changed"
+  case "$family" in
+    arch) file=hermes-kms-dkms-git-0.5.0.r213.g18b3b8c-1-any.pkg.tar.zst ;;
+    ubuntu) file=hermes-kms-dkms_0.5.0-1_all.deb ;;
+    fedora) file=hermes-kms-dkms-0.5.0-1.fc44.noarch.rpm ;;
+  esac
+  (
+    distro=$family distro_version=45 kms_ready=0 KMS_RELEASE="" notes=()
+    installed_package_version() { case "$1" in hermes-kms-dkms*) echo "$have" ;; *) return 1 ;; esac; }
+    dkms() { printf 'hermes-kms/%s, %s, x86_64: installed\n' "${have%%-*}" "$kernel"; }
+    kms_main_provenance() { return 1; }
+    config_value() { echo hermes_kms; }
+    release_assets() { kms_release_files v0.5.0 "$file"; }
+    install_driver_build_tools() { return 0; }
+    kernel_headers_present() { return 0; }
+    choose_kms_backend() { :; }
+    ask() { printf '%s [%s]\n' "$1" "$2" | tee -a "$workdir/asked"; [ "$2$answer" = yy ]; }
+    download_checked_kms() { echo "download ${3##*/}" >> "$workdir/changed"; }
+    as_root() { echo "root $*" >> "$workdir/changed"; }
+    install_kms
+    echo "flags kms_ready=$kms_ready"
+    printf '%s\n' ${notes[@]+"${notes[@]}"}
+  ) > "$workdir/update-output" 2>&1
+}
+not_offered() {
+  untouched
+  [ "$(cat "$workdir/asked")" = 'Build Hermes-KMS from upstream main (experimental)? [n]' ] ||
+    { echo "FAIL: Hermes-KMS was offered: $(cat "$workdir/asked")" >&2; exit 1; }
+}
+running=$(uname -r)
+plain_kms 0.5.0.r100.gaaaaaaa-1 "$running" n
+printed 'Installed: Hermes-KMS 0.5.0.r100.gaaaaaaa-1' 'Available: Hermes-KMS 0.5.0.r213.g18b3b8c-1' 'Update Hermes-KMS? [y]' kms_ready=1; untouched
+plain_kms 0.5.0.r100.gaaaaaaa-1 "$running" y
+grep -Fxq 'download hermes-kms-dkms-git-0.5.0.r213.g18b3b8c-1-any.pkg.tar.zst' "$workdir/changed"
+plain_kms 0.5.0.r213.g18b3b8c-1 other-kernel n
+printed "is the latest version, but it is not installed for the running kernel $running." 'Reinstall Hermes-KMS 0.5.0.r213.g18b3b8c-1? [y]' kms_ready=0; untouched
+if grep -q 'Available:' "$workdir/update-output"; then echo "FAIL: a missing driver build was shown as an update" >&2; exit 1; fi
+plain_kms 0.5.0.r213.g18b3b8c-1 other-kernel y
+grep -Fq 'root pacman -U --noconfirm ' "$workdir/changed"
+for have in 0.6.0.r300.gbbbbbbb-1 0.5.0.r220.gabcdef1-1; do
+  plain_kms "$have" "$running" y
+  printed "Hermes-KMS $have is installed for this kernel and newer than the latest release, 0.5.0.r213.g18b3b8c-1." kms_ready=1; not_offered
+  plain_kms "$have" other-kernel y
+  printed 'not downgrading.' "Hermes-KMS $have was kept, but is not installed for $running" kms_ready=0; not_offered
+done
+plain_kms 0.5.0-1 "$running" y ubuntu
+printed 'Hermes-KMS 0.5.0-1 is up to date' kms_ready=1; not_offered
+# The release's Fedora 44 package is the same one on Fedora 45.
+plain_kms 0.5.0-1.fc45 "$running" y fedora
+printed 'Hermes-KMS 0.5.0-1.fc45 is up to date' kms_ready=1; not_offered
+
+# Declining a newer Gamescope keeps the installed one in use.
+(
+  distro=arch did_gamescope=0 notes=()
+  installed_package_version() { echo 3.17.3.r3000.gb2beab3-1; }
+  gamescope_binary() { echo "$workdir/gamescope-yes"; }
+  release_assets() { echo "https://example.invalid/gamescope-hermes-$scope-x86_64.pkg.tar.zst"; }
+  ask() { return 1; }
+  download() { exit 96; }
+  install_gamescope >/dev/null
+  [ "$did_gamescope" = 1 ]
+)
+
+# The Arch package's own messages: advice on a fresh install, only faults on an
+# update, and the moved configuration only when coming from before 0.5.0.
+package_hook() {
+  # $1 = EVDI status, then the hook and its arguments
+  local evdi=$1
+  shift
+  (
+    # shellcheck disable=SC1091
+    source "$repo_dir/hermes.install"
+    do_setcap() { :; }
+    do_udev_reload() { :; }
+    fix_asset_permissions() { :; }
+    hermes_kms_present() { [ "$evdi" != none ]; }
+    load_evdi() { case "$evdi" in loaded) return 0 ;; broken) return 1 ;; *) return 2 ;; esac; }
+    vercmp() { case "$1" in 0.[0-4].*) echo -1 ;; *) echo 1 ;; esac; }
+    "$@"
+  ) > "$workdir/hook" 2>&1
+}
+package_hook missing post_install 0.8.1-1
+grep -Fq 'Choose Hermes-KMS in Hermes under Audio/Video' "$workdir/hook"
+for evdi in missing loaded; do
+  package_hook "$evdi" post_upgrade "$nightly" 0.8.1+3220e5b-1
+  grep -Fq 'Hermes updated successfully!' "$workdir/hook"
+  if grep -Eiq 'choose|\.config|EVDI' "$workdir/hook"; then
+    echo "FAIL: an update repeats advice for new installations" >&2
+    cat "$workdir/hook" >&2
+    exit 1
+  fi
+done
+package_hook broken post_upgrade "$nightly" 0.8.1-1
+grep -Fq 'EVDI is installed but did not load' "$workdir/hook"
+package_hook none post_upgrade "$nightly" 0.8.1-1
+grep -Fq 'No virtual display driver was found' "$workdir/hook"
+package_hook missing post_upgrade "$nightly" 0.4.0-1
+grep -Fq "configuration now lives in ~/.config/hermes" "$workdir/hook"
 
 # Updating a stopped service must not enable or start it.
 (
@@ -686,11 +942,9 @@ core=hermes-kms-dkms_0.5.0-1_all.deb broker=hermes-kms-seatd_0.5.0-1_all.deb com
   release_assets() { echo 'https://example.invalid/gamescope-hermes_0.7.0_ubuntu24.04_amd64.deb'; }
   download() { printf 'new Gamescope package' > "$2"; }
   ask() { return 0; }
-  cached_asset_matches() { return 1; }
   verify_gamescope_binary() { return 0; }
   install_local_update_package() { touch "$workdir/unexpected-gamescope-reinstall-newer"; }
   install_local_package() { touch "$workdir/gamescope-upgrade"; }
-  remember_asset() { :; }
   update_gamescope >/dev/null
   [ "$updated_gamescope" = 1 ]
 )
@@ -1131,6 +1385,7 @@ for scenario in package main tag already-main; do
       esac
     }
     keep_installed_kms_main() { [ "$scenario" = already-main ]; }
+    kms_installed_version() { return 1; }
     installed_package_version() { return 1; }
     pkg_install() { :; }
     release_assets() {
@@ -1495,6 +1750,7 @@ grep -Fq 'does not mean that Hermes is incompatible with Some OS' "$workdir/fit-
   notes=()
   kms_ready=0
   ask() { [ "$2" = y ]; }
+  kms_installed_version() { return 1; }
   keep_installed_kms_main() { return 1; }
   kernel_headers_present() { return 1; }
   pkg_install() { return 100; }
