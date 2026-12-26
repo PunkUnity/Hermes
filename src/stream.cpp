@@ -360,6 +360,9 @@ namespace stream {
     // ENet peer to session mapping for sessions with a peer connected
     sync_util::sync_t<std::map<net::peer_t, session_t *>> _peer_to_session;
 
+    /// Ends the wait in iterate() when a session has a message for its client.
+    std::shared_ptr<util::wakeup_t> _wakeup = std::make_shared<util::wakeup_t>();
+
     ENetAddress _addr;
     net::host_t _host;
   };
@@ -833,7 +836,7 @@ namespace stream {
 
   void control_server_t::iterate(std::chrono::milliseconds timeout) {
     ENetEvent event;
-    auto res = enet_host_service(_host.get(), &event, timeout.count());
+    auto res = net::service_host(_host.get(), &event, timeout, *_wakeup);
 
     if (res > 0) {
       auto session = get_session(event.peer, event.data);
@@ -2908,6 +2911,14 @@ namespace stream {
       if (!session.broadcast_ref) {
         return -1;
       }
+
+      // The control thread sends these. Wake it, or rumble, controller lights
+      // and HDR changes wait for the client's next message.
+      const auto wake = [wakeup = session.broadcast_ref->control_server._wakeup]() {
+        wakeup->signal();
+      };
+      session.control.feedback_queue->on_raise(wake);
+      session.control.hdr_queue->on_raise(wake);
 
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
