@@ -19,8 +19,9 @@ namespace VDISPLAY {
     int priority {0};  ///< KScreen priority; 1 marks the primary output.
     int x {0};  ///< Logical x.
     int y {0};  ///< Logical y.
-    int width {0};  ///< Logical width.
-    int height {0};  ///< Logical height.
+    int width {0};  ///< Width in the output's own pixels, turned with its rotation.
+    int height {0};  ///< Height in the output's own pixels, turned with its rotation.
+    double scale {1.0};  ///< Pixels to one logical unit.
   };
 
   namespace monitor_restore {

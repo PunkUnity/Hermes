@@ -57,6 +57,19 @@ compositor with the `detached` layout added after 0.6.0, which enables and
 positions only the virtual output and issues no layout changes for the physical
 ones.
 
+**Scaled monitors are counted in.** Hermes places the virtual output with each
+monitor's scale and rotation taken into account, on both the EVDI and the
+Hermes-KMS backend.
+
+**The pointer follows layout changes on Hermes-KMS only.** An absolute pointer
+spans the bounding box of all enabled outputs in logical coordinates, so the
+Hermes-KMS capture measures the desktop in those units. During a stream it
+listens to the outputs KWin announces to Wayland clients: when a monitor is
+plugged in, switched off, moved or scaled, capture reinitialises once and
+measures again. Several changes in a row count as one, and a change that moves
+no output, such as brightness or HDR, does not count. EVDI, the default backend,
+and KMS capture of a physical monitor do not do this.
+
 **Touch and pen are bound to the streamed output.** KWin binds a touchscreen or
 a tablet to a single output, and without a binding it guesses: the built-in
 panel, an output whose physical size matches the device's, or the first output.

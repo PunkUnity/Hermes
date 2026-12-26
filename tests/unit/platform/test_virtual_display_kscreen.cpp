@@ -13,7 +13,9 @@
 
 #include <src/platform/linux/virtual_display.h>
 
+#include <cmath>
 #include <map>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -676,4 +678,191 @@ TEST(KScreenLayoutFailure, AFailureOnTheLastLineWithoutANewline) {
   const auto failure = VDISPLAY::kscreenLayoutFailure("applying config failed! some reason\r");
   ASSERT_TRUE(failure.has_value());
   EXPECT_EQ(*failure, "applying config failed! some reason");
+}
+
+namespace {
+
+  /** Where the virtual output goes beside @p physical, as Hermes would place it. */
+  VDISPLAY::kscreen_point_t place_beside(const std::vector<VDISPLAY::kscreen_output_t> &physical) {
+    return VDISPLAY::kscreenVirtualOutputPosition(
+      "Virtual-1", physical, physical, VDISPLAY::virtual_display_layout_e::extend);
+  }
+
+  struct geometry_t {
+    int x {-1};
+    int y {-1};
+    int width {-1};
+    int height {-1};
+
+    bool operator==(const geometry_t &) const = default;
+  };
+
+  void PrintTo(const geometry_t &geometry, std::ostream *out) {
+    *out << geometry.x << ',' << geometry.y << " in " << geometry.width << 'x' << geometry.height;
+  }
+
+  geometry_t geometry_of(const std::vector<VDISPLAY::kscreen_output_t> &outputs, const std::string &name = "Virtual-1") {
+    geometry_t geometry;
+    EXPECT_TRUE(VDISPLAY::kscreenDisplayGeometry(outputs, name, geometry.x, geometry.y, geometry.width, geometry.height));
+    return geometry;
+  }
+
+}  // namespace
+
+TEST(KScreenScaledPlacement, PutsTheVirtualOutputRightNextToAScaledMonitor) {
+  // KScreen gives positions in logical units and sizes in pixels. A 4K monitor
+  // at 200% is 1920 units wide, so an output placed at 3840 left a gap.
+  const auto beside_one = place_beside({
+    {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+  });
+  EXPECT_EQ(beside_one.x, 1920);
+  EXPECT_EQ(beside_one.y, 0);
+
+  const auto beside_two = place_beside({
+    {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+    {.name = "DP-2", .connected = true, .enabled = true, .priority = 2, .x = 1920, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+  });
+  EXPECT_EQ(beside_two.x, 3840);
+
+  const auto beside_mixed = place_beside({
+    {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 1.5},
+    {.name = "DP-2", .connected = true, .enabled = true, .priority = 2, .x = 2560, .y = 0, .width = 1920, .height = 1080, .scale = 1.0},
+  });
+  EXPECT_EQ(beside_mixed.x, 4480);
+}
+
+TEST(KScreenScaledPlacement, MeasuresARotatedScaledMonitorByTheWidthItShows) {
+  // KScreen has already swapped the size of a rotated output.
+  const auto position = place_beside({
+    {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = -1080, .y = -200, .width = 2160, .height = 3840, .scale = 2.0},
+  });
+  EXPECT_EQ(position.x, 0);
+  EXPECT_EQ(position.y, -200);
+}
+
+TEST(KScreenScaledPlacement, FollowsKWinsRoundingOfAFractionalScale) {
+  const auto width_at = [](double scale) {
+    return place_beside({
+                          {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = scale},
+                        })
+      .x;
+  };
+  // 3840 / 1.35 is 2844.4 and 3840 / 1.7 is 2258.8.
+  EXPECT_EQ(width_at(1.35), 2844);
+  EXPECT_EQ(width_at(1.7), 2259);
+  // The scale crosses the protocol as a multiple of 1/256, and an older
+  // libkscreen reports it like that. KWin itself uses 1.6.
+  EXPECT_EQ(width_at(410.0 / 256.0), 2400);
+  // A missing or broken scale must not divide by zero.
+  EXPECT_EQ(width_at(0.0), 3840);
+}
+
+TEST(KScreenScaledGeometry, MeasuresTheDesktopInTheVirtualOutputsPixels) {
+  // KWin spreads an absolute pointer over the bounding box of all outputs in
+  // logical units: 1920 + 2560 wide here, 1440 high.
+  EXPECT_EQ(
+    geometry_of({
+      {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+      {.name = "Virtual-1", .connected = true, .enabled = true, .priority = 2, .x = 1920, .y = 0, .width = 2560, .height = 1440, .scale = 1.0},
+    }),
+    (geometry_t {1920, 0, 4480, 1440})
+  );
+
+  EXPECT_EQ(
+    geometry_of({
+      {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+      {.name = "DP-2", .connected = true, .enabled = true, .priority = 2, .x = 1920, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+      {.name = "Virtual-1", .connected = true, .enabled = true, .priority = 3, .x = 3840, .y = 0, .width = 1920, .height = 1080, .scale = 1.0},
+    }),
+    (geometry_t {3840, 0, 5760, 1080})
+  );
+
+  EXPECT_EQ(
+    geometry_of({
+      {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 1.5},
+      {.name = "DP-2", .connected = true, .enabled = true, .priority = 2, .x = 2560, .y = 0, .width = 1920, .height = 1080, .scale = 1.0},
+      {.name = "Virtual-1", .connected = true, .enabled = true, .priority = 3, .x = 4480, .y = 0, .width = 1920, .height = 1080, .scale = 1.0},
+    }),
+    (geometry_t {4480, 0, 6400, 1440})
+  );
+}
+
+TEST(KScreenScaledGeometry, AScaledVirtualOutputCountsInItsOwnPixels) {
+  // The client's coordinates are pixels of the captured picture. This output
+  // is 1920x1080 units for 3840x2160 pixels, so the whole desktop of
+  // 3840x1080 units is 7680x2160 of its pixels.
+  EXPECT_EQ(
+    geometry_of({
+      {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 0, .y = 0, .width = 1920, .height = 1080, .scale = 1.0},
+      {.name = "Virtual-1", .connected = true, .enabled = true, .priority = 2, .x = 1920, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+    }),
+    (geometry_t {3840, 0, 7680, 2160})
+  );
+
+  // On its own it is the whole desktop, whatever its scale and position.
+  EXPECT_EQ(
+    geometry_of({
+      {.name = "DP-1", .connected = true, .enabled = false, .priority = 0, .x = 0, .y = 0, .width = 3840, .height = 2160, .scale = 2.0},
+      {.name = "Virtual-1", .connected = true, .enabled = true, .priority = 1, .x = 1920, .y = 0, .width = 2560, .height = 1440, .scale = 1.35},
+    }),
+    (geometry_t {0, 0, 2560, 1440})
+  );
+}
+
+TEST(KScreenScaledGeometry, KeepsRotationAndANegativeOrigin) {
+  // A 4K monitor at 200% turned upright is 1080x1920 units, left of and above
+  // the virtual output.
+  EXPECT_EQ(
+    geometry_of({
+      {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = -1080, .y = -200, .width = 2160, .height = 3840, .scale = 2.0},
+      {.name = "Virtual-1", .connected = true, .enabled = true, .priority = 2, .x = 0, .y = 0, .width = 1920, .height = 1080, .scale = 1.0},
+    }),
+    (geometry_t {1080, 200, 3000, 1920})
+  );
+}
+
+TEST(KScreenScaledGeometry, EveryPointLandsWhereItWasClicked) {
+  // The pointer lands on (offset + x) / envelope of KWin's logical box, so
+  // that has to give back the point's own place on the virtual output.
+  for (const double monitor_scale : {1.0, 1.25, 1.35, 1.5, 1.6, 2.0}) {
+    for (const double virtual_scale : {1.0, 1.25, 1.35, 1.5, 1.6, 2.0}) {
+      std::vector<VDISPLAY::kscreen_output_t> outputs {
+        {.name = "DP-1", .connected = true, .enabled = true, .priority = 1, .x = 100, .y = 50, .width = 3840, .height = 2160, .scale = monitor_scale},
+      };
+      const auto position = place_beside(outputs);
+      outputs.push_back({.name = "Virtual-1", .connected = true, .enabled = true, .priority = 2, .x = position.x, .y = position.y, .width = 2560, .height = 1440, .scale = virtual_scale});
+      const auto geometry = geometry_of(outputs);
+
+      const double box_width = std::round(3840 / monitor_scale) + std::round(2560 / virtual_scale);
+      for (const int x : {0, 1280, 2559}) {
+        const double landed = 100 + (geometry.x + x) / static_cast<double>(geometry.width) * box_width;
+        EXPECT_NEAR(landed, position.x + x / virtual_scale, 1.0) << monitor_scale << " and " << virtual_scale << " at " << x;
+      }
+    }
+  }
+}
+
+TEST(KScreenOutputs, ReadsPositionSizeAndScale) {
+  // Trimmed from `kscreen-doctor -j` on KWin 6.8: a 1920x1080 output at 150%
+  // and one turned upright beside it. The size is in pixels, already turned.
+  const auto outputs = VDISPLAY::kscreenOutputs(R"({"outputs":[
+    {"name":"DP-1","connected":true,"enabled":true,"priority":1,"pos":{"x":0,"y":0},
+     "size":{"width":1920,"height":1080},"scale":1.5,"rotation":1},
+    {"name":"DP-2","connected":true,"enabled":true,"priority":2,"pos":{"x":1280,"y":0},
+     "size":{"width":1080,"height":1920},"scale":1,"rotation":2},
+    {"name":"DP-3","connected":true,"priority":3,"pos":{"x":2360,"y":0},
+     "size":{"width":1920,"height":1080}}
+  ]})");
+  ASSERT_TRUE(outputs);
+  ASSERT_EQ(outputs->size(), 3);
+  EXPECT_DOUBLE_EQ(outputs->at(0).scale, 1.5);
+  EXPECT_EQ(outputs->at(1).x, 1280);
+  EXPECT_EQ(outputs->at(1).width, 1080);
+  EXPECT_EQ(outputs->at(1).height, 1920);
+  EXPECT_DOUBLE_EQ(outputs->at(1).scale, 1.0);
+  EXPECT_TRUE(outputs->at(2).enabled);
+  EXPECT_DOUBLE_EQ(outputs->at(2).scale, 1.0);
+
+  EXPECT_FALSE(VDISPLAY::kscreenOutputs("not json"));
+  EXPECT_FALSE(VDISPLAY::kscreenOutputs("{}"));
 }

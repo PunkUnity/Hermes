@@ -5,11 +5,19 @@
 #pragma once
 
 // standard includes
+#include <array>
+#include <atomic>
 #include <bitset>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef HERMES_BUILD_WAYLAND
@@ -281,6 +289,9 @@ namespace wl {
     // Roundtrip with Wayland connection
     void roundtrip();
 
+    // The same, but gives up on a compositor that does not answer in time.
+    bool roundtrip(std::chrono::milliseconds timeout);
+
     // Wait up to the timeout to read and dispatch new events. Returns false on
     // a timeout and on a dead connection; connection_error() tells the two apart.
     bool dispatch(std::chrono::milliseconds timeout);
@@ -307,6 +318,86 @@ namespace wl {
   };
 
   std::vector<std::unique_ptr<monitor_t>> monitors(const char *display_name = nullptr);
+
+  /**
+   * @brief Says when an output was moved, resized, added or removed.
+   *
+   * It listens to xdg_output on a connection and a thread of its own, so it
+   * costs nothing until the compositor has something to say. xdg_output only
+   * describes where an output is in logical coordinates: brightness, HDR, night
+   * light and the refresh rate never reach it.
+   */
+  class layout_watch_t {
+  public:
+    /// One hot-plug arrives as several steps. They count as one change once
+    /// nothing has followed for this long.
+    static constexpr std::chrono::milliseconds quiet_time {1000};
+
+    /// @param changed Called once per change, on the watch's thread or by settle().
+    explicit layout_watch_t(std::function<void()> changed);
+    ~layout_watch_t();
+
+    layout_watch_t(layout_watch_t &&) = delete;
+    layout_watch_t(const layout_watch_t &) = delete;
+    layout_watch_t &operator=(const layout_watch_t &) = delete;
+    layout_watch_t &operator=(layout_watch_t &&) = delete;
+
+    /**
+     * @brief Connect, take the current layout as the known one and start listening.
+     * @param display_name The display to connect to, nullptr for WAYLAND_DISPLAY.
+     */
+    bool start(const char *display_name = nullptr);
+
+    /// false before start() and once the compositor is gone.
+    bool running() const {
+      return alive;
+    }
+
+    /**
+     * @brief Report a change that is still waiting for the quiet time now.
+     *
+     * For a caller about to read the layout itself: what it reads already has
+     * that change, so hearing about it afterwards would only make it read again.
+     */
+    void settle();
+
+  private:
+    struct output_t {
+      layout_watch_t *watch {nullptr};
+      wl_output *output {nullptr};
+      zxdg_output_v1 *xdg_output {nullptr};
+      std::string name;
+      int x {0};
+      int y {0};
+      int width {0};
+      int height {0};
+    };
+
+    /// Each output's name and rectangle, in an order that does not depend on
+    /// when it was plugged in.
+    using layout_t = std::map<std::string, std::array<int, 4>>;
+
+    layout_t layout() const;
+    void describe(output_t &output);
+    void run();
+
+    static void release(output_t &output);
+
+    static const wl_registry_listener registry_listener;
+    static const zxdg_output_v1_listener output_listener;
+
+    std::function<void()> changed;
+    display_t display;
+    zxdg_output_manager_v1 *manager {nullptr};
+    std::thread thread;
+    std::atomic<bool> stop {false};
+    std::atomic<bool> alive {false};
+
+    std::mutex mutex;  ///< Guards what follows; settle() can come from any thread.
+    std::map<std::uint32_t, output_t> outputs;  ///< By the global's name.
+    layout_t known;
+    std::optional<std::chrono::steady_clock::time_point> last_event;  ///< Set while a change waits.
+  };
 
   /**
    * @brief Ask the compositor which GPU it renders on.

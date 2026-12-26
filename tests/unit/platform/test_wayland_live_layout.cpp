@@ -19,11 +19,13 @@
 
   #include <src/platform/linux/wayland.h>
 
+  #include <atomic>
   #include <chrono>
   #include <cmath>
   #include <cstdlib>
   #include <map>
   #include <string>
+  #include <thread>
   #include <vector>
 
 namespace {
@@ -68,6 +70,20 @@ namespace {
       });
     }
     return outputs;
+  }
+
+  /** Have sway change an output. */
+  bool sway(const std::string &command) {
+    return std::system(("swaymsg -- " + command + " >/dev/null").c_str()) == 0;
+  }
+
+  /** Whether @p counter reaches @p expected before the watch must have reported. */
+  bool reaches(const std::atomic<int> &counter, int expected) {
+    const auto deadline = std::chrono::steady_clock::now() + wl::layout_watch_t::quiet_time * 4;
+    while (counter < expected && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds {20});
+    }
+    return counter == expected;
   }
 
 }  // namespace
@@ -265,6 +281,65 @@ TEST_F(WaylandLiveLayoutTest, EveryOutputMapsInsideItsOwnCapturePixels) {
     EXPECT_LE(geometry.offset_y + output.mode_height, geometry.env_height)
       << output.name << " is mapped past the bottom edge of the envelope";
   }
+}
+
+TEST_F(WaylandLiveLayoutTest, TheWatchReportsOneMoveOnceAndNothingElse) {
+  if (!std::getenv("SWAYSOCK")) {
+    GTEST_SKIP() << "Needs sway, to move an output";
+  }
+  const auto &output = outputs.back();
+  const auto position = [&output](int distance) {
+    return "output " + output.name + " position " + std::to_string(output.logical.x + distance) + ' ' + std::to_string(output.logical.y);
+  };
+
+  std::atomic<int> changes {0};
+  wl::layout_watch_t watch {[&changes]() {
+    ++changes;
+  }};
+  ASSERT_TRUE(watch.start());
+
+  // The layout it starts with is not a change, and neither is something that
+  // leaves the outputs where they are.
+  ASSERT_TRUE(sway("output " + output.name + " adaptive_sync off"));
+  std::this_thread::sleep_for(wl::layout_watch_t::quiet_time * 2);
+  EXPECT_EQ(changes, 0);
+
+  // Several steps in a row are one change.
+  for (const int distance : {100, 200, 300}) {
+    ASSERT_TRUE(sway(position(distance)));
+  }
+  EXPECT_TRUE(reaches(changes, 1)) << changes;
+
+  // Moved away and back at once: nothing to report.
+  ASSERT_TRUE(sway(position(0)));
+  ASSERT_TRUE(sway(position(300)));
+  std::this_thread::sleep_for(wl::layout_watch_t::quiet_time * 2);
+  EXPECT_EQ(changes, 1);
+
+  // An output that goes and comes back is a change each time.
+  ASSERT_TRUE(sway("output " + output.name + " disable"));
+  EXPECT_TRUE(reaches(changes, 2)) << changes;
+  ASSERT_TRUE(sway("output " + output.name + " enable"));
+  EXPECT_TRUE(reaches(changes, 3)) << changes;
+
+  // A reader that measures the layout now has seen the change, so it is
+  // reported at once and not a second time.
+  ASSERT_TRUE(sway(position(0)));
+  std::this_thread::sleep_for(std::chrono::milliseconds {100});
+  watch.settle();
+  EXPECT_EQ(changes, 4);
+  std::this_thread::sleep_for(wl::layout_watch_t::quiet_time * 2);
+  EXPECT_EQ(changes, 4);
+  EXPECT_TRUE(watch.running());
+}
+
+TEST(WaylandLayoutWatch, DoesNotStartWithoutACompositor) {
+  wl::layout_watch_t watch {[]() {
+    FAIL() << "nothing to report";
+  }};
+  EXPECT_FALSE(watch.start("/nonexistent/wayland-socket"));
+  EXPECT_FALSE(watch.running());
+  watch.settle();
 }
 
 #endif

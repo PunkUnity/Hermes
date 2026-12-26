@@ -2326,10 +2326,13 @@ namespace platf {
      * Reinitialising is how the rest of this file already handles the display
      * changing underneath it, and it re-resolves the geometry and republishes
      * the touch port on the way through, so this needs no path of its own.
+     *
+     * @param recorded The generation the capture started at, 0 for one the
+     *                 host's layout does not matter to.
      */
     inline bool hermes_layout_changed(std::uint64_t &recorded) {
       const auto current = VDISPLAY::displayLayoutGeneration();
-      if (current == recorded) {
+      if (!recorded || current == recorded) {
         return false;
       }
       recorded = current;
@@ -2633,7 +2636,7 @@ namespace platf {
         img_offset_x = 0;
         img_offset_y = 0;
         resolve_hermes_input_geometry(display_name, w, h, offset_x, offset_y, env_width, env_height);
-        layout_generation = VDISPLAY::displayLayoutGeneration();
+        layout_generation = VDISPLAY::displayFollowsHostLayout(display_name) ? VDISPLAY::displayLayoutGeneration() : 0;
 
         if (mem_type == mem_type_e::vulkan) {
           if (!source_color.known()) {
@@ -2989,7 +2992,7 @@ namespace platf {
         img_offset_x = 0;
         img_offset_y = 0;
         resolve_hermes_input_geometry(display_name, w, h, offset_x, offset_y, env_width, env_height);
-        layout_generation = VDISPLAY::displayLayoutGeneration();
+        layout_generation = VDISPLAY::displayFollowsHostLayout(display_name) ? VDISPLAY::displayLayoutGeneration() : 0;
 
         BOOST_LOG(info) << "Hermes-KMS CPU-copy capture ready: "sv << w << 'x' << h << ' '
                         << hermes_fourcc_name(source_fourcc);

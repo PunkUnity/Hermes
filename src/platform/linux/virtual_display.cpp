@@ -2676,6 +2676,21 @@ namespace VDISPLAY {
     return command;
   }
 
+  /**
+   * The space an output takes in KWin's layout. KScreen reports positions in
+   * logical units but sizes in pixels, so the two cannot be added up before
+   * the size is divided by the output's scale.
+   */
+  static std::pair<int, int> kscreen_logical_size(const kscreen_output_t &output) {
+    // KWin keeps scales in steps of 1/120. An older libkscreen passes on what
+    // the protocol carries, a multiple of 1/256: 1.6 arrives as 1.6015625.
+    const double scale = std::round(output.scale * 120.0) / 120.0;
+    if (!(scale > 0.0)) {
+      return {output.width, output.height};
+    }
+    return {static_cast<int>(std::lround(output.width / scale)), static_cast<int>(std::lround(output.height / scale))};
+  }
+
   kscreen_point_t kscreenVirtualOutputPosition(
     const std::string &virtual_output,
     const std::vector<kscreen_output_t> &before,
@@ -2722,11 +2737,12 @@ namespace VDISPLAY {
         // Extend keeps the virtual desktop regions disjoint: overlap mirrors
         // physical content into the stream and makes absolute input ambiguous.
         // Append the virtual output to the right of everything else.
+        const int right = output.x + kscreen_logical_size(output).first;
         if (!anchored) {
-          position = {output.x + output.width, output.y};
+          position = {right, output.y};
           anchored = true;
         } else {
-          position.x = std::max(position.x, output.x + output.width);
+          position.x = std::max(position.x, right);
           position.y = std::min(position.y, output.y);
         }
       }
@@ -2755,6 +2771,11 @@ namespace VDISPLAY {
       return false;
     }
 
+    const auto [selected_width, selected_height] = kscreen_logical_size(*selected);
+    if (selected_width <= 0 || selected_height <= 0) {
+      return false;
+    }
+
     // Start at a real enabled output, not the coordinate-system origin.
     // KWin keeps Virtual-1 at (3440,0) after disabling the 3440-wide monitor
     // beside it. In that exclusive layout the desktop begins at x=3440 and is
@@ -2763,28 +2784,27 @@ namespace VDISPLAY {
     // tablet.
     int min_x = selected->x;
     int min_y = selected->y;
-    int max_x = selected->x + selected->width;
-    int max_y = selected->y + selected->height;
+    int max_x = selected->x + selected_width;
+    int max_y = selected->y + selected_height;
     for (const auto &output : outputs) {
       if (!output.connected || !output.enabled || output.width <= 0 || output.height <= 0) {
         continue;
       }
+      const auto [output_width, output_height] = kscreen_logical_size(output);
       min_x = std::min(min_x, output.x);
       min_y = std::min(min_y, output.y);
-      max_x = std::max(max_x, output.x + output.width);
-      max_y = std::max(max_y, output.y + output.height);
+      max_x = std::max(max_x, output.x + output_width);
+      max_y = std::max(max_y, output.y + output_height);
     }
 
-    const int width = max_x - min_x;
-    const int height = max_y - min_y;
-    if (width <= 0 || height <= 0) {
-      return false;
-    }
-
-    offset_x = selected->x - min_x;
-    offset_y = selected->y - min_y;
-    environment_width = width;
-    environment_height = height;
+    // The caller adds the client's position, in pixels of this output, to the
+    // offset and divides by the envelope. Bring both into those pixels.
+    const double pixels_x = static_cast<double>(selected->width) / selected_width;
+    const double pixels_y = static_cast<double>(selected->height) / selected_height;
+    offset_x = static_cast<int>(std::lround((selected->x - min_x) * pixels_x));
+    offset_y = static_cast<int>(std::lround((selected->y - min_y) * pixels_y));
+    environment_width = static_cast<int>(std::lround((max_x - min_x) * pixels_x));
+    environment_height = static_cast<int>(std::lround((max_y - min_y) * pixels_y));
     return true;
   }
 
@@ -2891,6 +2911,11 @@ namespace VDISPLAY {
     return platf::bounded_command::output(command, timeout, timed_out);
   }
 
+  /// Bumped whenever the desktop layout changes in a way that moves outputs
+  /// or changes their modes. A capture that started at an older value has
+  /// stale geometry and reinitialises.
+  static std::atomic<uint64_t> layout_generation {1};
+
   namespace kscreen {
     using output_t = kscreen_output_t;
 
@@ -2936,13 +2961,8 @@ namespace VDISPLAY {
       return output.value_or(std::string {});
     }
 
-    static monitor_restore::snapshot_t output_snapshot() {
+    static monitor_restore::snapshot_t parse_outputs(const std::string &json_text) {
       std::vector<output_t> result;
-      if (!available()) {
-        return std::nullopt;
-      }
-
-      const auto json_text = command_output("kscreen-doctor -j");
       if (json_text.empty()) {
         return std::nullopt;
       }
@@ -2969,6 +2989,7 @@ namespace VDISPLAY {
             .y = entry.value("pos", nlohmann::json::object()).value("y", 0),
             .width = entry.value("size", nlohmann::json::object()).value("width", 0),
             .height = entry.value("size", nlohmann::json::object()).value("height", 0),
+            .scale = entry.value("scale", 1.0),
           };
           if (safe_output_name(output.name)) {
             result.emplace_back(std::move(output));
@@ -2979,6 +3000,13 @@ namespace VDISPLAY {
         return std::nullopt;
       }
       return result;
+    }
+
+    static monitor_restore::snapshot_t output_snapshot() {
+      if (!available()) {
+        return std::nullopt;
+      }
+      return parse_outputs(command_output("kscreen-doctor -j"));
     }
 
     static std::vector<output_t> outputs() {
@@ -3449,6 +3477,47 @@ namespace VDISPLAY {
       }
     }
 
+#ifdef HERMES_BUILD_WAYLAND
+    static std::mutex layout_watch_mutex;
+    static std::unique_ptr<wl::layout_watch_t> layout_watch;
+
+    /**
+     * Notice when KWin moves, adds or removes an output, so that a running
+     * capture measures the desktop again. KWin has no D-Bus signal for it, but
+     * it tells every Wayland client. Best effort, like mutter::watch_layout().
+     *
+     * Call it before reading the layout: what changes after that is reported.
+     */
+    static void watch_layout() {
+      std::lock_guard<std::mutex> lock(layout_watch_mutex);
+      if (layout_watch && layout_watch->running()) {
+        layout_watch->settle();
+        return;  // one watch serves every display
+      }
+      // None yet, or its KWin is gone.
+      layout_watch.reset();
+      auto started = std::make_unique<wl::layout_watch_t>([]() {
+        layout_generation.fetch_add(1, std::memory_order_relaxed);
+        BOOST_LOG(info) << "[VDISPLAY/KScreen] The desktop layout changed; capture will pick up the new geometry.";
+      });
+      if (!started->start()) {
+        BOOST_LOG(warning) << "[VDISPLAY/KScreen] Could not watch the desktop layout. A layout change mid-session will go unnoticed.";
+        return;
+      }
+      layout_watch = std::move(started);
+      BOOST_LOG(info) << "[VDISPLAY/KScreen] Watching the desktop layout for changes.";
+    }
+
+    static void unwatch_layout() {
+      std::lock_guard<std::mutex> lock(layout_watch_mutex);
+      layout_watch.reset();
+    }
+#else
+    static void watch_layout() {}
+
+    static void unwatch_layout() {}
+#endif
+
     static bool geometry(const std::string &display_name, int &x, int &y, int &env_width, int &env_height) {
       std::string output_name;
       {
@@ -3460,6 +3529,7 @@ namespace VDISPLAY {
         output_name = it->second.virtual_output;
       }
 
+      watch_layout();
       return kscreenDisplayGeometry(outputs(), output_name, x, y, env_width, env_height);
     }
 
@@ -5753,11 +5823,6 @@ namespace VDISPLAY {
     // up; the resolution the client sees follows the compositor.
     // ------------------------------------------------------------------
 
-    /// Bumped whenever the desktop layout changes in a way that moves outputs
-    /// or changes their modes. A capture that started at an older value has
-    /// stale geometry and reinitialises.
-    static std::atomic<uint64_t> layout_generation {1};
-
 #ifdef HERMES_BUILD_SDBUS
     struct watcher_t {
       sd_bus *bus {nullptr};
@@ -7391,7 +7456,8 @@ namespace VDISPLAY {
 
     BOOST_LOG(info) << "[VDISPLAY] Closing Linux virtual display driver...";
     // Before the displays go: the watch outlives any single one of them,
-    // and its thread holds a bus connection.
+    // and its thread holds a connection.
+    kscreen::unwatch_layout();
     mutter::unwatch_layout();
 
     // Stop watchdog thread
@@ -8269,6 +8335,10 @@ namespace VDISPLAY {
     pen = mutter::device_settings_target(mutter::pen_settings);
   }
 
+  std::optional<std::vector<kscreen_output_t>> kscreenOutputs(const std::string &json_text) {
+    return kscreen::parse_outputs(json_text);
+  }
+
   bool isHermesKWinInputDevice(const std::string &name, uint32_t vendor, uint32_t product) {
     return kscreen::is_hermes_input_device(name, vendor, product);
   }
@@ -8282,7 +8352,11 @@ namespace VDISPLAY {
   }
 
   uint64_t displayLayoutGeneration() {
-    return mutter::layout_generation.load(std::memory_order_relaxed);
+    return layout_generation.load(std::memory_order_relaxed);
+  }
+
+  bool displayFollowsHostLayout(const std::string &display_name) {
+    return !kscreen::available() || kscreen::is_active(display_name);
   }
 
   bool mutterDisplayGeometry(

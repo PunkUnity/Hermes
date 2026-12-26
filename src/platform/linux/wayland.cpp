@@ -225,6 +225,26 @@ namespace wl {
     wl_display_roundtrip(display_internal.get());
   }
 
+  bool display_t::roundtrip(std::chrono::milliseconds timeout) {
+    static constexpr wl_callback_listener listener {
+      .done = [](void *data, wl_callback *, std::uint32_t) {
+        *static_cast<bool *>(data) = true;
+      },
+    };
+    bool answered = false;
+    auto callback = wl_display_sync(display_internal.get());
+    wl_callback_add_listener(callback, &listener, &answered);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (!answered) {
+      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+      if (remaining.count() <= 0 || !dispatch(remaining)) {
+        break;
+      }
+    }
+    wl_callback_destroy(callback);
+    return answered;
+  }
+
   /**
    * @brief Waits up to the specified timeout to dispatch new events on the wl_display.
    * @param timeout The timeout in milliseconds.
@@ -1982,6 +2002,153 @@ namespace wl {
     display.roundtrip();
 
     return std::move(interface.monitors);
+  }
+
+  const wl_registry_listener layout_watch_t::registry_listener {
+    .global = [](void *data, wl_registry *registry, std::uint32_t id, const char *interface, std::uint32_t version) {
+      auto &watch = *static_cast<layout_watch_t *>(data);
+      if (!std::strcmp(interface, wl_output_interface.name)) {
+        std::lock_guard<std::mutex> lock(watch.mutex);
+        auto &output = watch.outputs[id];
+        output.watch = &watch;
+        output.output = static_cast<wl_output *>(wl_registry_bind(registry, id, &wl_output_interface, 1));
+        watch.describe(output);
+      } else if (!watch.manager && !std::strcmp(interface, zxdg_output_manager_v1_interface.name)) {
+        std::lock_guard<std::mutex> lock(watch.mutex);
+        watch.manager = static_cast<zxdg_output_manager_v1 *>(
+          wl_registry_bind(registry, id, &zxdg_output_manager_v1_interface, std::min<std::uint32_t>(version, zxdg_output_manager_v1_interface.version))
+        );
+        for (auto &[known_id, output] : watch.outputs) {
+          watch.describe(output);
+        }
+      }
+    },
+    .global_remove = [](void *data, wl_registry *, std::uint32_t id) {
+      auto &watch = *static_cast<layout_watch_t *>(data);
+      std::lock_guard<std::mutex> lock(watch.mutex);
+      if (const auto output = watch.outputs.find(id); output != watch.outputs.end()) {
+        release(output->second);
+        watch.outputs.erase(output);
+        watch.last_event = std::chrono::steady_clock::now();
+      }
+    },
+  };
+
+  const zxdg_output_v1_listener layout_watch_t::output_listener {
+    .logical_position = [](void *data, zxdg_output_v1 *, std::int32_t x, std::int32_t y) {
+      auto &output = *static_cast<output_t *>(data);
+      std::lock_guard<std::mutex> lock(output.watch->mutex);
+      output.x = x;
+      output.y = y;
+      output.watch->last_event = std::chrono::steady_clock::now();
+    },
+    .logical_size = [](void *data, zxdg_output_v1 *, std::int32_t width, std::int32_t height) {
+      auto &output = *static_cast<output_t *>(data);
+      std::lock_guard<std::mutex> lock(output.watch->mutex);
+      output.width = width;
+      output.height = height;
+      output.watch->last_event = std::chrono::steady_clock::now();
+    },
+    .done = [](void *, zxdg_output_v1 *) {},
+    .name = [](void *data, zxdg_output_v1 *, const char *name) {
+      auto &output = *static_cast<output_t *>(data);
+      std::lock_guard<std::mutex> lock(output.watch->mutex);
+      output.name = name;
+    },
+    .description = [](void *, zxdg_output_v1 *, const char *) {},
+  };
+
+  layout_watch_t::layout_watch_t(std::function<void()> changed):
+      changed {std::move(changed)} {
+  }
+
+  layout_watch_t::~layout_watch_t() {
+    stop = true;
+    if (thread.joinable()) {
+      thread.join();
+    }
+    for (auto &[id, output] : outputs) {
+      release(output);
+    }
+    if (manager) {
+      zxdg_output_manager_v1_destroy(manager);
+    }
+  }
+
+  bool layout_watch_t::start(const char *display_name) {
+    constexpr std::chrono::seconds answer_time {2};
+    if (display.init(display_name)) {
+      return false;
+    }
+    wl_registry_add_listener(display.registry(), &registry_listener, this);
+    // The first answer brings the outputs, the second one where they are.
+    if (!display.roundtrip(answer_time) || !manager || !display.roundtrip(answer_time)) {
+      return false;
+    }
+    known = layout();
+    last_event.reset();
+    alive = true;
+    thread = std::thread([this]() {
+      run();
+    });
+    return true;
+  }
+
+  void layout_watch_t::settle() {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      if (!last_event) {
+        return;
+      }
+      last_event.reset();
+      auto current = layout();
+      if (current.empty() || current == known) {
+        return;  // Going down, or back to where it was.
+      }
+      known = std::move(current);
+    }
+    changed();
+  }
+
+  void layout_watch_t::run() {
+    while (!stop) {
+      // A bounded wait, so stopping does not need a second wakeup channel.
+      if (!display.dispatch(250ms) && display.connection_error()) {
+        break;
+      }
+      std::unique_lock<std::mutex> lock(mutex);
+      const bool quiet = last_event && std::chrono::steady_clock::now() - *last_event >= quiet_time;
+      lock.unlock();
+      if (quiet) {
+        settle();
+      }
+    }
+    alive = false;
+  }
+
+  layout_watch_t::layout_t layout_watch_t::layout() const {
+    layout_t result;
+    for (const auto &[id, output] : outputs) {
+      if (output.width > 0 && output.height > 0) {
+        // The protocol names an output only since its second version.
+        result[output.name.empty() ? std::to_string(id) : output.name] = {output.x, output.y, output.width, output.height};
+      }
+    }
+    return result;
+  }
+
+  void layout_watch_t::describe(output_t &output) {
+    if (manager && !output.xdg_output) {
+      output.xdg_output = zxdg_output_manager_v1_get_xdg_output(manager, output.output);
+      zxdg_output_v1_add_listener(output.xdg_output, &output_listener, &output);
+    }
+  }
+
+  void layout_watch_t::release(output_t &output) {
+    if (output.xdg_output) {
+      zxdg_output_v1_destroy(output.xdg_output);
+    }
+    wl_output_destroy(output.output);
   }
 
   bool render_node_can_allocate(const char *node) {

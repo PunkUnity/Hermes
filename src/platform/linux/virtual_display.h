@@ -768,10 +768,19 @@ namespace VDISPLAY {
    * when it no longer matches, which re-resolves the geometry through the path
    * that already exists for a resolution change.
    *
-   * Only the GNOME backend moves it today, and only when built with sd-bus;
-   * everywhere else it is constant and the comparison costs nothing.
+   * GNOME moves it when built with sd-bus, and KDE when built with Wayland;
+   * everywhere else it is constant. It is never 0. The comparison costs nothing.
    */
   uint64_t displayLayoutGeneration();
+
+  /**
+   * @brief Whether a change of the host's desktop layout can move the pointer
+   *        on @p display_name.
+   *
+   * On KDE it cannot for an output Hermes did not place on that desktop, such
+   * as the one of an isolated session. Its capture has nothing to measure again.
+   */
+  bool displayFollowsHostLayout(const std::string &display_name);
 
   /**
    * @brief The ids GNOME's per-device settings path is built from.
@@ -911,6 +920,12 @@ namespace VDISPLAY {
     int y {0};  ///< Logical y.
   };
 
+  /**
+   * @brief Read the outputs out of a `kscreen-doctor -j` reply.
+   *
+   * @return std::nullopt when the reply is not one.
+   */
+  std::optional<std::vector<kscreen_output_t>> kscreenOutputs(const std::string &json_text);
 
   /**
    * @brief Decide where the virtual output goes, in KScreen's logical space.
@@ -951,6 +966,9 @@ namespace VDISPLAY {
    * Otherwise an exclusive session whose sole output remains at x=3440 is
    * reported as 3440 pixels into a 6000-pixel desktop, and absolute input is
    * shifted when KWin maps it over that sole output.
+   *
+   * The values come back in the output's own pixels rather than in logical
+   * units, for the same reason as in mutterDisplayGeometry().
    *
    * Exposed so layouts captured from kscreen-doctor can be checked without a
    * running KDE session.
