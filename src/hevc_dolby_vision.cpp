@@ -146,6 +146,19 @@ namespace video::dolby_vision {
   }
 
   std::optional<bytes_t> insert_hevc(view_t unit, scene_t scene, const mastering_t &mastering, bool scene_refresh) {
+    auto splice = splice_hevc(unit, scene, mastering, scene_refresh);
+    if (!splice) {
+      return std::nullopt;
+    }
+    bytes_t out;
+    out.reserve(unit.size() + splice->payload.size());
+    out.insert(out.end(), unit.begin(), unit.begin() + splice->offset);
+    out.insert(out.end(), splice->payload.begin(), splice->payload.end());
+    out.insert(out.end(), unit.begin() + splice->offset, unit.end());
+    return out;
+  }
+
+  std::optional<hdr10plus::splice_t> splice_hevc(view_t unit, scene_t scene, const mastering_t &mastering, bool scene_refresh) {
     std::size_t at = annexb::find_start_code(unit.data(), 0, unit.size());
     if (at == unit.size() || std::ranges::any_of(unit.first(at), [](auto b) { return b != 0; })) {
       return std::nullopt;
@@ -182,11 +195,9 @@ namespace video::dolby_vision {
       return std::nullopt;
     }
 
-    bytes_t out;
-    out.reserve(unit.size() + 160);
-    out.insert(out.end(), unit.begin(), unit.begin() + insertion);
-    append_rpu(out, temporal_id_plus_one, scene, mastering, scene_refresh);
-    out.insert(out.end(), unit.begin() + insertion, unit.end());
-    return out;
+    bytes_t payload;
+    payload.reserve(160);
+    append_rpu(payload, temporal_id_plus_one, scene, mastering, scene_refresh);
+    return hdr10plus::splice_t {insertion, std::move(payload)};
   }
 }  // namespace video::dolby_vision

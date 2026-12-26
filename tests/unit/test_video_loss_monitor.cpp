@@ -115,3 +115,29 @@ TEST(VideoLossMonitor, CountsPacketsSent) {
   EXPECT_EQ(loss.sent_data_packets(), 150u);
   EXPECT_EQ(loss.missing_packets(), 0u);
 }
+
+TEST(VideoLossMonitor, LossStatsOpenTheAdaptiveFecGateAlone) {
+  // A client whose frames vanish whole sends no FEC report at all. Its loss
+  // stats are still evidence, and adaptive FEC must not read silence as a
+  // clean link.
+  video_loss_monitor_t loss;
+  loss.on_sent(120, 100);
+  EXPECT_EQ(loss.loss_reports_received(), 0u);
+
+  loss.on_loss_stats(30);
+  EXPECT_EQ(loss.loss_reports_received(), 1u);
+  EXPECT_EQ(loss.missing_packets_estimate(), 30u);
+}
+
+TEST(VideoLossMonitor, OverlappingLossSourcesAreNotAdded) {
+  video_loss_monitor_t loss;
+  loss.on_report(*video_loss_monitor_t::parse(fec_status(20, 100, 20, 70, 10)));
+  EXPECT_EQ(loss.missing_packets_estimate(), 40u);
+
+  // The same frame counted again by the client's interval tally: the larger
+  // figure stands, not the sum of both views.
+  loss.on_loss_stats(45);
+  EXPECT_EQ(loss.missing_packets_estimate(), 45u);
+  EXPECT_EQ(loss.missing_packets(), 40u) << "the FEC tally itself is untouched";
+  EXPECT_EQ(loss.loss_reports_received(), 2u);
+}

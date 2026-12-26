@@ -50,6 +50,15 @@ namespace stream {
 
     /// The source the client's microphone plays into; empty for none.
     std::string mic_source;
+
+    /// Cursor mode (phase 3): the client's preference for who draws the host
+    /// cursor — true: the client draws it from cursor-state messages
+    /// (x-hermes-video[0].cursorMode=1 on ANNOUNCE); false: the host burns it
+    /// into the video (cursorMode=0); nullopt: the client expressed no
+    /// preference, and the cursor stays in the video. The session still
+    /// decides: client mode needs cursor_mode on the host and the Hermes-KMS
+    /// path.
+    std::optional<bool> cursor_mode {std::nullopt};
   };
 
   namespace session {
@@ -108,6 +117,8 @@ namespace stream {
       int format, width, height, fps;
       std::int64_t rtt_ms, rtt_variation_ms;  ///< Negative until ENet has a reading.
       std::uint64_t frames_sent, reported_lost_frames, reported_blocks;
+      /// Video datagrams the socket refused to send (host-side transmit failure).
+      std::uint64_t packets_refused;
       bool recent_loss;
     };
 

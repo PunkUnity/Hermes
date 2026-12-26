@@ -21,6 +21,41 @@ namespace video::rate_control {
     return std::int64_t {kilobits_per_second} * 1'000;
   }
 
+  /**
+   * @brief The encoder bitrate that keeps a stream within a wire rate.
+   *
+   * Takes out the share of the wire rate that FEC parity, audio and packet
+   * and control overhead use. Session setup does this to the bitrate a
+   * client configured, and an adaptive client's recommendation is a wire
+   * rate too, so it goes through the same arithmetic before it reaches the
+   * encoder.
+   * @param wire_kbps The rate the whole stream may use on the wire.
+   * @param fec_percentage The configured FEC parity percentage. Above 80 the
+   *                       parity is not taken out, as session setup does.
+   * @param audio_channels The stream's audio channel count.
+   * @param audio_high_quality Whether audio uses the high quality bitrate.
+   * @return The encoder bitrate in kbps.
+   */
+  constexpr std::int64_t encoder_budget_kbps(std::int64_t wire_kbps, int fec_percentage, int audio_channels, bool audio_high_quality) {
+    auto kbps = wire_kbps;
+
+    // Keep video and its parity shards within the wire rate. The float
+    // division matches what session setup always did.
+    if (fec_percentage <= 80) {
+      kbps /= 100.f / (100 - fec_percentage);
+    }
+
+    // Audio uses 256 kbps per channel in high quality mode and 96 kbps
+    // otherwise, capped at a 20% reduction.
+    const std::int64_t audio_kbps = std::int64_t {audio_high_quality ? 256 : 96} * audio_channels;
+    kbps -= std::min(audio_kbps, kbps / 5);
+
+    // A/V packet overhead and control traffic: 500 kbps, capped at 10%.
+    kbps -= std::min(std::int64_t {500}, kbps / 10);
+
+    return kbps;
+  }
+
   /// One frame of bits plus the configured VBV increase, bounded by the encoder field.
   template<typename Field>
   constexpr Field vbv_buffer_bits(std::int64_t bitrate, int framerate, int percentage_increase = 0) {

@@ -28,11 +28,22 @@ namespace va {
   bool validate(int fd);
 
   /**
-   * @brief Rank what the GPU behind fd can encode, for choosing between GPUs.
-   * @return 0 when it cannot encode H.264 through VAAPI at all; otherwise 1
-   * for H.264, plus 2 for HEVC, 4 for HEVC Main10 and 8 for AV1. Nothing is
-   * logged: this is asked of every GPU, including ones that are not meant to
-   * encode.
+   * @brief What the GPU behind fd can encode, for choosing between GPUs.
    */
-  int encode_capability(int fd);
+  struct encode_caps_t {
+    /// 0 when it cannot encode H.264 through VAAPI at all; otherwise 1 for
+    /// H.264, plus 2 for HEVC, 4 for HEVC Main10 and 8 for AV1.
+    int codecs {0};
+    /// Largest frame the encoder accepts, as the driver reports it. 0 when the
+    /// driver does not say, which is not the same as "it takes no frames".
+    int max_width {0};
+    int max_height {0};
+  };
+
+  /**
+   * @brief Rank what the GPU behind fd can encode, and how large a frame it
+   * takes. Nothing is logged: this is asked of every GPU, including ones that
+   * are not meant to encode.
+   */
+  encode_caps_t encode_capability(int fd);
 }  // namespace va

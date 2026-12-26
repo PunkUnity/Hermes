@@ -793,7 +793,17 @@ namespace egl {
     const float peaks[] {source_peak_nits / 10000.0f, target_peak_nits / 10000.0f};
     for (int i = 0; i < 2; ++i) {
       gl::ctx.UseProgram(program[i].handle());
-      gl::ctx.Uniform2fv(gl::ctx.GetUniformLocation(program[i].handle(), "game_hdr_peaks"), 1, peaks);
+      const auto location = gl::ctx.GetUniformLocation(program[i].handle(), "game_hdr_peaks");
+      if (location < 0) {
+        // Ignored uniforms mean the loaded shader has no tone mapping stage,
+        // and the picture would be sent with peaks that were never applied.
+        if (!game_hdr_uniform_warned) {
+          game_hdr_uniform_warned = true;
+          BOOST_LOG(warning) << "The conversion shader has no game_hdr_peaks uniform; game HDR mapping is a no-op.";
+        }
+        continue;
+      }
+      gl::ctx.Uniform2fv(location, 1, peaks);
     }
   }
 

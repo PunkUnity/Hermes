@@ -263,7 +263,16 @@ namespace input {
     safe::mail_raw_t::event_t<input::touch_port_t> touch_port_event;
     platf::feedback_queue_t feedback_queue;
 
-    std::list<std::vector<uint8_t>> input_queue;
+    // An input packet awaiting the task-pool worker, with the moment it was
+    // enqueued. The drain (passthrough_next_message) uses enqueued_at to measure
+    // how long input actually waited before reaching the OS — the host-side half
+    // of input latency (chain-audit P8/H9), which previously had no measurement.
+    struct queued_input_t {
+      std::vector<uint8_t> data;
+      std::chrono::steady_clock::time_point enqueued_at;
+    };
+
+    std::list<queued_input_t> input_queue;
     std::mutex input_queue_lock;
 
     thread_pool_util::ThreadPool::task_id_t mouse_left_button_timeout;
@@ -655,11 +664,16 @@ namespace input {
     }
 
     auto &touch_port = input->touch_port;
-    platf::touch_port_t abs_port {
-      touch_port.offset_x,
-      touch_port.offset_y,
-      touch_port.env_width,
-      touch_port.env_height
+    // The surface the digitizer is measured against, the same one the touch and pen
+    // paths use. A compositor that binds the device to an output (KWin, Mutter)
+    // addresses it by that output alone, so the output's place in the desktop must
+    // not be added on top; elsewhere device_port is the desktop rect and the offset
+    // belongs to the coordinate.
+    const platf::touch_port_t abs_port {
+      touch_port.device_port.offset_x,
+      touch_port.device_port.offset_y,
+      touch_port.device_port.width,
+      touch_port.device_port.height
     };
 
     platf::abs_mouse(*input->platform_input, abs_port, tpcoords->first, tpcoords->second);
@@ -1345,7 +1359,7 @@ namespace input {
       if (platf::BACK & bf_new) {
         // Don't emulate home button if timeout < 0
         if (config::input.back_button_timeout >= 0ms) {
-          auto f = [input, controller = packet->controllerNumber]() {
+          auto press_home = [input, controller = packet->controllerNumber]() {
             auto &gamepad = input->gamepads[controller];
 
             auto &state = gamepad.gamepad_state;
@@ -1359,17 +1373,29 @@ namespace input {
             state.buttonFlags |= platf::HOME;
             platf::gamepad_update(*input->platform_input, gamepad.id, state);
 
-            // Sleep for a short time to allow the input to be detected
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            // Release Home after a short delay so the app detects the press.
+            // This is scheduled as a second task rather than slept on: the
+            // task pool has one thread, and sleeping here froze every other
+            // input class for the whole delay. The release stays cancellable
+            // through back_timeout_id, which the sleeping version could not
+            // offer once its task was already running. A gamepad packet that
+            // arrives inside the window retires the emulation by writing the
+            // client's own state (no HOME bit) -- the same outcome the cancel
+            // path produces, at the cost of a shorter Home press.
+            auto release_home = [input, controller]() {
+              auto &gamepad = input->gamepads[controller];
+              auto &state = gamepad.gamepad_state;
 
-            // Release Home button
-            state.buttonFlags &= ~platf::HOME;
-            platf::gamepad_update(*input->platform_input, gamepad.id, state);
+              state.buttonFlags &= ~platf::HOME;
+              platf::gamepad_update(*input->platform_input, gamepad.id, state);
 
-            gamepad.back_timeout_id = nullptr;
+              gamepad.back_timeout_id = nullptr;
+            };
+
+            gamepad.back_timeout_id = task_pool.pushDelayed(std::move(release_home), std::chrono::milliseconds(100)).task_id;
           };
 
-          gamepad.back_timeout_id = task_pool.pushDelayed(std::move(f), config::input.back_button_timeout).task_id;
+          gamepad.back_timeout_id = task_pool.pushDelayed(std::move(press_home), config::input.back_button_timeout).task_id;
         }
       } else if (gamepad.back_timeout_id) {
         task_pool.cancel(gamepad.back_timeout_id);
@@ -1732,6 +1758,13 @@ namespace input {
    * @param input The input context pointer.
    */
   void passthrough_next_message(std::shared_ptr<input_t> input) {
+    // Host-side input queue age (chain-audit P8/H9): how long an input packet
+    // actually waited in input_queue before being drained and handed to the OS.
+    // task_pool is a single-threaded pool, so this drain always runs on one
+    // thread and a function-local logger needs no synchronization.
+    static logging::min_max_avg_periodic_logger<double> input_queue_age_logger(
+      debug, "Input queue age", "ms");
+
     // 'entry' backs the 'payload' pointer, so they must remain in scope together
     std::vector<uint8_t> entry;
     PNV_INPUT_HEADER payload;
@@ -1747,16 +1780,22 @@ namespace input {
         return;
       }
 
-      // Pop off the first entry, which we will send
-      entry = input->input_queue.front();
+      // Pop off the first entry, which we will send, and record how long it
+      // waited (P8/H9). The sent entry's age is the one that matters; entries
+      // batched away below are collapsed into it.
+      const auto drained_at = std::chrono::steady_clock::now();
+      auto &front_entry = input->input_queue.front();
+      entry = std::move(front_entry.data);
       payload = (PNV_INPUT_HEADER) entry.data();
+      input_queue_age_logger.collect_and_log(
+        std::chrono::duration<double, std::milli>(drained_at - front_entry.enqueued_at).count());
       input->input_queue.pop_front();
 
       // Try to batch with remaining items on the queue
       auto i = input->input_queue.begin();
       while (i != input->input_queue.end()) {
         auto batchable_entry = *i;
-        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data();
+        auto batchable_payload = (PNV_INPUT_HEADER) batchable_entry.data.data();
 
         auto batch_result = batch(payload, batchable_payload);
         if (batch_result == batch_result_e::terminate_batch) {
@@ -1967,7 +2006,8 @@ namespace input {
 
     {
       std::lock_guard<std::mutex> lg(input->input_queue_lock);
-      input->input_queue.push_back(std::move(input_data));
+      input->input_queue.push_back(input_t::queued_input_t {
+        std::move(input_data), std::chrono::steady_clock::now()});
     }
     task_pool.push(passthrough_next_message, input);
   }

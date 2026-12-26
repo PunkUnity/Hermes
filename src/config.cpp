@@ -181,6 +181,7 @@ namespace config {
     0,  // av1_mode
     false,  // hevc_dolby_vision
     false,  // hevc_hdr10plus
+    false,  // hevc_hdr_debug_statistics
 
     2,  // min_threads
     100,  // default_scale_factor
@@ -194,9 +195,12 @@ namespace config {
     {},  // nv_legacy
 
     {
-      false,  // strict_rc_buffer
+      "auto"s,  // strict_rc_buffer
+      "auto"s,  // frame_size_cap
       -1,  // quality
       true,  // intra_refresh
+      2,  // async_depth
+      0,  // min_slices
     },  // vaapi
 
     {},  // capture
@@ -213,6 +217,7 @@ namespace config {
     "/usr/lib/hermes-kms/hermes-kms-kwin"s,  // hermes_kms_detached_drm_launcher
     false,  // hermes_kms_plasma_gpu_pairing
     "gamescope"s,  // isolation_method
+    false,  // cursor_mode
 
     {
       video_t::dd_t::config_option_e::disabled,  // configuration_option
@@ -254,6 +259,8 @@ namespace config {
 
     true,  // adaptive_fec
     50,  // adaptive_fec_max_percentage
+
+    3,  // burst_pacing_multiplier
 
     ENCRYPTION_MODE_NEVER,  // lan_encryption_mode
     ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
@@ -893,6 +900,7 @@ namespace config {
     int_between_f(vars, "av1_mode", video.av1_mode, {0, 3});
     bool_f(vars, "hevc_hdr10plus", video.hevc_hdr10plus);
     bool_f(vars, "hevc_dolby_vision", video.hevc_dolby_vision);
+    bool_f(vars, "hevc_hdr_debug_statistics", video.hevc_hdr_debug_statistics);
     int_f(vars, "min_threads", video.min_threads);
     string_f(vars, "sw_preset", video.sw.sw_preset);
     if (!video.sw.sw_preset.empty()) {
@@ -917,9 +925,12 @@ namespace config {
 
     int_between_f(vars, "default_scale_factor", video.default_scale_factor, {20, 200});
 
-    bool_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer);
+    string_restricted_f(vars, "vaapi_strict_rc_buffer", video.vaapi.strict_rc_buffer, {"auto"sv, "enabled"sv, "disabled"sv});
+    string_restricted_f(vars, "vaapi_frame_size_cap", video.vaapi.frame_size_cap, {"auto"sv, "enabled"sv, "disabled"sv});
     int_between_f(vars, "vaapi_quality", video.vaapi.quality, {-1, 8});
     bool_f(vars, "vaapi_intra_refresh", video.vaapi.intra_refresh);
+    int_between_f(vars, "vaapi_async_depth", video.vaapi.async_depth, {1, 8});
+    int_between_f(vars, "vaapi_min_slices", video.vaapi.min_slices, {0, 16});
 
     string_f(vars, "capture", video.capture);
     string_f(vars, "encoder", video.encoder);
@@ -946,6 +957,7 @@ namespace config {
     string_f(vars, "hermes_kms_detached_drm_launcher", video.hermes_kms_detached_drm_launcher);
     bool_f(vars, "hermes_kms_plasma_gpu_pairing", video.hermes_kms_plasma_gpu_pairing);
     string_restricted_f(vars, "isolation_method", video.isolation_method, {"gamescope"sv, "kwin_virtual"sv});
+    bool_f(vars, "cursor_mode", video.cursor_mode);
 
     generic_f(vars, "dd_configuration_option", video.dd.configuration_option, dd::config_option_from_view);
     generic_f(vars, "dd_resolution_option", video.dd.resolution_option, dd::resolution_option_from_view);
@@ -1020,6 +1032,7 @@ namespace config {
     int_between_f(vars, "fec_percentage", stream.fec_percentage, fec_percentage_range);
     bool_f(vars, "adaptive_fec", stream.adaptive_fec);
     int_between_f(vars, "adaptive_fec_max_percentage", stream.adaptive_fec_max_percentage, {1, 50});
+    int_between_f(vars, "burst_pacing_multiplier", stream.burst_pacing_multiplier, {0, 100});
 
     map_int_int_f(vars, "keybindings"s, input.keybindings);
 

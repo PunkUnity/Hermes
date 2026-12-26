@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -341,6 +343,39 @@ namespace {
     bool hide_controls = false;
   };
 
+  /// Single instance: Hermes starts a tray every time it (re)starts inside a
+  /// graphical session, and the login autostart starts one as well for a daemon
+  /// that came up prelogin. The two can overlap — on a fast autologin boot both
+  /// happen within a second of each other — and two trays mean two icons. The
+  /// first tray to start keeps the seat; a later one exits quietly. A /proc scan
+  /// needs no lock file and cannot go stale; the only way both miss each other
+  /// is starting within microseconds of one another.
+  bool another_tray_running() {
+    const auto self = static_cast<std::uint64_t>(::getpid());
+    std::error_code ec;
+    for (const auto &entry : std::filesystem::directory_iterator("/proc", ec)) {
+      const auto pid_text = entry.path().filename().native();
+      bool numeric = !pid_text.empty();
+      for (const char c : pid_text) {
+        numeric &= (c >= '0' && c <= '9');
+      }
+      if (!numeric) {
+        continue;
+      }
+      const auto pid = std::strtoull(pid_text.c_str(), nullptr, 10);
+      if (pid == 0 || pid == self) {
+        continue;
+      }
+      std::ifstream comm(entry.path() / "comm");
+      std::string name;
+      std::getline(comm, name);
+      if (name == "hermes-tray") {
+        return true;
+      }
+    }
+    return false;
+  }
+
   std::optional<options_t> parse(int argc, char *argv[]) {
     options_t options;
     for (int index = 1; index < argc; ++index) {
@@ -373,6 +408,13 @@ int main(int argc, char *argv[]) {
   if (!options) {
     log("usage: hermes-tray [--port WEB_UI_PORT] [--name HOST_NAME] [--hide-controls]");
     return 2;
+  }
+  if (another_tray_running()) {
+    // Exit 0, not an error: for Hermes this is the expected outcome when the
+    // autostart tray already holds the seat. It logs "hermes-tray exited" and
+    // stops trying to manage a tray of its own; the running one serves the icon.
+    log("another hermes-tray is already running; staying out of the way");
+    return 0;
   }
   if (const char *runtime_dir = std::getenv("XDG_RUNTIME_DIR"); !runtime_dir || !*runtime_dir) {
     return exit_no_runtime_dir;

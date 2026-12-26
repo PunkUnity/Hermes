@@ -446,6 +446,14 @@ const validateFallbackMode = (event: Event) => {
       </div>
     </div>
 
+    <Checkbox class="mb-3"
+              id="cursor_mode"
+              locale-prefix="config"
+              v-model="config.cursor_mode"
+              default="false"
+              v-if="platform === 'linux'"
+    ></Checkbox>
+
     <Checkbox :class="plasmaGpuPairingJustEnabled || plasmaGpuPairingState ? 'mb-1' : 'mb-3'"
               id="hermes_kms_plasma_gpu_pairing"
               locale-prefix="config"

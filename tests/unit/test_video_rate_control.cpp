@@ -38,3 +38,21 @@ TEST(VideoRateControl, BoundsRtspBitrateByTheSessionField) {
   EXPECT_EQ(rate::clamp<int>(-1), 0);
   EXPECT_EQ(rate::clamp<int>(4LL * std::numeric_limits<int>::max()), std::numeric_limits<int>::max());
 }
+
+TEST(VideoRateControl, TakesParityAudioAndOverheadOutOfTheWireRate) {
+  // 20 Mbps with 20% parity leaves 16 Mbps, stereo high quality audio takes
+  // 512 kbps and overhead another 500.
+  EXPECT_EQ(rate::encoder_budget_kbps(20'000, 20, 2, true), 14'988);
+  // Normal quality audio is 96 kbps a channel.
+  EXPECT_EQ(rate::encoder_budget_kbps(20'000, 20, 2, false), 15'308);
+}
+
+TEST(VideoRateControl, CapsAudioAndOverheadAtLowWireRates) {
+  // 7.1 high quality audio would take 2048 of the 2400 kbps parity leaves;
+  // the cap keeps it to 20%, and the overhead to 10% of what remains.
+  EXPECT_EQ(rate::encoder_budget_kbps(3'000, 20, 8, true), 1'728);
+}
+
+TEST(VideoRateControl, LeavesParityInTheBudgetAboveEightyPercent) {
+  EXPECT_EQ(rate::encoder_budget_kbps(10'000, 90, 2, false), 9'308);
+}

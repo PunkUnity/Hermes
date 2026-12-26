@@ -73,4 +73,33 @@ namespace video::annexb {
     return removed && anything_else ? kept : size;
   }
 
+  /**
+   * Look for filler data units without touching the frame.
+   *
+   * Stripping rewrites the frame in place, and for a reference-counted packet
+   * that starts with a copy of the whole frame. Only radeonsi pads frames this
+   * way, so an encoder that never emits filler should not pay for that copy on
+   * every frame: ask this question first.
+   *
+   * @return True when a filler data unit starts in the frame, or a start code
+   *         is cut off at its end, which is what the strip removes. A frame of
+   *         nothing but filler answers true and is left whole, so a true here
+   *         can cost a copy for nothing; a false never skips a real removal.
+   */
+  inline bool has_filler_data(const std::uint8_t *data, std::size_t size, codec_e codec) {
+    auto code = find_start_code(data, 0, size);
+    while (code < size) {
+      const auto header = code + 3;
+      if (header >= size) {
+        // A start code with nothing after it: the strip drops it.
+        return true;
+      }
+      if (detail::is_filler(data[header], codec)) {
+        return true;
+      }
+      code = find_start_code(data, header, size);
+    }
+    return false;
+  }
+
 }  // namespace video::annexb

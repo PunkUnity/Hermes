@@ -40,6 +40,9 @@ namespace {
   const auto pps = unit(false, {0x68, 4, 5});
   const auto idr = unit(false, {0x65, 9, 9, 9, 9});
   const auto filler = unit(false, {0x0c, 0xff, 0xff, 0xff, 0x80});  // nal_unit_type 12
+
+  const auto hevc_idr = unit(false, {0x26, 1, 5, 5, 5});  // IDR_W_RADL 19
+  const auto hevc_filler = unit(false, {0x4c, 1, 0xff, 0xff, 0x80});  // FD_NUT 38
 }  // namespace
 
 TEST(AnnexBFiller, RemovesH264FillerAnywhere) {
@@ -68,10 +71,30 @@ TEST(AnnexBFiller, LeavesAFrameOfOnlyFillerWhole) {
 TEST(AnnexBFiller, RemovesHevcFillerOnly) {
   const auto vps = unit(true, {0x40, 1, 7});  // VPS_NUT 32
   const auto hevc_sps = unit(false, {0x42, 1, 8});  // SPS_NUT 33
-  const auto hevc_idr = unit(false, {0x26, 1, 5, 5, 5});  // IDR_W_RADL 19
-  const auto hevc_filler = unit(false, {0x4c, 1, 0xff, 0xff, 0x80});  // FD_NUT 38
   EXPECT_EQ(strip(join({vps, hevc_sps, hevc_idr, hevc_filler, hevc_filler}), codec_e::hevc), join({vps, hevc_sps, hevc_idr}));
   // H.264's filler type means something else in HEVC.
   const auto frame = join({hevc_idr, filler});
   EXPECT_EQ(strip(frame, codec_e::hevc), frame);
+}
+
+TEST(AnnexBFiller, FindsFillerWithoutTouchingTheFrame) {
+  // The scan is what decides whether a frame is worth copying at all, so it has
+  // to agree with the strip in both directions.
+  EXPECT_FALSE(video::annexb::has_filler_data(join({sps, pps, idr}).data(), join({sps, pps, idr}).size(), codec_e::h264));
+  EXPECT_TRUE(video::annexb::has_filler_data(join({sps, idr, filler}).data(), join({sps, idr, filler}).size(), codec_e::h264));
+  EXPECT_FALSE(video::annexb::has_filler_data(filler.data(), filler.size(), codec_e::hevc));
+  EXPECT_FALSE(video::annexb::has_filler_data(join({hevc_idr, filler}).data(), join({hevc_idr, filler}).size(), codec_e::hevc));
+  EXPECT_TRUE(video::annexb::has_filler_data(join({hevc_idr, hevc_filler}).data(), join({hevc_idr, hevc_filler}).size(), codec_e::hevc));
+  EXPECT_FALSE(video::annexb::has_filler_data(bytes_t {1, 2, 3}.data(), 3, codec_e::h264));
+  EXPECT_FALSE(video::annexb::has_filler_data(nullptr, 0, codec_e::h264));
+  // A start code cut off at the end is something the strip removes, so the scan
+  // has to see it too.
+  EXPECT_TRUE(video::annexb::has_filler_data(bytes_t {0, 0, 1}.data(), 3, codec_e::h264));
+}
+
+TEST(AnnexBFiller, ScanLeavesTheFrameAlone) {
+  const auto frame = join({sps, filler, idr});
+  const bytes_t copy = frame;
+  EXPECT_TRUE(video::annexb::has_filler_data(frame.data(), frame.size(), codec_e::h264));
+  EXPECT_EQ(frame, copy);
 }

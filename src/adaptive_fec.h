@@ -67,10 +67,10 @@ namespace stream {
      * The percentage to encode the next frame with.
      * @param sent_total Data packets sent so far (video_loss_monitor_t::sent_data_packets()): the
      *        client only looks at a block until it can rebuild it, so loss is measured against data.
-     * @param missing_total Packets the client reported missing (video_loss_monitor_t::missing_packets()).
-     * @param reported_total Blocks the client reported on (video_loss_monitor_t::reported_blocks()).
-     *        Zero means the client has never sent SS_FRAME_FEC_STATUS, which is not
-     *        evidence of a clean link: the configured value stands.
+     * @param missing_total Packets the client reported missing (video_loss_monitor_t::missing_packets_estimate()).
+     * @param reported_total Reports the client sent, of either kind (video_loss_monitor_t::loss_reports_received()).
+     *        Zero means the client has never sent SS_FRAME_FEC_STATUS or SS_LOSS_STATS,
+     *        which is not evidence of a clean link: the configured value stands.
      * @param now_ms Monotonic milliseconds.
      * @param configured The operator's configured percentage, used as is until the window has data.
      * @param ceiling The highest percentage the estimate may ask for.

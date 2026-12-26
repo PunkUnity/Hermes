@@ -131,6 +131,23 @@ namespace stream {
       sent_data.fetch_add(data_packets, std::memory_order_relaxed);
     }
 
+    /**
+     * Count an SS_LOSS_STATS report from the client.
+     *
+     * FEC status reports only cover blocks the client saw a packet of. A frame
+     * the client's socket overflowed never arrives at all, so nothing is ever
+     * reported for it, and the host reads a clean link. The loss stats counter
+     * is the client's own tally over an interval, so it catches those frames.
+     *
+     * @param missing Packets the client estimates it lost since its last report.
+     *        Clients that count frames rather than packets scale that by their
+     *        measured packets per frame.
+     */
+    void on_loss_stats(std::uint64_t missing) {
+      loss_reports.fetch_add(1, std::memory_order_relaxed);
+      loss_missing.fetch_add(missing, std::memory_order_relaxed);
+    }
+
     /// Video packets sent to the client, parity included.
     std::uint64_t sent_packets() const {
       return sent.load(std::memory_order_relaxed);
@@ -171,6 +188,26 @@ namespace stream {
       return reports.load(std::memory_order_relaxed);
     }
 
+    /**
+     * Packets the client reported missing, from either source.
+     *
+     * The two counters overlap: a frame that dropped blocks is usually reported
+     * in both the FEC status and the loss stats of that interval. Adding them
+     * would double the loss rate, so the larger of the two stands.
+     */
+    std::uint64_t missing_packets_estimate() const {
+      return std::max(missing.load(std::memory_order_relaxed), loss_missing.load(std::memory_order_relaxed));
+    }
+
+    /**
+     * Reports of any kind received. A client that only sends SS_LOSS_STATS is
+     * still evidence of a link worth measuring, unlike a client that sends
+     * nothing.
+     */
+    std::uint64_t loss_reports_received() const {
+      return reports.load(std::memory_order_relaxed) + loss_reports.load(std::memory_order_relaxed);
+    }
+
   private:
     std::optional<std::uint32_t> last_lost_frame;
 
@@ -180,6 +217,9 @@ namespace stream {
     std::atomic<std::uint64_t> sent {0};
     std::atomic<std::uint64_t> sent_data {0};
     std::atomic<std::uint64_t> reports {0};
+    /// SS_LOSS_STATS reports, and the packet losses they claimed.
+    std::atomic<std::uint64_t> loss_reports {0};
+    std::atomic<std::uint64_t> loss_missing {0};
   };
 
 }  // namespace stream

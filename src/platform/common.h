@@ -461,8 +461,13 @@ namespace platf {
     /**
      * @brief Provides a hook for allow platform-specific code to adjust codec options.
      * @note Implementations may set or modify codec options prior to codec initialization.
+     * @param fec_fit_bytes The largest encoded frame, in bytes, that still fits
+     *        the wire protocol's FEC blocks at the configured FEC percentage,
+     *        or 0 when no cap applies. Implementations that can hand the
+     *        encoder a frame-size ceiling should do so here, so no frame ever
+     *        leaves without FEC parity.
      */
-    virtual void init_codec_options(AVCodecContext *ctx, AVDictionary **options) {};
+    virtual void init_codec_options(AVCodecContext *ctx, AVDictionary **options, std::size_t fec_fit_bytes) {};
 
     /**
      * @brief Prepare to derive a context.

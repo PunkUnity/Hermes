@@ -1313,6 +1313,9 @@ namespace rtsp_stream {
     args.try_emplace("x-hermes-video[0].av1Hdr10Plus"sv, "0"sv);
     args.try_emplace("x-hermes-video[0].dolbyVision81"sv, "0"sv);
     args.try_emplace("x-hermes-video[0].pyrowave10"sv, "0"sv);
+    // x-hermes-video[0].cursorMode is intentionally NOT defaulted here: its
+    // presence is the client's expressed preference, its absence means "no
+    // preference" (see the tri-state parse below).
     args.try_emplace("x-nv-aqos.packetDuration"sv, "5"sv);
     args.try_emplace("x-nv-general.useReliableUdp"sv, "1"sv);
     args.try_emplace("x-nv-vqos[0].fec.minRequiredFecPackets"sv, "0"sv);
@@ -1379,6 +1382,14 @@ namespace rtsp_stream {
       config.monitor.videoFormat = util::from_view(args.at("x-nv-vqos[0].bitStreamFormat"sv));
       config.monitor.dynamicRange = util::from_view(args.at("x-nv-video[0].dynamicRangeMode"sv));
       config.monitor.chromaSamplingType = util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
+      // Cursor mode (phase 3): the client's preference for who draws the host
+      // cursor. "1": the client draws it from cursor-state messages; "0": the
+      // host burns it into the video. Absent: the client expressed no
+      // preference, and the cursor stays in the video. The session decides:
+      // client mode needs cursor_mode on the host and the Hermes-KMS path.
+      if (args.contains("x-hermes-video[0].cursorMode"sv)) {
+        config.cursor_mode = args.at("x-hermes-video[0].cursorMode"sv) == "1"sv;
+      }
 #if defined(__linux__) && defined(HERMES_BUILD_VAAPI)
       config.monitor.hevc_hdr10plus = can_request_hevc_hdr10plus(session) &&
                                      config.monitor.videoFormat == 1 && config.monitor.dynamicRange == 1 &&
@@ -1507,20 +1518,15 @@ namespace rtsp_stream {
     if (configuredBitrateKbps) {
       BOOST_LOG(debug) << "Client configured bitrate is "sv << configuredBitrateKbps << " Kbps"sv;
 
-      // If the FEC percentage isn't too high, adjust the configured bitrate to ensure video
-      // traffic doesn't exceed the user's selected bitrate when the FEC shards are included.
-      if (config::stream.fec_percentage <= 80) {
-        configuredBitrateKbps /= 100.f / (100 - config::stream.fec_percentage);
-      }
-
-      // Adjust the bitrate to account for audio traffic bandwidth usage (capped at 20% reduction).
-      // The bitrate per channel is 256 Kbps for high quality mode and 96 Kbps for normal quality.
-      auto audioBitrateAdjustment = (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels;
-      configuredBitrateKbps -= std::min((std::int64_t) audioBitrateAdjustment, configuredBitrateKbps / 5);
-
-      // Reduce it by another 500Kbps to account for A/V packet overhead and control data
-      // traffic (capped at 10% reduction).
-      configuredBitrateKbps -= std::min((std::int64_t) 500, configuredBitrateKbps / 10);
+      // Keep video, its FEC shards, audio and control traffic within the
+      // user's selected bitrate. An adaptive client's live recommendation
+      // goes through the same budget (stream.cpp).
+      configuredBitrateKbps = video::rate_control::encoder_budget_kbps(
+        configuredBitrateKbps,
+        config::stream.fec_percentage,
+        config.audio.channels,
+        config.audio.flags[audio::config_t::HIGH_QUALITY]
+      );
 
       config.monitor.bitrate = video::rate_control::clamp<bitrate_t>(configuredBitrateKbps);
       BOOST_LOG(debug) << "Final adjusted video encoding bitrate is "sv << config.monitor.bitrate << " Kbps"sv;

@@ -352,6 +352,9 @@ namespace egl {
 
     // Store latest cursor for load_vram
     std::uint64_t serial;
+
+    // Warn only once when a shader lacks the game HDR tone mapping uniform
+    bool game_hdr_uniform_warned {false};
   };
 
   bool fail();

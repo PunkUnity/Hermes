@@ -1884,6 +1884,25 @@ An app on the <code>default</code> method with an explicit
   </tbody>
 </table>
 
+### cursor_mode
+
+<table>
+  <tbody>
+    <tr>
+        <td>Description</td>
+        <td colSpan={2}>Let a client that asks for it draw the host cursor itself: the host sends the cursor's position and visibility as their own control stream instead of burning the cursor into the video. Only clients that ask for it explicitly (Hestia does) get it, so Moonlight and other clients keep the cursor in the video. Needs Hermes-KMS capture. The cursor leaves the video only once the client was sent the cursor state, and comes back if the cursor channel fails or another client watching the same display needs it. Disabled, every client gets the cursor in the video, whatever it asks for.</td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colSpan={2}>`disabled`</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colSpan={2}>`cursor_mode = enabled`</td>
+    </tr>
+  </tbody>
+</table>
+
 ### fallback_mode
 
 <table>
@@ -2759,6 +2778,51 @@ whole stream.
   </tbody>
 </table>
 
+### burst_pacing_multiplier
+
+<table>
+  <tbody>
+    <tr>
+        <td>Description</td>
+        <td colSpan={2}>
+
+A frame whose packets are more than twice its share of the session bitrate — a key frame at a scene
+change, usually — is spread over a couple of frame intervals at this multiple of the session bitrate,
+instead of leaving as one burst at the wire rate. A burst is what overruns a queue on the path and
+loses packets, and a frame that large cannot be both spread and on time, so this trades a little
+latency for keeping the frame the frames after it depend on. Frames too large for the protocol's FEC
+blocks to protect — the `Abnormally large encoded frame` case — are spread at this multiple and no
+faster: there a single lost packet drops the frame regardless of parity, so a wire-rate burst only
+guarantees the loss; the spread is still bounded so the frame arrives before the client gives up on
+it (~150 ms). Frames inside their share of the bitrate are sent as fast as the link allows: pacing
+the steady stream measured as pure latency and did not reduce loss. Set to `0` to send every frame
+as fast as the link allows.
+
+:::note
+
+A paced frame is logged at `verbose` as `Pacing N packets over T ms`. Frames larger than the
+protocol's FEC blocks can carry are logged separately as `Abnormally large encoded frame`; if that
+warning appears often the encoder's rate control is the problem, and pacing only limits the damage.
+
+:::
+
+    </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colSpan={2}>`3`</td>
+    </tr>
+    <tr>
+        <td>Range</td>
+        <td colSpan={2}>0-100</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colSpan={2}>`burst_pacing_multiplier = 3`</td>
+    </tr>
+  </tbody>
+</table>
+
 ### qp
 
 <table>
@@ -3033,6 +3097,14 @@ decoder and Hermes support the same mode.
 Hermes derives metadata from each captured picture and records the first HDR10+ picture in the host log.
 Hestia records the request and receipt of dynamic metadata in the stream report. An eligible HDR10
 stream can still play when this experimental path is unavailable. The statistics readback can add latency.
+
+### hevc_hdr_debug_statistics
+
+Set `hevc_hdr_debug_statistics = enabled` to run the per-frame PQ statistics pass on an ordinary
+HDR10 stream, even when no client asked for HDR10+ or Dolby Vision. It exists only to verify that
+the statistics path initializes and keeps up on a given GPU. Nothing is written to the bitstream and
+nothing is advertised to the client, so the stream stays plain HDR10. The default is `disabled`;
+leave it off in normal use.
 
 ### hevc_dolby_vision
 
@@ -3499,12 +3571,19 @@ Only applies to the NVIDIA NVENC [encoder](#encoder).
         <td>Description</td>
         <td colSpan={2}>
 
-Enabling this option can avoid dropped frames over the network during scene changes, but video quality may
-be reduced during motion.
+Keep a single frame of bits as the encoder's buffer window, so no frame is ever
+much larger than the network can carry. This avoids dropped frames over the
+network during scene changes, at the cost of video quality during motion.
+
+`auto` (the default) applies it on Intel, AMD and Mesa drivers, and for AV1 on
+any driver — which covers every VA-API driver in common use. `enabled` applies
+it regardless of the driver, which only matters for a driver Hermes does not
+recognize. `disabled` leaves the buffer window to the encoder.
 
 :::note
 
-This option only applies for H.264 and HEVC when using VA-API [encoder](#encoder) on AMD GPUs.
+`disabled` only applies for H.264 and HEVC when using VA-API [encoder](#encoder)
+on AMD GPUs. It does not relax the limit on Intel or for AV1.
 
 :::
 
@@ -3512,11 +3591,47 @@ This option only applies for H.264 and HEVC when using VA-API [encoder](#encoder
     </tr>
     <tr>
         <td>Default</td>
-        <td colSpan={2}>`disabled`</td>
+        <td colSpan={2}>`auto`</td>
     </tr>
     <tr>
         <td>Example</td>
-        <td colSpan={2}>`vaapi_strict_rc_buffer = enabled`</td>
+        <td colSpan={2}>`vaapi_strict_rc_buffer = disabled`</td>
+    </tr>
+  </tbody>
+</table>
+
+### vaapi_frame_size_cap
+
+<table>
+  <tbody>
+    <tr>
+        <td>Description</td>
+        <td colSpan={2}>
+
+Cap the size of encoded frames so every frame still fits the protocol's FEC
+blocks (four blocks of at most 255 shards). A frame over that ceiling leaves
+with 0% FEC, and one lost packet then drops the whole frame — the client
+freezes until a keyframe request heals it. The cap is derived from the
+negotiated packet size and the configured FEC percentage, so capped frames
+keep their parity.
+
+Only meaningful for the VA-API [encoder](#encoder) on drivers that report a
+max-frame-size attribute. radeonsi enforces the cap from the second picture of
+a stream on; the very first frame of a stream ignores it.
+
+`auto` (the default) applies it where the driver reports support. `enabled`
+forces it even where the driver's answer is unknown. `disabled` turns the cap
+off.
+
+    </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colSpan={2}>`auto`</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colSpan={2}>`vaapi_frame_size_cap = disabled`</td>
     </tr>
   </tbody>
 </table>
@@ -3579,6 +3694,68 @@ nothing changes.
     <tr>
         <td>Example</td>
         <td colSpan={2}>`vaapi_intra_refresh = disabled`</td>
+    </tr>
+  </tbody>
+</table>
+
+### vaapi_async_depth
+
+<table>
+  <tbody>
+    <tr>
+        <td>Description</td>
+        <td colSpan={2}>
+
+How many encode jobs the VA-API encoder may keep in flight (the FFmpeg <code>async_depth</code> option).
+Hermes reserves one extra decode-target surface per job in flight, so the GPU color conversion of the next
+frame no longer waits for the encoder to release the surface of the previous one. At 4K this is what lets
+the media engine overlap work instead of stalling once per frame.
+
+Raising it adds up to that many frames of end-to-end latency, so lower it if input lag matters more than
+throughput.
+
+:::note
+
+Only applies when using the VA-API [encoder](#encoder).
+
+:::
+
+    </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colSpan={2}>`2`</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colSpan={2}>`vaapi_async_depth = 4`</td>
+    </tr>
+  </tbody>
+</table>
+
+### vaapi_min_slices
+
+<table>
+  <tbody>
+    <tr>
+        <td>Description</td>
+        <td colSpan={2}>
+
+Floor for the slice count handed to a hardware encoder. Clients request the fewest slices per frame because
+that is the most bit-efficient encode, but a single slice at 4K leaves the media engine with nothing to
+parallelize. Set this to the number of slices you are willing to trade bitrate for, and Hermes uses
+<code>max(slices_per_frame, vaapi_min_slices)</code> for hardware encoders. The VA-API driver's own maximum
+still wins, so a value above what the hardware supports is clamped.
+
+    </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colSpan={2}>`0` (use the client's request as-is)</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colSpan={2}>`vaapi_min_slices = 4`</td>
     </tr>
   </tbody>
 </table>

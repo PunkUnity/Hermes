@@ -41,4 +41,25 @@ namespace video::hdr10plus {
     std::span<const std::uint8_t> access_unit,
     std::span<const std::uint8_t> t35
   );
+
+  /**
+   * Where metadata belongs in an access unit and the bytes to splice in
+   * there. The insert functions return a whole copy of the frame, which a
+   * caller that already owns the packet ends up paying for twice; a splice
+   * lets it grow its own buffer and move the tail once.
+   */
+  struct splice_t {
+    std::size_t offset;
+    std::vector<std::uint8_t> payload;
+  };
+
+  /** Splice form of the HEVC and AV1 insertions, with the same rejection rules. */
+  std::optional<splice_t> splice_hevc(
+    std::span<const std::uint8_t> access_unit,
+    std::span<const std::uint8_t> t35
+  );
+  std::optional<splice_t> splice_av1(
+    std::span<const std::uint8_t> access_unit,
+    std::span<const std::uint8_t> t35
+  );
 }  // namespace video::hdr10plus

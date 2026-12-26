@@ -32,6 +32,10 @@
 #include <ifaddrs.h>
 #include <netinet/udp.h>
 #include <pwd.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 // lib includes
 #include <boost/algorithm/string/case_conv.hpp>
@@ -561,7 +565,41 @@ std::string get_local_ip_for_gateway() {
   }
 
   void adjust_thread_priority(thread_priority_e priority) {
-    // Unimplemented
+    // Nice values are per-thread here: setpriority() with a thread id changes
+    // only the calling thread, which is what the capture, encode and broadcast
+    // threads each ask for. Negative values need RLIMIT_NICE or CAP_SYS_NICE,
+    // so a plain desktop session keeps whatever it was given.
+    int nice_value {};
+    switch (priority) {
+      case thread_priority_e::critical:
+        nice_value = -15;
+        break;
+      case thread_priority_e::high:
+        nice_value = -10;
+        break;
+      case thread_priority_e::normal:
+        nice_value = 0;
+        break;
+      case thread_priority_e::low:
+        nice_value = 5;
+        break;
+    }
+
+    auto tid = (id_t) syscall(SYS_gettid);
+    if (setpriority(PRIO_PROCESS, tid, nice_value) == 0) {
+      return;
+    }
+
+    auto error = errno;
+    if (nice_value >= 0 && setpriority(PRIO_PROCESS, tid, 0) == 0) {
+      return;
+    }
+    static std::atomic<bool> warned {false};
+    if (!warned.exchange(true)) {
+      BOOST_LOG(info) << "Couldn't raise thread priority to nice "sv << nice_value << ": "sv << error
+                      << "; the session's RLIMIT_NICE caps it (current nice "sv << getpriority(PRIO_PROCESS, tid) << ')'
+                      << "; set LimitNICE in the service to let capture and streaming threads outrank the desktop"sv;
+    }
   }
 
   namespace {
@@ -1136,8 +1174,54 @@ std::string get_local_ip_for_gateway() {
     return saddr_v6;
   }
 
+  namespace {
+    // A send socket that stops draining must not stall the broadcast thread
+    // forever: the frame is stale by the time the buffer frees anyway, and a
+    // stalled thread stops every other session's video too. Wait this long per
+    // send for buffer space, then give up and let the caller count the loss.
+    constexpr int send_wait_timeout_ms {250};
+
+    std::atomic<std::uint64_t> send_wait_giveups {0};
+
+    /**
+     * Wait for the socket to accept data again.
+     *
+     * @param sockfd The socket that returned EAGAIN.
+     * @param deadline How long this send may block in total.
+     * @return true when the socket looks writable again, false when the wait
+     *         ran out or poll() failed; either way the caller stops sending.
+     */
+    bool wait_for_send_space(int sockfd, std::chrono::steady_clock::time_point deadline) {
+      auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+      if (remaining <= 0) {
+        auto giveups = send_wait_giveups.fetch_add(1, std::memory_order_relaxed) + 1;
+        BOOST_LOG(warning) << "Send socket was still full after "sv << send_wait_timeout_ms << " ms; dropping the rest of this send ("
+                           << giveups << " such sends so far)"sv;
+        return false;
+      }
+
+      struct pollfd pfd {};
+      pfd.fd = sockfd;
+      pfd.events = POLLOUT;
+
+      auto result = poll(&pfd, 1, (int) remaining);
+      if (result == 1) {
+        return true;
+      }
+      if (result == 0) {
+        auto giveups = send_wait_giveups.fetch_add(1, std::memory_order_relaxed) + 1;
+        BOOST_LOG(warning) << "Send socket was still full after "sv << send_wait_timeout_ms << " ms; dropping the rest of this send ("
+                           << giveups << " such sends so far)"sv;
+      } else {
+        BOOST_LOG(warning) << "poll() failed: "sv << errno;
+      }
+      return false;
+    }
+  }  // namespace
+
   std::size_t send_batch(batched_send_info_t &send_info) {
     auto sockfd = (int) send_info.native_socket;
+    auto send_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds {send_wait_timeout_ms};
     struct msghdr msg = {};
 
     // Convert the target address into a sockaddr
@@ -1256,13 +1340,7 @@ std::string get_local_ip_for_gateway() {
         if (bytes_sent < 0) {
           // If there's no send buffer space, wait for some to be available
           if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
+            if (!wait_for_send_space(sockfd, send_deadline)) {
               break;
             }
 
@@ -1270,7 +1348,14 @@ std::string get_local_ip_for_gateway() {
             continue;
           }
 
-          BOOST_LOG(verbose) << "sendmsg() failed: "sv << errno;
+          BOOST_LOG(warning) << "sendmsg() failed: "sv << errno;
+          break;
+        }
+
+        // Guard against a partial send: if the kernel accepted less than one datagram we
+        // would spin here forever. Treat it as the end of the batch and let the caller retry.
+        if (bytes_sent < msg_size) {
+          BOOST_LOG(warning) << "sendmsg() accepted a partial datagram: "sv << bytes_sent << " of "sv << msg_size << " bytes"sv;
           break;
         }
 
@@ -1318,13 +1403,7 @@ std::string get_local_ip_for_gateway() {
         if (msgs_sent < 0) {
           // If there's no send buffer space, wait for some to be available
           if (errno == EAGAIN) {
-            struct pollfd pfd;
-
-            pfd.fd = sockfd;
-            pfd.events = POLLOUT;
-
-            if (poll(&pfd, 1, -1) != 1) {
-              BOOST_LOG(warning) << "poll() failed: "sv << errno;
+            if (!wait_for_send_space(sockfd, send_deadline)) {
               break;
             }
 
@@ -1420,14 +1499,9 @@ std::string get_local_ip_for_gateway() {
     auto bytes_sent = sendmsg(sockfd, &msg, 0);
 
     // If there's no send buffer space, wait for some to be available
+    auto send_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds {send_wait_timeout_ms};
     while (bytes_sent < 0 && errno == EAGAIN) {
-      struct pollfd pfd;
-
-      pfd.fd = sockfd;
-      pfd.events = POLLOUT;
-
-      if (poll(&pfd, 1, -1) != 1) {
-        BOOST_LOG(warning) << "poll() failed: "sv << errno;
+      if (!wait_for_send_space(sockfd, send_deadline)) {
         break;
       }
 
@@ -1853,8 +1927,29 @@ std::string get_local_ip_for_gateway() {
 
   class linux_high_precision_timer: public high_precision_timer {
   public:
+    linux_high_precision_timer() {
+      // The kernel rounds short sleeps out to the thread's timer slack, 50 us
+      // by default. A pacer that wakes 1000 times a second would drift by half
+      // of that on every wake, which is a rate cap in name only. This applies
+      // to the thread that creates the timer, which is the thread that paces.
+      if (prctl(PR_SET_TIMERSLACK, 1L, 0L, 0L, 0L) != 0) {
+        BOOST_LOG(verbose) << "Couldn't set timer slack: "sv << errno;
+      }
+    }
+
     void sleep_for(const std::chrono::nanoseconds &duration) override {
-      std::this_thread::sleep_for(duration);
+      if (duration <= std::chrono::nanoseconds::zero()) {
+        return;
+      }
+      timespec request {};
+      request.tv_sec = (time_t) std::chrono::duration_cast<std::chrono::seconds>(duration).count();
+      request.tv_nsec = (long) (duration - std::chrono::seconds {request.tv_sec}).count();
+
+      // Restart on a signal instead of returning early: an interrupted sleep
+      // would send the rest of the frame in the burst we are pacing away.
+      while (clock_nanosleep(CLOCK_MONOTONIC, 0, &request, nullptr) == -1 && errno == EINTR) {
+        continue;
+      }
     }
 
     operator bool() override {

@@ -33,4 +33,12 @@ namespace video::dolby_vision {
     const mastering_t &mastering,
     bool scene_refresh
   );
+
+  /// Splice form of `insert_hevc`: where the RPU belongs and the bytes for it.
+  std::optional<hdr10plus::splice_t> splice_hevc(
+    std::span<const std::uint8_t> unit,
+    scene_t scene,
+    const mastering_t &mastering,
+    bool scene_refresh
+  );
 }  // namespace video::dolby_vision

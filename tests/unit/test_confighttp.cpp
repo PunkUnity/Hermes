@@ -132,3 +132,35 @@ TEST_F(ConfigResponseTest, EveryComputedFieldIsRegisteredAsOne) {
       << "overwrite it and the config parser would report it as unrecognized";
   }
 }
+
+namespace {
+
+/// A session-prepare request with every required key well-formed, differing
+/// only in the stream bitrate under test.
+nlohmann::json prepare_request_with_bitrate(int bitrate_kbps) {
+  return {
+    {"client", {{"name", "test-client"}, {"version", "0.1.0"}, {"platform", "unknown"},
+                {"display_width", 3840}, {"display_height", 2160}, {"refresh_rate", 60}, {"hdr", false}}},
+    {"stream", {{"requested_width", 2560}, {"requested_height", 1440}, {"requested_fps", 60},
+                {"codec", "hevc"}, {"bitrate_kbps", bitrate_kbps}, {"hdr_mode", "sdr"}, {"scale_factor", 100}}},
+    {"virtual_display", {{"enabled", false}, {"backend", "auto"}, {"desktop_integration", "auto"},
+                         {"recover_physical_monitor", false}}},
+    {"app", {{"id", "123"}, {"launch_mode", "normal"}}},
+  };
+}
+
+}  // namespace
+
+TEST(HestiaSessionPrepareTest, AdaptiveBitrateMarkerIsAccepted) {
+  std::string error;
+  // 0 is the client's adaptive-bitrate marker. The prepare data never carries
+  // the rate — the stream announces its effective rate later — so rejecting 0
+  // here silently demotes every adaptive session to plain GameStream.
+  EXPECT_TRUE(confighttp::validate_hestia_session_prepare(prepare_request_with_bitrate(0), error)) << error;
+  EXPECT_TRUE(confighttp::validate_hestia_session_prepare(prepare_request_with_bitrate(15000), error)) << error;
+}
+
+TEST(HestiaSessionPrepareTest, NegativeBitrateIsRejected) {
+  std::string error;
+  EXPECT_FALSE(confighttp::validate_hestia_session_prepare(prepare_request_with_bitrate(-1), error));
+}

@@ -32,6 +32,9 @@ namespace config {
     int av1_mode;
     bool hevc_dolby_vision;  // Experimental Profile 8.1 with Hermes-KMS and VAAPI.
     bool hevc_hdr10plus;  // HDR10+ with Linux Hermes-KMS and VAAPI. Retain the saved config key.
+    // Debug only: run the per-frame PQ statistics pass on a plain HDR10 stream even when
+    // no client negotiated dynamic metadata. Nothing is injected into the bitstream.
+    bool hevc_hdr_debug_statistics;
 
     int min_threads;  // Minimum number of threads/slices for CPU encoding
     int default_scale_factor;  // Host-side default resolution scale factor in percent; 100 = unchanged.
@@ -53,9 +56,12 @@ namespace config {
     } nv_legacy;
 
     struct {
-      bool strict_rc_buffer;
+      std::string strict_rc_buffer;  // "auto", "enabled" or "disabled": single-frame VBV on VA-API
+      std::string frame_size_cap;  // "auto", "enabled" or "disabled": cap encoded frames so they fit the FEC blocks on VA-API
       int quality;  // ffmpeg VAAPI quality option, -1 = leave codec default.
       bool intra_refresh;  // rolling intra refresh, so a lost frame heals without a key frame
+      int async_depth;  // hardware encode jobs in flight; >1 overlaps the color conversion with the encode
+      int min_slices;  // floor for the hardware slice count; 0 = use the client's slicesPerFrame as-is
     } vaapi;
 
     std::string capture;
@@ -72,6 +78,11 @@ namespace config {
     std::string hermes_kms_detached_drm_launcher;
     bool hermes_kms_plasma_gpu_pairing;  // Plasma's own KWin through hermes-kms-kwin --session
     std::string isolation_method;
+    // Cursor mode (phase 3): allow a client that asks for it on ANNOUNCE
+    // (x-hermes-video[0].cursorMode=1) to draw the host cursor itself on
+    // Hermes-KMS sessions. Off by default; off, every client gets the cursor
+    // in the video. Clients that do not ask always keep it in the video.
+    bool cursor_mode;
 
     struct dd_t {
       struct workarounds_t {
@@ -161,6 +172,12 @@ namespace config {
     // percentage above, never exceeding adaptive_fec_max_percentage.
     bool adaptive_fec;
     int adaptive_fec_max_percentage;
+
+    // A frame too large for the protocol's FEC blocks leaves the host without
+    // parity and in a single burst, which is where the loss that needs parity
+    // comes from. Spread such a frame over this multiple of the session's
+    // bitrate instead of the wire rate; 0 sends it as fast as the link allows.
+    int burst_pacing_multiplier;
 
     // Video encryption settings for LAN and WAN streams
     int lan_encryption_mode;

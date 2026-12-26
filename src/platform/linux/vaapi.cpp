@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
 #include <fcntl.h>
 #include <format>
 #include <sstream>
@@ -221,7 +222,7 @@ namespace va {
       return VAProfileNone;
     }
 
-    void init_codec_options(AVCodecContext *ctx, AVDictionary **options) override {
+    void init_codec_options(AVCodecContext *ctx, AVDictionary **options, std::size_t fec_fit_bytes) override {
       auto va_profile = get_va_profile(ctx);
       if (va_profile == VAProfileNone || !is_va_profile_supported(va_profile)) {
         // Don't bother doing anything if the profile isn't supported
@@ -253,10 +254,14 @@ namespace va {
       VAConfigAttrib slice_attr = {VAConfigAttribEncMaxSlices};
       status = vaGetConfigAttributes(va_display, va_profile, va_entrypoint, &slice_attr, 1);
       if (status != VA_STATUS_SUCCESS) {
-        // Assume only a single slice is supported
-        slice_attr.value = 1;
+        // A driver that does not answer the question is not a ceiling: assuming
+        // a single slice here would silently undo both the client's slice
+        // request and vaapi_min_slices. Leave the slice count as it was set.
+        slice_attr.value = 0;
       }
-      if (ctx->slices > slice_attr.value) {
+      // A value of 0 means the driver reported no maximum, which would ask the
+      // encoder for no slices at all rather than no limit.
+      if (slice_attr.value > 0 && ctx->slices > slice_attr.value) {
         BOOST_LOG(info) << "Limiting slice count to encoder maximum: "sv << slice_attr.value;
         ctx->slices = slice_attr.value;
       }
@@ -278,10 +283,25 @@ namespace va {
         strstr(vendor, "RADV") ||
         strstr(vendor, "radeonsi")
       );
-      if (config::video.vaapi.strict_rc_buffer ||
-          (vendor && strstr(vendor, "Intel")) ||
-          amd_or_mesa_vaapi ||
-          ctx->codec_id == AV_CODEC_ID_AV1) {
+
+      // The known good cases, which is what "auto" means: Intel GPUs, AMD and
+      // Mesa drivers, and AV1 on any driver.
+      const bool detected_strict =
+        (vendor && strstr(vendor, "Intel")) ||
+        amd_or_mesa_vaapi ||
+        ctx->codec_id == AV_CODEC_ID_AV1;
+
+      // "enabled" forces the single frame VBV even on a driver we cannot
+      // identify. "disabled" gives the driver its own VBV window back, but only
+      // where the option says it applies: H.264 and HEVC on an AMD GPU. It does
+      // not undo the AV1 case, where the oversized frames are worse.
+      const bool forced_on = config::video.vaapi.strict_rc_buffer == "enabled"sv;
+      const bool forced_off =
+        config::video.vaapi.strict_rc_buffer == "disabled"sv &&
+        amd_or_mesa_vaapi &&
+        (ctx->codec_id == AV_CODEC_ID_H264 || ctx->codec_id == AV_CODEC_ID_HEVC);
+
+      if (!forced_off && (forced_on || detected_strict)) {
         ctx->rc_buffer_size = ctx->bit_rate * ctx->framerate.den / ctx->framerate.num;
 
         // radeonsi accepts the VBV size in VBR but does not hold frames to it:
@@ -308,9 +328,14 @@ namespace va {
         BOOST_LOG(warning) << "Using CQP rate control"sv;
         av_dict_set_int(options, "qp", config::video.qp, 0);
       } else {
-        // For remaining VAAPI encoders (typically AMD H.264/HEVC), explicitly
-        // select a rate control mode. The VBV buffer size is already set by
-        // the common encoder code in video.cpp.
+        if (forced_off) {
+          // video.cpp already sized the buffer to one frame of bits, so say
+          // plainly that the user asked for the encoder's own window instead.
+          ctx->rc_buffer_size = 0;
+          BOOST_LOG(info) << "vaapi_strict_rc_buffer is disabled: leaving the VBV window to the encoder"sv;
+        }
+        // For VAAPI encoders we do not recognize, or for AMD H.264/HEVC when
+        // the strict buffer is turned off, just select a rate control mode.
         if (rc_attr.value & VA_RC_CBR) {
           BOOST_LOG(info) << "Using CBR rate control"sv;
           av_dict_set(options, "rc_mode", "CBR", 0);
@@ -319,22 +344,113 @@ namespace va {
           av_dict_set(options, "rc_mode", "VBR", 0);
         }
       }
+
+      // FEC-fit frame size cap: the caller computed the largest frame that
+      // still fits the wire protocol's FEC blocks — four blocks of at most 255
+      // shards — at the configured FEC percentage. A frame over that ceiling
+      // leaves with 0% FEC, and one lost packet then drops the whole frame,
+      // which is the freeze the client waits out with an IDR request. Handing
+      // ffmpeg's VAAPI encoder the max_frame_size option keeps frames inside
+      // the ceiling; radeonsi enforces it from the second picture of a stream
+      // on (the very first frame ignores it). Only where the encoder runs CBR
+      // or VBR — ffmpeg rejects the cap under CQP — and only where the driver
+      // reports single-pass MaxFrameSize support, which is what ffmpeg itself
+      // requires before accepting the option.
+      if (fec_fit_bytes > 0 && config::video.vaapi.frame_size_cap != "disabled"sv &&
+          (rc_attr.value & (VA_RC_CBR | VA_RC_VBR))) {
+        VAConfigAttrib mfs_attr = {VAConfigAttribMaxFrameSize};
+        const auto mfs_status = vaGetConfigAttributes(va_display, va_profile, va_entrypoint, &mfs_attr, 1);
+        VAConfigAttribValMaxFrameSize mfs_support {};
+        mfs_support.value = mfs_attr.value;
+        const bool mfs_supported = mfs_status == VA_STATUS_SUCCESS &&
+                                   mfs_attr.value != VA_ATTRIB_NOT_SUPPORTED &&
+                                   (mfs_support.bits.max_frame_size || !mfs_support.bits.multiple_pass);
+        if (mfs_supported || config::video.vaapi.frame_size_cap == "enabled"sv) {
+          av_dict_set_int(options, "max_frame_size", static_cast<int>(fec_fit_bytes), 0);
+          BOOST_LOG(info) << "Capping encoded frame size at "sv << fec_fit_bytes / 1024 << " KiB to fit FEC"sv;
+          if (!mfs_supported) {
+            BOOST_LOG(info) << "Driver did not report MaxFrameSize support; frames may still exceed the cap"sv;
+          }
+        } else {
+          BOOST_LOG(info) << "Max frame size cap skipped: driver does not report MaxFrameSize support"sv;
+        }
+      }
     }
 
     int set_frame(AVFrame *frame, AVBufferRef *hw_frames_ctx_buf) override {
-      this->hwframe.reset(frame);
-      this->frame = frame;
+      auto hw_frames_ctx = (AVHWFramesContext *) hw_frames_ctx_buf->data;
+      auto frame_width = frame->width;
+      auto frame_height = frame->height;
 
-      if (!frame->buf[0]) {
-        if (av_hwframe_get_buffer(hw_frames_ctx_buf, frame, 0)) {
+      // Keep a target surface for every encode job that can be in flight, plus
+      // the one being rendered into. Sharing a single surface makes the color
+      // conversion of the next frame wait for the encoder to release it.
+      auto target_count = std::max(1, config::video.vaapi.async_depth) + 1;
+
+      targets.clear();
+      targets.reserve((std::size_t) target_count);
+
+      for (int x = 0; x < target_count; ++x) {
+        // The caller hands over ownership of the first frame only.
+        frame_t target {x == 0 ? frame : av_frame_alloc()};
+        if (!target) {
+          BOOST_LOG(error) << "Couldn't allocate hwframe for VAAPI"sv;
+          return -1;
+        }
+
+        if (!target->buf[0] && av_hwframe_get_buffer(hw_frames_ctx_buf, target.get(), 0)) {
           BOOST_LOG(error) << "Couldn't get hwframe for VAAPI"sv;
           return -1;
         }
+
+        auto nv12_opt = import_target(target.get());
+        if (!nv12_opt) {
+          return -1;
+        }
+
+        targets.push_back(va_target_t {std::move(target), std::move(*nv12_opt)});
       }
 
+      // PQ needs 10 bits on its way to the tone map.
+      auto sws_opt = egl::sws_t::make(width, height, frame_width, frame_height, sdr_tone_map_peak_nits > 0 ? AV_PIX_FMT_P010 : hw_frames_ctx->sw_format);
+      if (!sws_opt) {
+        return -1;
+      }
+
+      this->sws = std::move(*sws_opt);
+      this->target_index = 0;
+      this->frame = targets[0].frame.get();
+
+      return 0;
+    }
+
+    // Move to the next target surface and make it the frame that gets encoded.
+    void next_target() {
+      if (targets.size() > 1) {
+        auto &previous = *targets[target_index].frame;
+        target_index = (target_index + 1) % targets.size();
+        auto &next = *targets[target_index].frame;
+
+        // IDR/normal requests are made against the frame we last encoded, so the
+        // pending picture-type request travels along with the rotation.
+        next.pict_type = previous.pict_type;
+        if (previous.flags & AV_FRAME_FLAG_KEY) {
+          next.flags |= AV_FRAME_FLAG_KEY;
+        } else {
+          next.flags &= ~AV_FRAME_FLAG_KEY;
+        }
+
+        this->frame = &next;
+      }
+    }
+
+    egl::nv12_img_t *current_target() {
+      return targets[target_index].nv12.operator->();
+    }
+
+    std::optional<egl::nv12_t> import_target(AVFrame *frame) {
       va::DRMPRIMESurfaceDescriptor prime;
       va::VASurfaceID surface = (std::uintptr_t) frame->data[3];
-      auto hw_frames_ctx = (AVHWFramesContext *) hw_frames_ctx_buf->data;
 
       auto status = vaExportSurfaceHandle(
         this->va_display,
@@ -346,7 +462,7 @@ namespace va {
       if (status) {
         BOOST_LOG(error) << "Couldn't export va surface handle: ["sv << (int) surface << "]: "sv << vaErrorStr(status);
 
-        return -1;
+        return std::nullopt;
       }
 
       // Keep track of file descriptors
@@ -357,7 +473,7 @@ namespace va {
 
       if (prime.num_layers != 2) {
         BOOST_LOG(error) << "Invalid layer count for VA surface: expected 2, got "sv << prime.num_layers;
-        return -1;
+        return std::nullopt;
       }
 
       egl::surface_descriptor_t sds[2] = {};
@@ -384,19 +500,10 @@ namespace va {
 
       auto nv12_opt = egl::import_target(display.get(), std::move(fds), sds[0], sds[1]);
       if (!nv12_opt) {
-        return -1;
+        return std::nullopt;
       }
 
-      // PQ needs 10 bits on its way to the tone map.
-      auto sws_opt = egl::sws_t::make(width, height, frame->width, frame->height, sdr_tone_map_peak_nits > 0 ? AV_PIX_FMT_P010 : hw_frames_ctx->sw_format);
-      if (!sws_opt) {
-        return -1;
-      }
-
-      this->sws = std::move(*sws_opt);
-      this->nv12 = std::move(*nv12_opt);
-
-      return 0;
+      return std::move(*nv12_opt);
     }
 
     bool enable_sdr_tone_map(float source_peak_nits) override {
@@ -418,12 +525,17 @@ namespace va {
     egl::display_t display;
     egl::ctx_t ctx;
 
+    struct va_target_t {
+      frame_t frame;
+      egl::nv12_t nv12;
+    };
+
     // This must be destroyed before display_t to ensure the GPU
     // driver is still loaded when vaDestroySurfaces() is called.
-    frame_t hwframe;
+    std::vector<va_target_t> targets;
+    std::size_t target_index {0};
 
     egl::sws_t sws;
-    egl::nv12_t nv12;
     float sdr_tone_map_peak_nits {};  ///< 0 without a tone map.
 
     int width, height;
@@ -432,9 +544,11 @@ namespace va {
   class va_ram_t: public va_t {
   public:
     int convert(platf::img_t &img) override {
+      next_target();
+
       sws.load_ram(img);
 
-      sws.convert(nv12->buf);
+      sws.convert(current_target()->buf);
       return 0;
     }
   };
@@ -445,13 +559,20 @@ namespace va {
       if (statistics_program) {
         gl::ctx.DeleteProgram(statistics_program);
       }
-      if (statistics_buffer) {
-        gl::ctx.DeleteBuffers(1, &statistics_buffer);
+      for (auto &slot: statistics_slots) {
+        if (slot.fence) {
+          gl::ctx.DeleteSync(slot.fence);
+        }
+        if (slot.buffer) {
+          gl::ctx.DeleteBuffers(1, &slot.buffer);
+        }
       }
     }
 
     int convert(platf::img_t &img) override {
       auto &descriptor = (egl::img_descriptor_t &) img;
+
+      next_target();
 
       if (descriptor.sequence == 0) {
         // For dummy images, use a blank RGB texture instead of importing a DMA-BUF
@@ -472,17 +593,18 @@ namespace va {
 
       sws.load_vram(descriptor, offset_x, offset_y, rgb->tex[0]);
 
-      if (statistics_buffer) {
-        hdr10plus.clear();
-        dolby_vision_scene.reset();
+      if (statistics_ready) {
         if (descriptor.sequence) {
           collect_pq_statistics();
-        } else if (collect_dolby_vision) {
+        } else {
           // The blank first picture can be sent before real capture arrives.
-          dolby_vision_scene = video::dolby_vision::scene_t {0, 2081, 819};
+          hdr10plus.clear();
+          if (collect_dolby_vision) {
+            dolby_vision_scene = video::dolby_vision::scene_t {0, 2081, 819};
+          }
         }
       }
-      sws.convert(nv12->buf);
+      sws.convert(current_target()->buf);
       return 0;
     }
 
@@ -546,45 +668,116 @@ namespace va {
         return false;
       }
       gl::ctx.DetachShader(statistics_program, shader);
-      gl::ctx.GenBuffers(1, &statistics_buffer);
-      if (statistics_buffer == 0) {
-        BOOST_LOG(warning) << "Couldn't allocate the PQ statistics buffer.";
-        return false;
+      for (auto &slot: statistics_slots) {
+        gl::ctx.GenBuffers(1, &slot.buffer);
+        if (slot.buffer == 0) {
+          BOOST_LOG(warning) << "Couldn't allocate the PQ statistics buffer.";
+          return false;
+        }
       }
+      statistics_ready = true;
       return true;
     }
 
+    /// Queue the statistics pass for this frame and publish the result of the
+    /// previous one. Reading the buffer back in the same call stalls the
+    /// frame on the GPU work we just queued, so the payload lags one frame;
+    /// a frame of tone metadata is not something a display can notice.
     void collect_pq_statistics() {
+      if (!harvest_statistics()) {
+        // Nothing ready yet: keep the payload from the last frame that had
+        // one instead of dropping dynamic metadata for a single frame.
+        return;
+      }
+
+      auto &slot = statistics_slots[statistics_index];
+      if (slot.fence && gl::ctx.ClientWaitSync(slot.fence, 0, 0) == GL_TIMEOUT_EXPIRED) {
+        // Two frames of GPU work are still unfinished; reusing the previous
+        // payload beats blocking the capture thread.
+        return;
+      }
+      if (slot.fence) {
+        gl::ctx.DeleteSync(slot.fence);
+        slot.fence = {};
+      }
+
       video::hdr10plus::pq_statistics_t stats {};
       static_assert(sizeof(stats) == (video::hdr10plus::pq_levels + 3) * sizeof(std::uint32_t));
-      gl::ctx.BindBuffer(GL_SHADER_STORAGE_BUFFER, statistics_buffer);
+      gl::ctx.BindBuffer(GL_SHADER_STORAGE_BUFFER, slot.buffer);
       gl::ctx.BufferData(GL_SHADER_STORAGE_BUFFER, sizeof(stats), &stats, GL_STREAM_READ);
-      gl::ctx.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, statistics_buffer);
+      gl::ctx.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, slot.buffer);
       gl::ctx.UseProgram(statistics_program);
       gl::ctx.BindTexture(GL_TEXTURE_2D, sws.loaded_texture);
-      gl::ctx.DispatchCompute(16, 16, 1);
+
+      // One thread per pixel up to a cap. The shader grid-strides over
+      // whatever is left, so the old fixed 16x16 grid serialized the whole
+      // picture onto 256 threads at any resolution.
+      constexpr GLint max_groups_per_axis {512};
+      const auto groups_x = std::clamp((sws.out_width + 15) / 16, 1, max_groups_per_axis);
+      const auto groups_y = std::clamp((sws.out_height + 15) / 16, 1, max_groups_per_axis);
+      gl::ctx.DispatchCompute(groups_x, groups_y, 1);
+
       gl::ctx.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
-      gl::ctx.GetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(stats), &stats);
+      slot.fence = gl::ctx.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl::ctx.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
       gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
-      if (gl::ctx.GetError() == GL_NO_ERROR) {
-        const auto pixels = std::uint64_t(width) * height;
-        if (collect_dolby_vision) {
-          dolby_vision_scene = video::dolby_vision::summarize(stats, pixels);
-        } else {
-          hdr10plus = video::hdr10plus::make_profile_a(stats, pixels);
-        }
+      if (gl::ctx.GetError() != GL_NO_ERROR) {
+        BOOST_LOG(warning) << "The PQ statistics pass failed to launch.";
+      }
+      statistics_index = (statistics_index + 1) % statistics_slots.size();
+    }
+
+    /// True when the pending statistics were ready and turned into a payload.
+    bool harvest_statistics() {
+      const auto previous = (statistics_index + statistics_slots.size() - 1) % statistics_slots.size();
+      auto &slot = statistics_slots[previous];
+      if (!slot.fence) {
+        return false;
+      }
+      if (gl::ctx.ClientWaitSync(slot.fence, 0, 0) == GL_TIMEOUT_EXPIRED) {
+        return false;
+      }
+      gl::ctx.DeleteSync(slot.fence);
+      slot.fence = {};
+
+      video::hdr10plus::pq_statistics_t stats {};
+      gl::ctx.BindBuffer(GL_SHADER_STORAGE_BUFFER, slot.buffer);
+      gl::ctx.GetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(stats), &stats);
+      gl::ctx.BindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+      const auto pixels = std::uint64_t(width) * height;
+      if (collect_dolby_vision) {
+        dolby_vision_scene = video::dolby_vision::summarize(stats, pixels);
+      } else {
+        hdr10plus = video::hdr10plus::make_profile_a(stats, pixels);
       }
       if (hdr10plus.empty() && !dolby_vision_scene) {
-        BOOST_LOG(warning) << "PQ frame statistics failed; streaming the HDR10 base layer.";
-        gl::ctx.DeleteBuffers(1, &statistics_buffer);
-        statistics_buffer = 0;
+        // A single empty result is normal (a black frame, an oversized
+        // picture); only a run of them means the pass is broken for this
+        // stream. Disabling it after one failure used to be permanent.
+        if (++statistics_failures == statistics_failure_limit) {
+          BOOST_LOG(warning) << "PQ frame statistics keep failing; streaming the HDR10 base layer.";
+        }
+        return false;
       }
+      statistics_failures = 0;
+      return true;
     }
 
     bool collect_dolby_vision {false};
+    bool statistics_ready {false};
     GLuint statistics_program {};
-    GLuint statistics_buffer {};
+
+    /// Ping-pong so a frame never reads back a buffer it just wrote.
+    struct statistics_slot_t {
+      GLuint buffer {};
+      GLsync fence {};
+    };
+
+    static constexpr std::size_t statistics_failure_limit {30};
+    std::array<statistics_slot_t, 2> statistics_slots {};
+    std::size_t statistics_index {0};
+    std::size_t statistics_failures {0};
     std::uint64_t sequence;
     egl::rgb_t rgb;
 
@@ -662,7 +855,7 @@ namespace va {
     va->va_display = display.get();
 
     vaSetErrorCallback(display.get(), __log, &error);
-    vaSetErrorCallback(display.get(), __log, &info);
+    vaSetInfoCallback(display.get(), __log, &info);
 
     int major, minor;
     auto status = vaInitialize(display.get(), &major, &minor);
@@ -748,13 +941,20 @@ namespace va {
       return false;
     }
 
+    // AV1Profile0 covers both 8 and 10 bit 4:2:0, so one question is enough.
+    // Asked only when the user pinned AV1 on, the same as HEVC above.
+    if (video::active_av1_mode > 1 && !query(display.get(), VAProfileAV1Profile0)) {
+      BOOST_LOG(error) << "This GPU cannot encode AV1, which av1_mode requires"sv;
+      return false;
+    }
+
     return true;
   }
 
-  int encode_capability(int fd) {
+  encode_caps_t encode_capability(int fd) {
     va::display_t display {vaGetDisplayDRM(fd)};
     if (!display) {
-      return 0;
+      return {};
     }
     // libva reports its driver search on stderr; a ranking pass is not the
     // place for it.
@@ -763,35 +963,60 @@ namespace va {
 
     int major, minor;
     if (vaInitialize(display.get(), &major, &minor) != VA_STATUS_SUCCESS) {
-      return 0;
+      return {};
     }
 
-    const auto encodes = [&](VAProfile profile) {
+    const auto encode_entrypoint = [&](VAProfile profile) -> int {
       std::vector<VAEntrypoint> entrypoints(vaMaxNumEntrypoints(display.get()));
       int count = 0;
       if (vaQueryConfigEntrypoints(display.get(), profile, entrypoints.data(), &count) != VA_STATUS_SUCCESS) {
-        return false;
+        return 0;
       }
       entrypoints.resize(count);
-      return std::ranges::any_of(entrypoints, [](VAEntrypoint entrypoint) {
+      const auto found = std::ranges::find_if(entrypoints, [](VAEntrypoint entrypoint) {
         return entrypoint == VAEntrypointEncSlice || entrypoint == VAEntrypointEncSliceLP;
       });
+      return found == entrypoints.end() ? 0 : (int) *found;
+    };
+
+    const auto encodes = [&](VAProfile profile) {
+      return encode_entrypoint(profile) != 0;
     };
 
     if (!encodes(VAProfileH264Main) && !encodes(VAProfileH264High)) {
-      return 0;
+      return {};
     }
-    int capability = 1;
+    encode_caps_t caps;
+    caps.codecs = 1;
     if (encodes(VAProfileHEVCMain)) {
-      capability |= 2;
+      caps.codecs |= 2;
     }
     if (encodes(VAProfileHEVCMain10)) {
-      capability |= 4;
+      caps.codecs |= 4;
     }
     if (encodes(VAProfileAV1Profile0)) {
-      capability |= 8;
+      caps.codecs |= 8;
     }
-    return capability;
+
+    // The largest frame this encoder will take. Codec support alone is not
+    // enough to choose between two GPUs: an old integrated GPU can encode
+    // everything at 1080p and nothing at 4K, which is worth knowing even when
+    // it does not decide the ranking.
+    if (const auto entrypoint = encode_entrypoint(VAProfileH264High); entrypoint) {
+      std::array<VAConfigAttrib, 2> attrs {
+        VAConfigAttrib {VAConfigAttribMaxPictureWidth},
+        VAConfigAttrib {VAConfigAttribMaxPictureHeight},
+      };
+      if (vaGetConfigAttributes(display.get(), VAProfileH264High, (VAEntrypoint) entrypoint, attrs.data(), (int) attrs.size()) == VA_STATUS_SUCCESS) {
+        // A driver that has no opinion reports 0, or every bit set.
+        const auto usable = [](unsigned int value) {
+          return value > 0 && value != ~0U && value <= 0xFFFFU ? (int) value : 0;
+        };
+        caps.max_width = usable(attrs[0].value);
+        caps.max_height = usable(attrs[1].value);
+      }
+    }
+    return caps;
   }
 
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, file_t &&card, int offset_x, int offset_y, bool vram, bool pq_rgb10) {

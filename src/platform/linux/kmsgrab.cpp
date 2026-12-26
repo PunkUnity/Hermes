@@ -1428,21 +1428,23 @@ namespace platf {
         }
 
         // We only support Traditional Gamma SDR or SMPTE 2084 PQ HDR EOTFs.
-        // Print a warning if we encounter any others.
+        // Anything else has to stay SDR: the encoder has no way to signal a
+        // different transfer function, so tagging an HLG or gamma-HDR picture
+        // as PQ would produce a stream the client decodes with the wrong EOTF.
         switch (raw_metadata->hdmi_metadata_type1.eotf) {
           case 0:  // HDMI_EOTF_TRADITIONAL_GAMMA_SDR
             return false;
           case 1:  // HDMI_EOTF_TRADITIONAL_GAMMA_HDR
-            BOOST_LOG(warning) << "Unsupported HDR EOTF: Traditional Gamma"sv;
-            return true;
+            BOOST_LOG(warning) << "Unsupported HDR EOTF: Traditional Gamma; capturing as SDR"sv;
+            return false;
           case 2:  // HDMI_EOTF_SMPTE_ST2084
             return true;
           case 3:  // HDMI_EOTF_BT_2100_HLG
-            BOOST_LOG(warning) << "Unsupported HDR EOTF: HLG"sv;
-            return true;
+            BOOST_LOG(warning) << "Unsupported HDR EOTF: HLG; capturing as SDR"sv;
+            return false;
           default:
-            BOOST_LOG(warning) << "Unsupported HDR EOTF: "sv << raw_metadata->hdmi_metadata_type1.eotf;
-            return true;
+            BOOST_LOG(warning) << "Unsupported HDR EOTF: "sv << raw_metadata->hdmi_metadata_type1.eotf << "; capturing as SDR"sv;
+            return false;
         }
       }
 

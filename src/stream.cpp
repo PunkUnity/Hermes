@@ -5,17 +5,23 @@
 
 // standard includes
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstring>
 #include <fstream>
 #include <future>
 #include <iomanip>
+#include <limits>
 #include <new>
 #include <optional>
 #include <queue>
 #include <system_error>
 #include <utility>
+#include <vector>
+
+// system includes
+#include <unistd.h>
 
 // lib includes
 #include <boost/endian/arithmetic.hpp>
@@ -50,6 +56,7 @@ extern "C" {
 #include "utility.h"
 #include "video_fec_budget.h"
 #include "video_loss_monitor.h"
+#include "video_rate_control.h"
 #ifdef HERMES_BUILD_WEBTRANSPORT
   #include "webtransport_listener.h"
 #endif
@@ -74,6 +81,10 @@ import hermes.client_link_monitor;
 #define IDX_SET_CLIPBOARD 16
 #define IDX_FILE_TRANSFER_NONCE_REQUEST 17
 #define IDX_SET_ADAPTIVE_TRIGGERS 18
+#define IDX_INPUT_ECHO 19
+#define IDX_INPUT_ECHO_REPLY 20
+#define IDX_CURSOR_STATE 21
+#define IDX_BITRATE_RECOMMEND 22
 
 static const short packetTypes[] = {
   0x0305,  // Start A
@@ -95,6 +106,10 @@ static const short packetTypes[] = {
   0x3001,  // Set Clipboard (Apollo protocol extension)
   0x3002,  // File transfer nonce request (Apollo protocol extension)
   0x5503,  // Set Adaptive triggers (Sunshine protocol extension)
+  0x5504,  // Input echo request (Hermes P8 input-latency instrumentation)
+  0x5505,  // Input echo reply (Hermes P8 input-latency instrumentation)
+  0x5506,  // Cursor state (Hermes cursor mode, phase 3)
+  0x5507,  // Bitrate recommendation (Hermes adaptive bitrate)
 };
 
 namespace asio = boost::asio;
@@ -198,6 +213,50 @@ namespace stream {
     std::uint16_t left;
     std::uint16_t right;
   };
+
+  // Chain-audit P8 input-latency instrumentation. The client stamps an input-echo
+  // request with 8 bytes of its own monotonic time; this carries those bytes back
+  // verbatim so the client can time the input-direction round trip. The host never
+  // interprets the payload, so no clock synchronization between host and client is
+  // implied or required.
+  struct control_input_echo_t {
+    control_header_v2 header;
+
+    std::uint8_t timestamp[8];
+  };
+
+  // Cursor mode (phase 3). The client draws the host cursor itself from state
+  // the watcher thread publishes and the control thread sends. State rides
+  // unsequenced — latest-wins, a lost packet is stale until the next. The
+  // client draws its own cursor shape for now; image transfer is deferred
+  // (the driver's image_sequence advances on every committed buffer — KDE
+  // grows the cursor while moving — and HiDPI buffers are large, so a shape
+  // channel needs a framebuffer-identity signal and throttling first; see
+  // the design doc's P3.3). Positions are pixels of the captured output; the
+  // client maps them into its view. All payload fields are little-endian,
+  // like the rumble and motion senders.
+  // Wire layout (padding-free by construction: every field is 4- or 1-byte
+  // aligned and ordered so the compiler inserts no gaps; the two trailing
+  // pad bytes round the struct up and are zero-filled, ignored by the client):
+  //   x i32, y i32, width u32, height u32, visible u8, position_valid u8.
+  // Sequence numbers stay host-side: delivery is unsequenced latest-wins, so
+  // the client never orders or deduplicates by them.
+  struct control_cursor_state_t {
+    control_header_v2 header;
+
+    std::int32_t x;                ///< Cursor position, output pixels.
+    std::int32_t y;
+    std::uint32_t width;           ///< Captured output width in pixels; the
+    std::uint32_t height;          ///< client normalizes x, y against these.
+    std::uint8_t visible;          ///< Cursor visible and display_cursor on.
+    std::uint8_t position_valid;
+  };
+  static_assert(offsetof(control_cursor_state_t, x) == 4, "cursor state wire layout");
+  static_assert(offsetof(control_cursor_state_t, y) == 8, "cursor state wire layout");
+  static_assert(offsetof(control_cursor_state_t, width) == 12, "cursor state wire layout");
+  static_assert(offsetof(control_cursor_state_t, height) == 16, "cursor state wire layout");
+  static_assert(offsetof(control_cursor_state_t, visible) == 20, "cursor state wire layout");
+  static_assert(offsetof(control_cursor_state_t, position_valid) == 21, "cursor state wire layout");
 
   struct control_set_motion_event_t {
     control_header_v2 header;
@@ -347,6 +406,22 @@ namespace stream {
       return 0;
     }
 
+    // Cursor mode (phase 3): state messages ride without ENet reliability —
+    // latest-wins, and a lost packet is stale until the next one. Each message
+    // still carries its own sequence for the cipher IV (derived from the
+    // sequence the message carries), so gaps decrypt fine. Same delivery class
+    // the client's unsequenced input already proves in production.
+    int send_unsequenced(const std::string_view &payload, net::peer_t peer) {
+      auto packet = enet_packet_create(payload.data(), payload.size(), ENET_PACKET_FLAG_UNSEQUENCED);
+      if (enet_peer_send(peer, 0, packet)) {
+        enet_packet_destroy(packet);
+
+        return -1;
+      }
+
+      return 0;
+    }
+
     void flush() {
       enet_host_flush(_host.get());
     }
@@ -415,6 +490,10 @@ namespace stream {
       std::string client_name;
       std::atomic<std::uint64_t> bytes_sent {0};
       std::atomic<std::uint64_t> frames_sent {0};
+      /// Video datagrams we tried to hand to the socket, versus ones the socket refused.
+      /// A nonzero count means the host, not the network, dropped video.
+      std::atomic<std::uint64_t> packets_requested {0};
+      std::atomic<std::uint64_t> packets_refused {0};
       std::atomic<std::int64_t> last_loss_ms {0};
 
       int lowseq;
@@ -520,6 +599,62 @@ namespace stream {
     video_loss_monitor_t video_loss;
     /// Parity percentage for the next frame, from what the client reported losing.
     adaptive_fec_t adaptive_fec;
+
+    /// Adaptive bitrate: the control thread asks the encoding loop for the
+    /// encoder rate a client's recommendation works out to; the encoding loop
+    /// restarts the encoder at it and publishes what is in effect, which the
+    /// broadcast thread paces by. config.monitor.bitrate stays the setup rate.
+    video::bitrate_link_t bitrate;
+    /// The encoder rate whose first keyframe the broadcast thread reported.
+    /// Broadcast thread only.
+    int bitrate_keyframe_kbps {0};
+    /// Logs once that this session's encoder ignores recommendations.
+    /// Control thread only.
+    bool bitrate_ignored_logged {false};
+
+    /// Cursor mode (phase 3): the client draws the host cursor from state
+    /// messages. Shared with the capture serving the session, which keeps
+    /// the cursor in video while burned_in is set; the control thread drops
+    /// it once the first state went out to the client.
+    std::shared_ptr<video::cursor_link_t> cursor_link {std::make_shared<video::cursor_link_t>()};
+    /// Set at session setup; the watcher thread only runs when true.
+    bool cursor_mode_enabled {false};
+    std::thread cursorThread;
+
+    /// Latest cursor state the watcher published; the control thread drains
+    /// it (it owns the control cipher and the ENet peer). Latest-wins: a stale
+    /// state is never worth sending.
+    struct cursor_slot_t {
+      std::uint64_t sequence {0};
+      std::uint64_t image_sequence {0};
+      std::int32_t x {0};
+      std::int32_t y {0};
+      bool visible {false};
+      bool position_valid {false};
+      bool state_dirty {false};
+      std::int32_t width {0};   ///< Captured output width in pixels.
+      std::int32_t height {0};  ///< Captured output height in pixels.
+      /// The watcher has a channel on the display the session's capture
+      /// opened. The cursor may leave the video only while this holds; the
+      /// watcher clears it, and burns the cursor back in, under the same lock
+      /// the control thread takes to drop it.
+      bool channel_live {false};
+    };
+    sync_util::sync_t<cursor_slot_t> cursor_out;
+
+    /// Whether the client was last sent a state to draw, and when. While it
+    /// draws, the drain re-sends the newest state once a second even when
+    /// nothing changed, so a still cursor does not look like a dead channel
+    /// to the client's stale overlay timer. Once the video carries the cursor
+    /// again the client is told to hide its own. Control thread only.
+    bool cursor_client_draws {false};
+    std::chrono::steady_clock::time_point cursor_last_send {};
+
+    /// Throttles the drain's state logging: first send logged, then one
+    /// summary per second while the cursor moves.
+    bool cursor_log_first {true};
+    unsigned int cursor_log_count {0};
+    std::chrono::steady_clock::time_point cursor_log_at {};
   };
 
 #ifdef HERMES_BUILD_WEBTRANSPORT
@@ -720,6 +855,28 @@ namespace stream {
   }
 
   /**
+   * @brief Read the recommended bitrate of an IDX_BITRATE_RECOMMEND payload.
+   * @return The recommended wire rate in kbps, or `std::nullopt` when fewer
+   *         bytes arrived or the value is zero (nothing to apply).
+   *
+   * The wire format is little-endian; the value is copied as a native integer
+   * like the other control payloads (parse_loss_stats), and every host Hermes
+   * runs on is little-endian.
+   */
+  std::optional<std::uint32_t> parse_bitrate_recommendation(std::string_view payload) {
+    if (payload.size() < sizeof(std::uint32_t)) {
+      return std::nullopt;
+    }
+
+    std::uint32_t kbps;
+    std::memcpy(&kbps, payload.data(), sizeof(kbps));
+    if (kbps == 0) {
+      return std::nullopt;
+    }
+    return kbps;
+  }
+
+  /**
    * @brief Read the first and last frame of an IDX_INVALIDATE_REF_FRAMES payload.
    * @return The frame range, or `std::nullopt` when fewer bytes arrived.
    */
@@ -902,6 +1059,29 @@ namespace stream {
 
       std::vector<platf::buffer_descriptor_t> payload_buffers;
 
+      // buffer_t has no capacity(), so track what each one can hold and let a
+      // fec_t that lives across frames keep the allocations it already made.
+      size_t shards_capacity {0};
+      size_t shards_p_capacity {0};
+      size_t headers_capacity {0};
+
+      void reserve(size_t shard_bytes, size_t shard_count, size_t header_bytes) {
+        if (shard_bytes > shards_capacity) {
+          shards = util::buffer_t<char> {shard_bytes};
+          shards_capacity = shard_bytes;
+        }
+        if (shard_count > shards_p_capacity) {
+          shards_p = util::buffer_t<uint8_t *> {shard_count};
+          shards_p_capacity = shard_count;
+        }
+        if (header_bytes > headers_capacity) {
+          headers = util::buffer_t<char> {header_bytes};
+          headers_capacity = header_bytes;
+        }
+        payload_buffers.clear();
+        payload_buffers.reserve(2);
+      }
+
       char *data(size_t el) {
         return (char *) shards_p[el];
       }
@@ -915,7 +1095,36 @@ namespace stream {
       }
     };
 
-    static fec_t encode(const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
+    // The parity matrix of a Reed-Solomon codec depends only on how many data
+    // and parity shards it has, but computing it (a Vandermonde matrix and its
+    // inversion) costs real time. Frames ask for the same shard counts over and
+    // over, so keep the codecs around instead of building one per FEC block.
+    class rs_cache_t {
+    public:
+      reed_solomon *get(size_t data_shards, size_t parity_shards) {
+        auto key = ((uint64_t) data_shards << 32) | (uint64_t) parity_shards;
+
+        for (auto &entry: _entries) {
+          if (entry.first == key) {
+            return entry.second.get();
+          }
+        }
+
+        auto rs = rs_t {reed_solomon_new((int) data_shards, (int) parity_shards)};
+        if (!rs) {
+          return nullptr;
+        }
+        auto *rs_ptr = rs.get();
+        _entries.emplace_back(key, std::move(rs));
+
+        return rs_ptr;
+      }
+
+    private:
+      std::vector<std::pair<uint64_t, rs_t>> _entries;
+    };
+
+    static bool encode(fec_t &result, rs_cache_t &rs_cache, const std::string_view &payload, size_t blocksize, size_t fecpercentage, size_t minparityshards, size_t prefixsize) {
       auto payload_size = payload.size();
 
       auto pad = payload_size % blocksize != 0;
@@ -937,10 +1146,12 @@ namespace stream {
       // If we need to store a zero-padded data shard, allocate that first to
       // to keep the shards in order and reduce buffer fragmentation
       auto parity_shard_offset = pad ? 1 : 0;
-      util::buffer_t<char> shards {(parity_shard_offset + parity_shards) * blocksize};
-      util::buffer_t<uint8_t *> shards_p {nr_shards};
-      std::vector<platf::buffer_descriptor_t> payload_buffers;
-      payload_buffers.reserve(2);
+      auto shard_bytes = (parity_shard_offset + parity_shards) * blocksize;
+      result.reserve(shard_bytes, nr_shards, nr_shards * prefixsize);
+
+      auto &shards = result.shards;
+      auto &shards_p = result.shards_p;
+      auto &payload_buffers = result.payload_buffers;
 
       // Point into the payload buffer for all except the final padded data shard
       auto next = std::begin(payload);
@@ -966,7 +1177,7 @@ namespace stream {
       }
 
       // Add a payload buffer describing the shard buffer
-      payload_buffers.emplace_back(std::begin(shards), shards.size());
+      payload_buffers.emplace_back(std::begin(shards), shard_bytes);
 
       if (fecpercentage != 0) {
         // Point into our allocated buffer for the parity shards
@@ -975,22 +1186,21 @@ namespace stream {
         }
 
         // packets = parity_shards + data_shards
-        rs_t rs {reed_solomon_new(data_shards, parity_shards)};
+        auto *rs = rs_cache.get(data_shards, parity_shards);
+        if (!rs) {
+          return false;
+        }
 
-        reed_solomon_encode(rs.get(), shards_p.begin(), nr_shards, blocksize);
+        reed_solomon_encode(rs, shards_p.begin(), nr_shards, blocksize);
       }
 
-      return {
-        data_shards,
-        nr_shards,
-        fecpercentage,
-        blocksize,
-        prefixsize,
-        std::move(shards),
-        util::buffer_t<char> {nr_shards * prefixsize},
-        std::move(shards_p),
-        std::move(payload_buffers),
-      };
+      result.data_shards = data_shards;
+      result.nr_shards = nr_shards;
+      result.percentage = fecpercentage;
+      result.blocksize = blocksize;
+      result.prefixsize = prefixsize;
+
+      return true;
     }
   }  // namespace fec
 
@@ -1001,18 +1211,23 @@ namespace stream {
    * @param data1 The first data buffer.
    * @param data2 The second data buffer.
    */
-  std::vector<uint8_t> concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2) {
+  void concat_and_insert(std::vector<uint8_t> &result, uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2) {
     auto data_size = data1.size() + data2.size();
     auto pad = data_size % slice_size != 0;
     auto elements = data_size / slice_size + (pad ? 1 : 0);
 
-    std::vector<uint8_t> result;
     result.resize(elements * insert_size + data_size);
 
     auto next = std::begin(data1);
     auto end = std::end(data1);
     for (auto x = 0; x < elements; ++x) {
       void *p = &result[x * (insert_size + slice_size)];
+
+      // The caller may hand us a buffer it has used before, so the inserted
+      // region does not start out zeroed the way a fresh allocation did.
+      // Fields such as the RTP reserved bytes are never written later, so they
+      // have to be cleared here.
+      std::memset(p, 0, (size_t) insert_size);
 
       // For the last iteration, only copy to the end of the data
       if (x == elements - 1) {
@@ -1035,7 +1250,11 @@ namespace stream {
         next += slice_size;
       }
     }
+  }
 
+  std::vector<uint8_t> concat_and_insert(uint64_t insert_size, uint64_t slice_size, const std::string_view &data1, const std::string_view &data2) {
+    std::vector<uint8_t> result;
+    concat_and_insert(result, insert_size, slice_size, data1, data2);
     return result;
   }
 
@@ -1197,6 +1416,308 @@ namespace stream {
   }
 
   /**
+   * @brief Bounce an input-echo timestamp straight back to the client.
+   *
+   * Chain-audit P8 instrumentation: the client timestamps an input-echo packet
+   * with its own monotonic clock and times the bounce, giving the input-direction
+   * round trip. The 8 payload bytes are copied through verbatim and never
+   * interpreted, so this measures latency without any host/client clock sync.
+   * @return 0 on success.
+   */
+  int send_input_echo_reply(session_t *session, std::string_view ts) {
+    if (!session->control.peer) {
+      return -1;
+    }
+
+    control_input_echo_t plaintext {};
+    plaintext.header.type = packetTypes[IDX_INPUT_ECHO_REPLY];
+    plaintext.header.payloadLength = sizeof(control_input_echo_t) - sizeof(control_header_v2);
+    std::copy(ts.begin(), ts.end(), std::begin(plaintext.timestamp));
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    if (session->broadcast_ref->control_server.send(payload, session->control.peer)) {
+      BOOST_LOG(warning) << "Couldn't send input echo reply"sv;
+      return -1;
+    }
+
+    return 0;
+  }
+
+  /**
+   * @brief Send one cursor state message (cursor mode, phase 3).
+   *
+   * Runs on the control thread, which owns the session's control cipher and
+   * ENet peer. The message rides unsequenced: latest-wins, and a lost packet
+   * is stale until the next one.
+   * @return true when the message went out.
+   */
+  bool send_cursor_state(session_t *session, const session_t::cursor_slot_t &slot) {
+    if (!session->control.peer) {
+      return false;
+    }
+
+    control_cursor_state_t plaintext {};
+    plaintext.header.type = packetTypes[IDX_CURSOR_STATE];
+    plaintext.header.payloadLength = sizeof(control_cursor_state_t) - sizeof(control_header_v2);
+    plaintext.x = util::endian::little(slot.x);
+    plaintext.y = util::endian::little(slot.y);
+    plaintext.width = util::endian::little(static_cast<std::uint32_t>(slot.width));
+    plaintext.height = util::endian::little(static_cast<std::uint32_t>(slot.height));
+    plaintext.visible = slot.visible ? 1 : 0;
+    plaintext.position_valid = slot.position_valid ? 1 : 0;
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    if (payload.empty() || session->broadcast_ref->control_server.send_unsequenced(payload, session->control.peer)) {
+      BOOST_LOG(warning) << "Couldn't send cursor state"sv;
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * @brief Publish whatever the cursor watcher published since the last drain
+   * (cursor mode, phase 3).
+   *
+   * Runs on the control thread, which owns the control cipher and the ENet
+   * peer. The slot is latest-wins; only the newest state goes out.
+   * @return true when something went out, which keeps the control loop
+   * spinning fast while the cursor moves.
+   */
+  bool drain_cursor_state(session_t *session) {
+    auto &link = *session->cursor_link;
+    session_t::cursor_slot_t slot;
+    bool may_draw;
+    {
+      auto lg = session->cursor_out.lock();
+      slot = *session->cursor_out;
+      // The video carries the cursor when this session's channel is gone, or
+      // when another session on the same capture needs it there.
+      may_draw = link.client_may_draw(slot.channel_live);
+      if (may_draw) {
+        session->cursor_out->state_dirty = false;
+      }
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (!may_draw) {
+      // Hide the client's cursor, or it would see two. Its stale timer does
+      // the same later, should this message get lost.
+      if (session->cursor_client_draws) {
+        slot.visible = false;
+        session->cursor_client_draws = !send_cursor_state(session, slot);
+      }
+      return false;
+    }
+
+    // Keepalive: re-send the newest state once a second even when nothing
+    // changed, so a still cursor does not read as a dead channel to the
+    // client's stale-overlay timer. A client that was told to hide its cursor
+    // gets the newest state right away.
+    const bool keepalive = now - session->cursor_last_send >= 1s;
+    if (!slot.state_dirty && session->cursor_client_draws && !keepalive) {
+      return false;
+    }
+    if (!send_cursor_state(session, slot)) {
+      return false;
+    }
+    session->cursor_client_draws = true;
+    session->cursor_last_send = now;
+
+    {
+      // The client has the cursor state now, so it draws the cursor and the
+      // video stops carrying it. Not when the channel failed or the capture
+      // moved meanwhile: the watcher burned the cursor back in.
+      auto lg = session->cursor_out.lock();
+      if (session->cursor_out->channel_live && link.burned_in.exchange(false, std::memory_order_acq_rel)) {
+        BOOST_LOG(info) << "[cursor] Cursor mode active: the client draws the host cursor"sv;
+      }
+    }
+
+    if (session->cursor_log_first) {
+      session->cursor_log_first = false;
+      session->cursor_log_at = now;
+      BOOST_LOG(debug) << "[cursor] State -> client ("sv << slot.x << ", "sv << slot.y << ')';
+    } else {
+      ++session->cursor_log_count;
+      if (now - session->cursor_log_at >= 1s) {
+        BOOST_LOG(debug) << "[cursor] "sv << session->cursor_log_count << " states in the last second"sv;
+        session->cursor_log_count = 0;
+        session->cursor_log_at = now;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * @brief Put the cursor back into the session's video (cursor mode).
+   *
+   * Called by the watcher when its channel is gone. Under the slot lock, so
+   * the control thread cannot take the cursor out again for a state it sent
+   * just before.
+   */
+  void burn_cursor_back_in(session_t *session) {
+    auto lg = session->cursor_out.lock();
+    session->cursor_out->channel_live = false;
+    session->cursor_link->burned_in.store(true, std::memory_order_release);
+  }
+
+  /**
+   * @brief Watch the driver's cursor stream and publish state for the control
+   * thread to send (cursor mode, phase 3).
+   *
+   * Runs on its own thread and its own capture fd, so a capture stall or
+   * reinit never freezes the cursor channel. The session token in the display
+   * registry authorizes this fd exactly like the capture loop's.
+   *
+   * It watches the display the capture serving this session opened, which
+   * the capture records in the session's cursor link; a session that names
+   * no display shares the process capture, so its name is the only reliable
+   * one. Captures that cannot take the cursor out of the video never record
+   * one, and the cursor then stays in the video.
+   */
+  void cursorWatcherThread(session_t *session) {
+    // The control cipher and the ENet peer come up with the session; draining
+    // starts once the session is running.
+    for (auto state = session->state.load(std::memory_order_acquire);
+         state == session::state_e::STARTING;
+         state = session->state.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(20ms);
+    }
+
+    auto &link = *session->cursor_link;
+    std::string display_name;
+    int fd = -1;
+    auto fd_guard = util::fail_guard([&fd]() {
+      if (fd >= 0) {
+        ::close(fd);
+        fd = -1;
+      }
+    });
+
+    std::uint64_t last_frame_sequence = 0;
+    std::uint64_t last_cursor_sequence = 0;
+    std::int32_t last_x = 0;
+    std::int32_t last_y = 0;
+    bool last_visible = false;
+    bool have_position = false;
+    bool have_visible = false;
+    bool first_state = true;
+
+    while (session->state.load(std::memory_order_acquire) == session::state_e::RUNNING) {
+      // Follow the capture: it may not have opened its display yet, and a
+      // reinit can move it to another one.
+      if (auto captured = link.get_captured_display(); captured != display_name) {
+        if (fd >= 0) {
+          BOOST_LOG(info) << "[cursor] The capture moved from ["sv << display_name << "] to ["sv << captured
+                          << "]; the cursor goes back into video until the new channel is up"sv;
+          burn_cursor_back_in(session);
+          ::close(fd);
+          fd = -1;
+        }
+        display_name = std::move(captured);
+
+        if (!display_name.empty() && !VDISPLAY::isHermesKmsDisplay(display_name)) {
+          BOOST_LOG(warning) << "[cursor] The capture serves ["sv << display_name
+                             << "], which is not a Hermes-KMS display; the cursor stays burned into video"sv;
+        } else if (!display_name.empty()) {
+          fd = VDISPLAY::hermesKmsOpenCapture(display_name);
+          if (fd < 0) {
+            BOOST_LOG(warning) << "[cursor] No Hermes-KMS cursor channel for ["sv << display_name
+                               << "]; the cursor stays burned into video"sv;
+            return;
+          }
+          BOOST_LOG(info) << "[cursor] Watching cursor state on ["sv << display_name << ']';
+          last_frame_sequence = 0;
+          last_cursor_sequence = 0;
+          have_position = false;
+          have_visible = false;
+          first_state = true;
+        }
+      }
+
+      if (fd < 0) {
+        std::this_thread::sleep_for(50ms);
+        continue;
+      }
+
+      VDISPLAY::HermesKmsUpdate update {};
+      if (!VDISPLAY::hermesKmsWaitUpdate(fd, last_frame_sequence, last_cursor_sequence, 200, update)) {
+        const int err = errno;
+        if (err == ETIMEDOUT || err == EAGAIN || err == EINTR) {
+          continue;  // idle; re-check the session state and the display
+        }
+        BOOST_LOG(warning) << "[cursor] Cursor channel failed ("sv << std::strerror(err)
+                           << "); the cursor goes back into video"sv;
+        burn_cursor_back_in(session);
+        return;
+      }
+      last_frame_sequence = update.frame_sequence;
+      if (!update.cursor_ready) {
+        continue;  // a frame moved; the cursor did not
+      }
+      last_cursor_sequence = update.cursor_sequence;
+
+      VDISPLAY::HermesKmsCursor cursor {};
+      if (!VDISPLAY::hermesKmsAcquireCursor(fd, false, cursor)) {
+        BOOST_LOG(warning) << "[cursor] Could not read cursor state ("sv << std::strerror(errno) << ')';
+        continue;
+      }
+
+      const bool visible = cursor.visible && display_cursor;
+      bool position_changed = false;
+      if (cursor.position_valid) {
+        position_changed = !have_position || cursor.position_x != last_x || cursor.position_y != last_y;
+        if (position_changed) {
+          last_x = cursor.position_x;
+          last_y = cursor.position_y;
+          have_position = true;
+        }
+      }
+      const bool visible_changed = !have_visible || visible != last_visible;
+      if (visible_changed) {
+        last_visible = visible;
+        have_visible = true;
+      }
+
+      if (!position_changed && !visible_changed) {
+        continue;
+      }
+
+      {
+        auto lg = session->cursor_out.lock();
+        session->cursor_out->sequence = cursor.sequence;
+        session->cursor_out->image_sequence = cursor.image_sequence;
+        session->cursor_out->x = cursor.position_x;
+        session->cursor_out->y = cursor.position_y;
+        session->cursor_out->visible = visible;
+        session->cursor_out->position_valid = cursor.position_valid;
+        // The captured output's dimensions, so the client can normalize the
+        // position against the very frame it is showing.
+        session->cursor_out->width = session->config.monitor.width;
+        session->cursor_out->height = session->config.monitor.height;
+        session->cursor_out->state_dirty = true;
+        // The first state of this channel: once the control thread sent it,
+        // the client draws the cursor and the video stops carrying it
+        // (drain_cursor_state).
+        session->cursor_out->channel_live = true;
+      }
+
+      if (first_state) {
+        first_state = false;
+        BOOST_LOG(debug) << "[cursor] First cursor state published on ["sv << display_name << ']';
+      }
+    }
+  }
+
+  /**
    * @brief Tell a client its stream ended gracefully, and flush it out.
    *
    * Runs on the control thread, which owns the session's control cipher and
@@ -1223,6 +1744,17 @@ namespace stream {
     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
       session->client_link.on_periodic_ping();
+    });
+
+    // Chain-audit P8: the client measures input-direction latency by sending a
+    // timestamped echo packet and timing the bounce. The 8 timestamp bytes are
+    // echoed verbatim (send_input_echo_reply); the host never interprets them.
+    server->map(packetTypes[IDX_INPUT_ECHO], [](session_t *session, const std::string_view &payload) {
+      if (payload.size() < sizeof(std::uint64_t)) {
+        BOOST_LOG(verbose) << "Ignoring a malformed input echo ("sv << payload.size() << " bytes)"sv;
+        return;
+      }
+      send_input_echo_reply(session, payload.substr(0, sizeof(std::uint64_t)));
     });
 
     server->map(frame_fec_status_type, [](session_t *session, const std::string_view &payload) {
@@ -1259,6 +1791,21 @@ namespace stream {
 
       auto lastGoodFrame = stats->last_good_frame;
 
+      // The client's own tally of what it lost. Unlike FEC status reports,
+      // which only cover blocks the client saw a packet of, this also counts
+      // frames that never reached its socket at all. Adaptive FEC reads it so
+      // a client that sends no FEC reports is not mistaken for a clean link.
+      if (count > 0) {
+        session->video_loss.on_loss_stats(static_cast<std::uint64_t>(count));
+
+        // Reports only carry a count when the client actually lost something,
+        // so this is rare enough to log where anyone can see it. It also proves
+        // the client's loss tally reached us: without it a session with no FEC
+        // reports looks identical whether the link was clean or the reports
+        // never arrived.
+        BOOST_LOG(info) << "Client reported "sv << count << " lost video packets over "sv << t.count() << " ms"sv;
+      }
+
       BOOST_LOG(verbose)
         << "type [IDX_LOSS_STATS]"sv << std::endl
         << "---begin stats---" << std::endl
@@ -1266,6 +1813,55 @@ namespace stream {
         << "time in milli since last report [" << t.count() << ']' << std::endl
         << "last good frame [" << lastGoodFrame << ']' << std::endl
         << "---end stats---";
+    });
+
+    // Adaptive bitrate: the client's controller recommends a wire rate. It
+    // goes through the budget session setup applies to a configured bitrate,
+    // and the encoding loop restarts the encoder at the result (a keyframe
+    // follows). The session config keeps the setup rate; the broadcast
+    // thread paces by the rate the encoder applied.
+    server->map(packetTypes[IDX_BITRATE_RECOMMEND], [&](session_t *session, const std::string_view &payload) {
+      const auto recommended = parse_bitrate_recommendation(payload);
+      if (!recommended) {
+        BOOST_LOG(warning) << "Control: bitrate recommendation shorter than its field"sv;
+        return;
+      }
+
+      if (session->bitrate.fixed_rate.load(std::memory_order_acquire)) {
+        if (!session->bitrate_ignored_logged) {
+          session->bitrate_ignored_logged = true;
+          BOOST_LOG(info) << "This session's encoder cannot change its bitrate mid-session; "sv
+                          << "ignoring the client's recommendations"sv;
+        }
+        return;
+      }
+
+      // Clamp to the host's own ceiling, like the bitrate requested at setup.
+      // The recommendation is a wire rate in post-warp space: the setup-time
+      // warp multiplication is not repeated.
+      std::int64_t wire_kbps = *recommended;
+      if (config::video.max_bitrate > 0 && wire_kbps > config::video.max_bitrate) {
+        BOOST_LOG(info) << "Clamping the client's recommended bitrate of "sv << wire_kbps
+                        << " kbps to the host ceiling of "sv << config::video.max_bitrate << " kbps"sv;
+        wire_kbps = config::video.max_bitrate;
+      }
+
+      const auto encoder_kbps = video::rate_control::clamp<int>(video::rate_control::encoder_budget_kbps(
+        wire_kbps,
+        config::stream.fec_percentage,
+        session->config.audio.channels,
+        session->config.audio.flags[audio::config_t::HIGH_QUALITY]
+      ));
+      if (encoder_kbps <= 0) {
+        return;  // Nothing sane to apply.
+      }
+
+      // Latest-wins. The encoding loop drops a request for the rate it
+      // already runs at, so a repeated one costs no encoder restart.
+      if (session->bitrate.request(encoder_kbps)) {
+        BOOST_LOG(info) << "Client recommends "sv << wire_kbps << " kbps on the wire; the encoder will restart at "sv
+                        << encoder_kbps << " kbps"sv;
+      }
     });
 
     server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
@@ -1456,6 +2052,9 @@ namespace stream {
     auto listening_since = next_network_sample;
     while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
       bool has_session_awaiting_peer = false;
+      // Cursor mode (phase 3): true when a cursor state went out this pass,
+      // which keeps the loop spinning fast while the cursor moves.
+      bool cursor_pending = false;
 
       {
         auto lg = server->_sessions.lock();
@@ -1543,6 +2142,13 @@ namespace stream {
 
               send_hdr_mode(session, std::move(hdr_info));
             }
+
+            // Cursor mode (phase 3): publish the watcher's latest cursor
+            // state. The slot is latest-wins; sending here keeps the control
+            // cipher and the ENet peer on this thread.
+            if (session->cursor_mode_enabled && drain_cursor_state(session)) {
+              cursor_pending = true;
+            }
           }
 
           ++pos;
@@ -1555,7 +2161,11 @@ namespace stream {
         break;
       }
 
-      server->iterate(150ms);
+      // Cursor mode (phase 3): while cursor states are flowing, spin fast so
+      // the client's cursor tracks the host within a few milliseconds even
+      // when no client packet wakes the loop (a game warping the pointer
+      // without input traffic, say). Idle sessions keep the long poll.
+      server->iterate(cursor_pending ? 10ms : 150ms);
     }
 
     // Let all remaining connections know the server is shutting down
@@ -1755,6 +2365,9 @@ namespace stream {
   void videoBroadcastThread(udp::socket &sock) {
     auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
     auto packets = mail::man->queue<video::packet_t>(mail::video_packets);
+    // The producer side sets the same policy; this is idempotent and covers
+    // a broadcast thread that creates the queue first (see set_drop_oldest).
+    packets->set_drop_oldest([](const auto &p) { return p && p->is_idr(); });
     auto video_epoch = std::chrono::steady_clock::now();
 
     // Video traffic is sent on this thread
@@ -1775,6 +2388,28 @@ namespace stream {
     }
 
     auto ratecontrol_next_frame_start = std::chrono::steady_clock::now();
+
+    // Pipeline latency last measured on a genuine capture, in 0.1 ms wire units.
+    // Re-encoded frames (static-screen re-encodes, forced IDRs with no new image)
+    // carry no capture timestamp of their own. Reporting them as 0 latency makes
+    // the client's host-latency average silently drop exactly the frames a stalled
+    // client is waiting on — the client skips frames whose latency reads 0 — so
+    // they repeat the last measured pipeline latency instead: a stable figure that
+    // keeps the average honest. Reporting the age of their content instead (the
+    // earlier approach) grew until the 0.1 ms field saturated at ~6.55 s on a
+    // long-static screen, reading as a pipeline backlog that was not there.
+    std::optional<std::uint16_t> last_pipeline_latency;
+
+    // Frames are split into FEC blocks of roughly the same size, so the scratch
+    // buffers and the Reed-Solomon codecs below are reused from one frame to the
+    // next instead of being rebuilt 60 times a second. Each block is fully sent
+    // before the next one is encoded, so a single set is enough.
+    fec::fec_t shards;
+    fec::rs_cache_t rs_cache;
+
+    // Space for the frame with packet headers woven in. Same reason as above:
+    // every frame needs one, and only its size matters between frames.
+    std::vector<uint8_t> payload_new;
 
     while (auto packet_owner = packets->pop()) {
       auto *packet = packet_owner.get();
@@ -1846,15 +2481,29 @@ namespace stream {
         frame_header.lastPayloadLen = session->config.packetsize - sizeof(NV_VIDEO_PACKET);
       }
 
-      if (packet->frame_timestamp) {
-        auto duration_to_latency = [](const std::chrono::steady_clock::duration &duration) {
-          const auto duration_us = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
-          return (uint16_t) std::clamp<decltype(duration_us)>((duration_us + 50) / 100, 0, std::numeric_limits<uint16_t>::max());
-        };
+      auto duration_to_latency = [](const std::chrono::steady_clock::duration &duration) {
+        const auto duration_us = std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+        return (uint16_t) std::clamp<decltype(duration_us)>((duration_us + 50) / 100, 0, std::numeric_limits<uint16_t>::max());
+      };
 
-        uint16_t latency = duration_to_latency(std::chrono::steady_clock::now() - *packet->frame_timestamp);
+      // A genuine frame reports how old its content is when it goes on the wire,
+      // which during active streaming is the capture-to-wire pipeline latency.
+      // A re-encode has no capture of its own, so it repeats the last measured
+      // pipeline latency rather than reporting 0 (which the client's average
+      // silently drops) or a content age that climbs to field saturation on a
+      // static screen. Only a re-encode seen before any capture was ever stamped
+      // reports 0. This reads packet->frame_timestamp but never writes it, so the
+      // RTP-timestamp synthesis below (which keys off it being null for
+      // duplicates) is unaffected.
+      if (packet->frame_timestamp) {
+        const uint16_t latency =
+            duration_to_latency(std::chrono::steady_clock::now() - *packet->frame_timestamp);
         frame_header.frame_processing_latency = latency;
+        last_pipeline_latency = latency;
         frame_processing_latency_logger.collect_and_log(latency / 10.);
+      } else if (last_pipeline_latency) {
+        frame_header.frame_processing_latency = *last_pipeline_latency;
+        frame_processing_latency_logger.collect_and_log(*last_pipeline_latency / 10.);
       } else {
         frame_header.frame_processing_latency = 0;
       }
@@ -1865,13 +2514,13 @@ namespace stream {
         // can size parity to the observed worst second instead of a fixed guess.
         const auto since_epoch = std::chrono::steady_clock::now().time_since_epoch();
         const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(since_epoch).count();
-        fecPercentage = session->adaptive_fec.percentage(session->video_loss.sent_data_packets(), session->video_loss.missing_packets(), session->video_loss.reported_blocks(), now_ms, config::stream.fec_percentage, config::stream.adaptive_fec_max_percentage);
+        fecPercentage = session->adaptive_fec.percentage(session->video_loss.sent_data_packets(), session->video_loss.missing_packets_estimate(), session->video_loss.loss_reports_received(), now_ms, config::stream.fec_percentage, config::stream.adaptive_fec_max_percentage);
       }
 
       // Insert space for packet headers
       auto blocksize = session->config.packetsize + MAX_RTP_HEADER_SIZE;
       auto payload_blocksize = blocksize - sizeof(video_packet_raw_t);
-      auto payload_new = concat_and_insert(sizeof(video_packet_raw_t), payload_blocksize, std::string_view {(char *) &frame_header, sizeof(frame_header)}, payload);
+      concat_and_insert(payload_new, sizeof(video_packet_raw_t), payload_blocksize, std::string_view {(char *) &frame_header, sizeof(frame_header)}, payload);
 
       payload = std::string_view {(char *) payload_new.data(), payload_new.size()};
 
@@ -1934,8 +2583,49 @@ namespace stream {
       }
 
       try {
-        // Use around 80% of 1Gbps          1Gbps            percent    ms     packet      byte
-        size_t ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
+        // Pacing used to be capped at 80% of a gigabit, which at the bitrates
+        // we stream is never the slower of the two, so every frame left the
+        // socket in one burst. Pacing every frame turned out to cost latency
+        // without reducing loss, so only frames that are a burst get paced:
+        // ones many times the share of the bitrate they were allotted. Those
+        // that kept parity are spread over a couple of frame intervals; the
+        // ones the packager left without parity (too large for the FEC
+        // blocks) are spread at the session-bitrate multiple instead — a
+        // wire-rate burst is what overruns the client's receive queue, and
+        // without parity a single lost packet drops the frame anyway.
+        const auto frame_data_packets = (payload.size() + blocksize - 1) / blocksize;
+        const auto frame_packets = frame_data_packets * (100 + fecPercentage) / 100;
+        // The rate the encoder applied: the setup rate until an adaptive
+        // client's recommendation reached an encoder that accepted it.
+        const int bitrate_kbps = session->bitrate.applied_kbps.load(std::memory_order_acquire);
+        if (packet->is_idr() && bitrate_kbps != session->bitrate_keyframe_kbps) {
+          // The first keyframe after a bitrate change, against the share of
+          // the bitrate one frame gets: the peak the restart costs.
+          session->bitrate_keyframe_kbps = bitrate_kbps;
+          const auto frame_share_bytes =
+            std::max<std::int64_t>(1, std::int64_t {bitrate_kbps} * 1'000 / 8 / std::max(session->config.monitor.framerate, 1));
+          BOOST_LOG(info) << "First keyframe at "sv << bitrate_kbps << " kbps: "sv << payload.size() << " bytes, "sv
+                          << static_cast<double>(payload.size()) / static_cast<double>(frame_share_bytes)
+                          << " times a frame's share of the bitrate"sv;
+        }
+        size_t ratecontrol_packets_in_1ms = paced_packets_in_1ms(
+          bitrate_kbps, blocksize, config::stream.burst_pacing_multiplier,
+          frame_packets, session->config.monitor.framerate, fecPercentage
+        );
+
+        if (ratecontrol_packets_in_1ms == 0) {
+          // No bitrate or multiplier to pace by; keep the old wire ceiling.
+          ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
+        }
+
+        if (ratecontrol_packets_in_1ms < frame_packets) {
+          const auto spread_ms = (std::chrono::nanoseconds {1ms} * frame_packets / ratecontrol_packets_in_1ms);
+          BOOST_LOG(verbose) << "Pacing "sv << frame_packets << " packets over "sv
+                             << std::chrono::duration_cast<std::chrono::microseconds>(spread_ms).count() / 1000.0
+                             << " ms at "sv << ratecontrol_packets_in_1ms << " packets/ms ("sv
+                             << config::stream.burst_pacing_multiplier << "x the "sv << bitrate_kbps
+                             << " kbps stream bitrate)"sv;
+        }
 
         // Send less than 64K in a single batch.
         // On Windows, batches above 64K seem to bypass SO_SNDBUF regardless of its size,
@@ -1967,6 +2657,7 @@ namespace stream {
 
         auto blockIndex = 0;
         bool sent_frame = false;
+        bool refused_logged = false;
         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
           auto packets = (current_payload.size() + (blocksize - 1)) / blocksize;
 
@@ -1991,7 +2682,12 @@ namespace stream {
 
           frame_fec_latency_logger.first_point_now();
           // If video encryption is enabled, we allocate space for the encryption header before each shard
-          auto shards = fec::encode(current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0);
+          if (!fec::encode(shards, rs_cache, current_payload, blocksize, fecPercentage, session->config.minRequiredFecPackets, session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0)) {
+            // Without a parity codec there is nothing that can repair these
+            // shards, so skip this block rather than send it unprotected.
+            BOOST_LOG(error) << "Unable to prepare FEC for this frame, dropping it"sv;
+            return;
+          }
           frame_fec_latency_logger.second_point_now_and_log();
 
           auto peer_address = session->video.peer.address();
@@ -2074,8 +2770,10 @@ namespace stream {
               auto packets_sent = platf::send_batch(batch_info);
               if (packets_sent < current_batch_size) {
                 // Retry the batch packet by packet if the batched send did not complete.
+                // Start after the packets the batch already left; resending them would
+                // push duplicates into a socket that just told us it was full.
                 BOOST_LOG(verbose) << "Falling back to unbatched send"sv;
-                for (auto y = 0; y < current_batch_size; y++) {
+                for (auto y = (int) packets_sent; y < (int) current_batch_size; y++) {
                   auto send_info = platf::send_info_t {
                     shards.prefix(next_shard_to_send + y),
                     shards.prefixsize,
@@ -2093,6 +2791,16 @@ namespace stream {
                 }
               }
               frame_send_batch_latency_logger.second_point_now_and_log();
+              if (packets_sent < current_batch_size) {
+                auto refused = current_batch_size - packets_sent;
+                session->video.packets_refused.fetch_add(refused, std::memory_order_relaxed);
+                if (!refused_logged) {
+                  refused_logged = true;
+                  BOOST_LOG(warning) << "Video socket refused packets to "sv << session->video.client_name
+                                     << "; this frame and the rest of the session are counted in the session stats"sv;
+                }
+              }
+              session->video.packets_requested.fetch_add(current_batch_size, std::memory_order_relaxed);
               if (packets_sent && !sent_frame) {
                 session->video.frames_sent.fetch_add(1, std::memory_order_relaxed);
                 sent_frame = true;
@@ -2307,11 +3015,13 @@ namespace stream {
       return -1;
     }
 
-    // Set video socket send buffer size (SO_SENDBUF) to 1MB
+    // Set the video socket send buffer (SO_SNDBUF). A single oversized encoded frame can be
+    // close to 2 MB of datagrams, so a 1 MB buffer leaves the kernel queueing the burst and
+    // reporting EAGAIN instead of letting our pacing decide when the burst leaves.
     try {
-      ctx.video_sock.set_option(boost::asio::socket_base::send_buffer_size(1024 * 1024));
+      ctx.video_sock.set_option(boost::asio::socket_base::send_buffer_size(4 * 1024 * 1024));
     } catch (...) {
-      BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SENDBUF)";
+      BOOST_LOG(error) << "Failed to set video socket send buffer size (SO_SNDBUF)";
     }
 
     ctx.video_sock.bind(udp::endpoint(protocol, video_port), ec);
@@ -2524,6 +3234,17 @@ namespace stream {
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
+    // FEC-fit frame size cap for the encoder (video::config_t::fec_fit_bytes):
+    // the protocol's FEC blocks — four of at most 255 shards — can only carry
+    // parity for frames up to fec_fit_data_packets() data packets at the
+    // configured FEC percentage; a bigger frame leaves with 0% FEC and one lost
+    // packet drops the whole frame. 95% of the ceiling leaves room for the
+    // driver's enforcement granularity; the 16 is the RTP header every video
+    // packet carries (MAX_RTP_HEADER_SIZE in moonlight-common-c). Below a sane
+    // packet size there is no block size to derive from, so no cap.
+    session->config.monitor.fec_fit_bytes = session->config.packetsize >= 512 ?
+      fec_fit_data_packets(config::stream.fec_percentage) *
+        (static_cast<std::size_t>(session->config.packetsize) + 16) * 95 / 100 : 0;
     video::capture(session->mail, session->config.monitor, session);
   }
 
@@ -2581,6 +3302,7 @@ namespace stream {
         session.video.frames_sent.load(std::memory_order_relaxed),
         session.video_loss.dropped_frames(),
         session.video_loss.reported_blocks(),
+        session.video.packets_refused.load(std::memory_order_relaxed),
         loss_ms != 0 && now_ms - loss_ms <= 10'000,
       };
     }
@@ -2800,6 +3522,11 @@ namespace stream {
 
       BOOST_LOG(debug) << "Waiting for video to end..."sv;
       session.videoThread.join();
+      if (session.cursorThread.joinable()) {
+        // The watcher leaves the RUNNING state within one wait tick (~200 ms).
+        BOOST_LOG(debug) << "Waiting for the cursor watcher to end..."sv;
+        session.cursorThread.join();
+      }
       BOOST_LOG(debug) << "Waiting for audio to end..."sv;
       session.audioThread.join();
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
@@ -2937,6 +3664,9 @@ namespace stream {
 
       session.audioThread = std::thread {audioThread, &session};
       session.videoThread = std::thread {videoThread, &session};
+      if (session.cursor_mode_enabled) {
+        session.cursorThread = std::thread {cursorWatcherThread, &session};
+      }
 
       session.state.store(state_e::RUNNING, std::memory_order_release);
 
@@ -3034,6 +3764,37 @@ namespace stream {
       if (!launch_session.kwin_wayland_socket.empty()) {
         session->config.monitor.display_name = "kwin:" + launch_session.kwin_wayland_socket;
       }
+
+      // Cursor mode (phase 3): the client draws the host cursor itself only
+      // when the host allows it (cursor_mode, off by default) and the client
+      // asked for it explicitly. A client that sent no preference (Moonlight
+      // and others that cannot draw it) keeps the cursor in the video. Client
+      // mode needs the Hermes-KMS capture path, where the driver exports
+      // cursor state per output, so KWin-screencast sessions and other
+      // backends keep burning the cursor into video. Even then the cursor
+      // leaves the video only once the capture serving the session recorded
+      // the Hermes-KMS display it opened and the client was sent the cursor
+      // state; it comes back as soon as the channel fails or another session
+      // on the same capture needs it.
+      const bool client_draws_cursor = config.cursor_mode.value_or(false);
+      session->cursor_mode_enabled =
+        config::video.cursor_mode && client_draws_cursor &&
+        config::video.virtual_display_backend == "hermes_kms" &&
+        launch_session.kwin_wayland_socket.empty();
+      if (session->cursor_mode_enabled) {
+        session->config.monitor.cursor_link = session->cursor_link;
+        BOOST_LOG(info) << "[cursor] Cursor mode requested; the watcher will confirm the driver channel"sv;
+      } else if (client_draws_cursor && !config::video.cursor_mode) {
+        BOOST_LOG(info) << "[cursor] The client offered to draw the cursor; cursor_mode is off on this host"sv;
+      }
+
+      // Adaptive bitrate: the encoding loop applies the client's
+      // recommendations through this link. Until one is applied, the rate in
+      // effect is the one the session was set up with.
+      session->bitrate.applied_kbps.store(session->config.monitor.bitrate, std::memory_order_relaxed);
+      session->bitrate_keyframe_kbps = session->config.monitor.bitrate;
+      session->config.monitor.bitrate_link = &session->bitrate;
+
       // Preserve the session-scoped marker for process-level cleanup decisions,
       // but move responsibility for releasing the output into session_t.
       launch_session.session_virtual_display_cleanup_pending = false;

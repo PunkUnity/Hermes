@@ -31,6 +31,41 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   dependencies fit, never removing others on apt systems. When it cannot, it
   says that this does not make Hermes incompatible and asks for an issue with
   the details to include.
+- Cursor mode (`cursor_mode`, off by default): the host cursor's position
+  and visibility are sent to the client as their own control stream, so
+  the client draws the cursor itself instead of it being burned into the
+  video. It needs both sides: the setting on the host and a client that
+  asks for it (Hestia does). Every other client keeps the cursor in the
+  video, and so does everyone sharing a display with one of them.
+- The host now applies a client's live bitrate recommendation
+  mid-session: an adaptive client (Hestia's bitrate controller) can
+  recommend a wire rate on the control stream; Hermes clamps it to the
+  host maximum, takes out the share of parity, audio and overhead like at
+  session setup, rebuilds the encoder at the new rate at most every two
+  seconds and asks for a keyframe so the client resyncs there. Sessions from clients that never
+  recommend a rate behave exactly as before.
+- Oversized frames are paced instead of burst: a keyframe at a scene
+  change, or a frame too large for the protocol's FEC blocks to protect,
+  is spread over a couple of frame intervals at a multiple of the session
+  bitrate (`burst_pacing_multiplier`) instead of leaving as one wire-rate
+  burst that overruns the path and loses the packets later frames depend
+  on. The spread is bounded so the frame still arrives before the client
+  gives up on it; set the multiplier to 0 to send every frame as fast as
+  the link allows.
+- FEC now sizes its parity to the client-reported worst second, the video
+  loss monitor feeds it, single-frame VBV keeps the encoder honest, and
+  CBR filler is stripped before packetizing. The knobs are exposed in the
+  web UI and docs.
+- VAAPI encoder tuning: `vaapi_async_depth` keeps encode jobs in flight —
+  and reserves a color-conversion target surface for each — so the media
+  engine overlaps work instead of stalling once per frame;
+  `vaapi_min_slices` floors the slice count so a 4K encode is not a
+  single slice; `vaapi_frame_size_cap` keeps every frame inside the
+  protocol's FEC blocks so capped frames keep their parity;
+  `vaapi_strict_rc_buffer` tightens the rate-control buffer. The docs say
+  plainly that async depth trades end-to-end latency for throughput.
+- `hevc_hdr_debug_statistics` runs the per-frame PQ statistics pass on
+  ordinary frames as a debugging aid.
 
 ### Fixed
 - Allow `capture = wlr` (`wlr-screencopy`) for Hermes-KMS virtual displays on the host's own desktop (SDR only) instead of forcing driver KMS capture, and keep their connector names resolvable across Wayland capture restarts.
@@ -69,6 +104,35 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   previous picture is sent again. Only a compositor that stays stalled for
   two seconds ends the stream. The launch check also waits for a finished
   frame instead of failing on one that is still being drawn.
+- HDR no longer stalls on its own statistics pass: the PQ pass read its
+  own compute result back in the same call and launched a fixed 256
+  threads regardless of resolution; it now harvests the previous frame's
+  buffer through a fence and dispatches one thread per pixel, and one
+  empty result no longer disables dynamic metadata for the whole session.
+  Dynamic metadata injection no longer copies each access unit three
+  times.
+- HLG and traditional-gamma HDR outputs are no longer tagged SMPTE 2084,
+  which decodes with the wrong EOTF; they are captured as SDR until the
+  transfer function can be signalled.
+- A video packet now reports the capture time of the frame it actually
+  carries — tracked per-pts inside the encoder, and the last real capture
+  time for re-encoded frames — so the client's host-latency average no
+  longer dips to its best case precisely during a stall.
+- An adaptive client is no longer rejected at session prepare with 400
+  "Invalid stream object" when it sends bitrate 0 as its "the controller
+  will choose" marker; 0 is accepted and negatives are still rejected.
+  Before, every adaptive session was silently demoted to plain
+  GameStream.
+- The video packet queue no longer clears its entire backlog — including
+  a pending keyframe — on overflow, so one stall no longer amplifies into
+  a longer freeze, and the "encoder did not produce IDR" check compares
+  by pts with one restamp-and-retry instead of firing falsely on
+  essentially every request.
+- Absolute pointer input is mapped through the device port instead of
+  being dropped, and BACK→HOME emulation no longer blocks the input task
+  pool.
+- Re-encoded frames hold the pipeline latency reading instead of
+  reporting 0, and the tray app refuses to start a second instance.
 - Hermes no longer crashes (SIGSEGV) when a client quits a session on an
   EVDI virtual display whose removal takes the compositor more than a second:
   the EVDI event pump kept using the display's handle after it was closed

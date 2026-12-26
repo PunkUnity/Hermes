@@ -45,6 +45,14 @@ namespace confighttp {
   nlohmann::json hestia_capabilities_json();
 
   /**
+   * @brief Validate a Hestia session-prepare request body.
+   *
+   * Exposed for unit tests. `stream.bitrate_kbps` accepts 0 — the client's
+   * adaptive-bitrate marker; the prepare data never carries the rate.
+   */
+  bool validate_hestia_session_prepare(const nlohmann::json &request, std::string &error);
+
+  /**
    * @brief The fields the Web UI's config response computes for itself:
    *        host status, platform and version. Never configuration.
    *

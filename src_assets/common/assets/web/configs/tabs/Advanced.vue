@@ -36,6 +36,13 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.adaptive_fec_max_percentage_desc') }}</div>
     </div>
 
+    <!-- Large Frame Pacing Multiplier -->
+    <div class="mb-3">
+      <label for="burst_pacing_multiplier" class="form-label">{{ $t('config.burst_pacing_multiplier') }}</label>
+      <input type="number" class="form-control" id="burst_pacing_multiplier" placeholder="3" min="0" max="100" v-model="config.burst_pacing_multiplier" />
+      <div class="form-text">{{ $t('config.burst_pacing_multiplier_desc') }}</div>
+    </div>
+
     <!-- Quantization Parameter -->
     <div class="mb-3">
       <label for="qp" class="form-label">{{ $t('config.qp') }}</label>
@@ -115,6 +122,14 @@ const config = ref(props.config)
               id="hevc_hdr10plus"
               locale-prefix="config"
               v-model="config.hevc_hdr10plus"
+              default="false"
+    ></Checkbox>
+
+    <Checkbox v-if="platform === 'linux'"
+              class="mb-3"
+              id="hevc_hdr_debug_statistics"
+              locale-prefix="config"
+              v-model="config.hevc_hdr_debug_statistics"
               default="false"
     ></Checkbox>
 

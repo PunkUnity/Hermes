@@ -258,6 +258,24 @@ namespace safe {
         _max_elements {max_elements} {
     }
 
+    // A real-time queue whose consumer falls behind should skip ahead, not
+    // discard everything: clear-on-full destroys a backlog the consumer has
+    // not read yet — including key frames a stalled client is waiting for.
+    // Opt in to evict the oldest element instead. Elements matching
+    // `protect` (e.g. key frames) are evicted only when every element is
+    // protected. Queues that do not opt in keep the legacy clear-on-full.
+    void set_drop_oldest(std::function<bool(const T &)> protect = nullptr) {
+      std::lock_guard lg {_lock};
+
+      _drop_oldest = true;
+      _protect = std::move(protect);
+    }
+
+    /// Elements evicted at capacity since the queue was created.
+    [[nodiscard]] std::uint64_t dropped_count() const {
+      return _dropped.load(std::memory_order_relaxed);
+    }
+
     template<class... Args>
     void raise(Args &&...args) {
       std::lock_guard ul {_lock};
@@ -267,7 +285,30 @@ namespace safe {
       }
 
       if (_queue.size() == _max_elements) {
-        _queue.clear();
+        if (_drop_oldest) {
+          auto victim = _queue.begin();
+
+          if (_protect) {
+            auto it = _queue.begin();
+
+            for (; it != _queue.end(); ++it) {
+              if (!_protect(*it)) {
+                victim = it;
+                break;
+              }
+            }
+
+            if (it == _queue.end()) {
+              victim = _queue.begin();
+            }
+          }
+
+          _queue.erase(victim);
+        } else {
+          _queue.clear();
+        }
+
+        _dropped.fetch_add(1, std::memory_order_relaxed);
       }
 
       _queue.emplace_back(std::forward<Args>(args)...);
@@ -339,6 +380,11 @@ namespace safe {
   private:
     bool _continue {true};
     std::uint32_t _max_elements;
+
+    /// See set_drop_oldest().
+    bool _drop_oldest {false};
+    std::function<bool(const T &)> _protect;
+    std::atomic<std::uint64_t> _dropped {0};
 
     std::mutex _lock;
     std::condition_variable _cv;

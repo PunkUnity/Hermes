@@ -5,8 +5,10 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +19,7 @@
 #include "platform/common.h"
 #include "thread_safe.h"
 #include "video_colorspace.h"
+#include "video_session_links.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -88,6 +91,21 @@ namespace video {
     bool accepts_hdr() const {
       return dynamicRange > 0 && !force_sdr;
     }
+
+    // Largest encoded frame, in bytes, that still fits the wire protocol's FEC
+    // blocks (four of at most 255 shards) at the configured FEC percentage.
+    // Computed by the video thread from the negotiated packet size; 0 means no
+    // cap. The VAAPI encoder hands it to the driver as max_frame_size so no
+    // frame ever leaves without FEC parity — see fec_fit_data_packets().
+    std::size_t fec_fit_bytes {};
+    // Cursor mode (phase 3): set for a session whose client draws the host
+    // cursor itself. Null for every other session; a capture serving one of
+    // those keeps the cursor in video (update_cursor_in_video).
+    std::shared_ptr<cursor_link_t> cursor_link;
+    // Adaptive bitrate: the session's link to its encoding loop. Owned by the
+    // session; read by the encode thread, which only runs while the session
+    // lives. Null for sessions that never wired it.
+    bitrate_link_t *bitrate_link {nullptr};
   };
 
   platf::mem_type_e map_base_dev_type(AVHWDeviceType type);

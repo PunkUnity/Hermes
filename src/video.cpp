@@ -537,7 +537,10 @@ namespace video {
       sps = std::move(other.sps);
       vps = std::move(other.vps);
       dynamic_hdr_metadata_pending = std::move(other.dynamic_hdr_metadata_pending);
+      frame_timestamps_pending = std::move(other.frame_timestamps_pending);
+      idr_pending = std::move(other.idr_pending);
       dynamic_hdr_metadata_sent = other.dynamic_hdr_metadata_sent;
+      dynamic_hdr_metadata_inject = other.dynamic_hdr_metadata_inject;
       dolby_mastering = other.dolby_mastering;
 
       inject = other.inject;
@@ -546,6 +549,9 @@ namespace video {
       intra_refresh_frames = other.intra_refresh_frames;
       next_after_invalidation = other.next_after_invalidation;
       recovering_until = other.recovering_until;
+      idr_retry_request = other.idr_retry_request;
+      last_logged_drops = other.last_logged_drops;
+      last_drop_log = other.last_drop_log;
 
       return *this;
     }
@@ -609,7 +615,33 @@ namespace video {
       std::optional<dolby_vision::scene_t> dolby_scene;
     };
     std::deque<dynamic_hdr_metadata_t> dynamic_hdr_metadata_pending;
+    /// Capture times of frames still inside the encoder, keyed by their pts.
+    /// A deeper async pipeline returns a packet for an earlier frame than the
+    /// one just submitted, so the packet's pts selects which capture to report.
+    std::deque<std::pair<int64_t, std::chrono::steady_clock::time_point>> frame_timestamps_pending;
+    /// Frames submitted with AV_FRAME_FLAG_KEY, awaiting the packet that proves
+    /// the encoder honored them. With async_depth > 1 the drained packet
+    /// belongs to an earlier submission, so its pts — not the current frame's
+    /// flags — identifies it (the same matching the capture timestamps above
+    /// use). Validating against the just-submitted frame's flags reported a
+    /// false "encoder did not produce IDR" on essentially every request.
+    struct idr_pending_t {
+      int64_t pts;
+      /// True when this entry is the single retry after a missed IDR.
+      bool retry {false};
+    };
+    std::deque<idr_pending_t> idr_pending;
+    /// Set by the pts validation when the encoder missed an IDR; the next
+    /// submitted frame is restamped KEY (see encode_avcodec).
+    bool idr_retry_request {false};
+    /// Overflow drops last surfaced by the queue-overflow warning, and the
+    /// time of that warning (at most one per second).
+    std::uint64_t last_logged_drops {0};
+    std::chrono::steady_clock::time_point last_drop_log {};
     bool dynamic_hdr_metadata_sent {false};
+    /// False when the statistics pass was started for debugging only: the numbers are
+    /// collected and logged, but no SEI/OBU is added to a stream the client did not ask for.
+    bool dynamic_hdr_metadata_inject {true};
     dolby_vision::mastering_t dolby_mastering;
 
     cbs::nal_t sps;
@@ -896,7 +928,7 @@ namespace video {
     {
       // Common options
       {
-        {"async_depth"s, 1},
+        {"async_depth"s, &config::video.vaapi.async_depth},
         {"idr_interval"s, std::numeric_limits<int>::max()},
       },
       {},  // SDR-specific options
@@ -909,7 +941,7 @@ namespace video {
     {
       // Common options
       {
-        {"async_depth"s, 1},
+        {"async_depth"s, &config::video.vaapi.async_depth},
         {"sei"s, 0},
         {"idr_interval"s, std::numeric_limits<int>::max()},
       },
@@ -923,7 +955,7 @@ namespace video {
     {
       // Common options
       {
-        {"async_depth"s, 1},
+        {"async_depth"s, &config::video.vaapi.async_depth},
         {"sei"s, 0},
         {"idr_interval"s, std::numeric_limits<int>::max()},
       },
@@ -1605,8 +1637,32 @@ namespace video {
     // Capture takes place on this thread
     platf::adjust_thread_priority(platf::thread_priority_e::critical);
 
+    // Cursor mode (phase 3): tell the cursor watcher of each session which
+    // display this capture serves, so it watches that output and no other.
+    // Doing so also tells it this capture honours its cursor flag.
+    auto publish_captured_display = [&capture_display_name](const capture_ctx_t &ctx) {
+      if (ctx.config.cursor_link) {
+        ctx.config.cursor_link->set_captured_display(capture_display_name);
+      }
+    };
+
+    // The cursor leaves the video only while every session this capture
+    // serves draws it itself. Re-evaluated after every frame: watchers drop
+    // and raise their flag, and sessions join and leave the capture.
+    bool cursor_requested = display_cursor;
+    auto update_cursor_requested = [&]() {
+      cursor_requested = update_cursor_in_video(display_cursor, capture_ctxs, [](const capture_ctx_t &ctx) {
+        return ctx.config.cursor_link.get();
+      });
+    };
+
     while (capture_ctx_queue->running()) {
       bool artificial_reinit = false;
+
+      // A reinit may have opened another display.
+      for (const auto &capture_ctx : capture_ctxs) {
+        publish_captured_display(capture_ctx);
+      }
 
       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
         KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
@@ -1629,7 +1685,11 @@ namespace video {
 
         while (capture_ctx_queue->peek()) {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
+          publish_captured_display(capture_ctxs.back());
         }
+
+        // The capture reads this before its next frame.
+        update_cursor_requested();
 
         if (!session_scoped_display && switch_display_event->peek()) {
           artificial_reinit = true;
@@ -1639,7 +1699,8 @@ namespace video {
         return true;
       };
 
-      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, &display_cursor);
+      update_cursor_requested();
+      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, &cursor_requested);
 
       if (artificial_reinit && status != platf::capture_e::error) {
         status = platf::capture_e::reinit;
@@ -1735,6 +1796,22 @@ namespace video {
     auto &frame = session.device->frame;
     frame->pts = frame_nr;
 
+    // Apply a restamp requested when the previous drain showed the encoder
+    // missed an IDR (see the pts validation below). The encode loop clears
+    // KEY flags after every submission, so the stamp has to be re-applied
+    // here — after convert() has written the frame, before it is sent. The
+    // submission records its own pending entry marked as the retry, so a
+    // second miss is final rather than recursive; a client that still has
+    // no key frame will ask again.
+    bool idr_retry_submission = false;
+
+    if (session.idr_retry_request) {
+      session.idr_retry_request = false;
+      idr_retry_submission = true;
+      frame->pict_type = AV_PICTURE_TYPE_I;
+      frame->flags |= AV_FRAME_FLAG_KEY;
+    }
+
     auto &ctx = session.avcodec_ctx;
 
     auto &sps = session.sps;
@@ -1759,14 +1836,47 @@ namespace video {
     }
     session.frame_submitted = true;
 
+    if (frame->flags & AV_FRAME_FLAG_KEY) {
+      // Remember the request until its packet comes back: with async_depth >
+      // 1 that is a later call than this one, and only its pts identifies
+      // it. Capped like the capture timestamps below; an entry that never
+      // sees its packet is evicted rather than accumulated.
+      constexpr std::size_t max_pending_idr = 8;
+      if (session.idr_pending.size() == max_pending_idr) {
+        session.idr_pending.pop_front();
+      }
+
+      session.idr_pending.emplace_back(avcodec_encode_session_t::idr_pending_t {frame_nr, idr_retry_submission});
+    }
+
+    if (frame_timestamp) {
+      // Remember when this frame was captured until its packet comes back;
+      // with async_depth > 1 that is a later call than this one.
+      constexpr std::size_t max_pending = 64;
+      if (session.frame_timestamps_pending.size() == max_pending) {
+        session.frame_timestamps_pending.pop_front();
+      }
+      session.frame_timestamps_pending.emplace_back(frame_nr, *frame_timestamp);
+    }
+
     if (ctx->color_trc == AVCOL_TRC_SMPTE2084 &&
         (!session.device->hdr10plus.empty() || session.device->dolby_vision_scene)) {
-      // Delayed packets must use the statistics of their original input frame.
-      constexpr std::size_t max_pending = 64;
-      if (session.dynamic_hdr_metadata_pending.size() == max_pending) {
-        session.dynamic_hdr_metadata_pending.pop_front();
+      if (!session.dynamic_hdr_metadata_inject) {
+        // Debug mode: the pass ran, so report that it works instead of queueing
+        // metadata for a client that never negotiated it.
+        if (!session.dynamic_hdr_metadata_sent) {
+          BOOST_LOG(info) << "HDR debug statistics collected " << session.device->hdr10plus.size()
+                          << " bytes of per-frame metadata; nothing is injected into the stream.";
+          session.dynamic_hdr_metadata_sent = true;
+        }
+      } else {
+        // Delayed packets must use the statistics of their original input frame.
+        constexpr std::size_t max_pending = 64;
+        if (session.dynamic_hdr_metadata_pending.size() == max_pending) {
+          session.dynamic_hdr_metadata_pending.pop_front();
+        }
+        session.dynamic_hdr_metadata_pending.push_back({frame_nr, session.device->hdr10plus, session.device->dolby_vision_scene});
       }
-      session.dynamic_hdr_metadata_pending.push_back({frame_nr, session.device->hdr10plus, session.device->dolby_vision_scene});
     }
 
     size_t packet_bytes = 0;
@@ -1792,17 +1902,21 @@ namespace video {
       // In CBR, radeonsi pads H.264 and HEVC frames with filler data up to the
       // target bitrate: a still screen would stream at the full bitrate. The
       // decoder discards filler, so remove it before anything reads the frame.
-      if ((ctx->codec_id == AV_CODEC_ID_H264 || ctx->codec_id == AV_CODEC_ID_HEVC) && av_packet->size > 0 &&
-          av_packet_make_writable(av_packet) == 0) {
+      //
+      // Removing it rewrites the frame, which for a reference-counted packet
+      // means copying it first, so look for filler before paying for that.
+      if ((ctx->codec_id == AV_CODEC_ID_H264 || ctx->codec_id == AV_CODEC_ID_HEVC) && av_packet->size > 0) {
         const auto codec = ctx->codec_id == AV_CODEC_ID_H264 ? annexb::codec_e::h264 : annexb::codec_e::hevc;
         const auto size = static_cast<std::size_t>(av_packet->size);
-        const auto stripped = annexb::strip_filler_data(av_packet->data, size, codec);
-        if (stripped < size) {
-          if (!session.filler_stripped) {
-            BOOST_LOG(info) << "Removing the filler data the encoder pads frames with"sv;
-            session.filler_stripped = true;
+        if (annexb::has_filler_data(av_packet->data, size, codec) && av_packet_make_writable(av_packet) == 0) {
+          const auto stripped = annexb::strip_filler_data(av_packet->data, size, codec);
+          if (stripped < size) {
+            if (!session.filler_stripped) {
+              BOOST_LOG(info) << "Removing the filler data the encoder pads frames with"sv;
+              session.filler_stripped = true;
+            }
+            av_shrink_packet(av_packet, static_cast<int>(stripped));
           }
-          av_shrink_packet(av_packet, static_cast<int>(stripped));
         }
       }
 
@@ -1812,20 +1926,27 @@ namespace video {
         if (match != pending.end()) {
           const auto size = static_cast<std::size_t>(av_packet->size);
           const bool dolby = match->dolby_scene.has_value();
-          std::optional<std::vector<std::uint8_t>> access_unit;
+          std::optional<hdr10plus::splice_t> splice;
           if (dolby) {
-            access_unit = dolby_vision::insert_hevc(
+            splice = dolby_vision::splice_hevc(
               {av_packet->data, size}, *match->dolby_scene, session.dolby_mastering, av_packet->flags & AV_PKT_FLAG_KEY
             );
           } else if (ctx->codec_id == AV_CODEC_ID_AV1) {
-            access_unit = hdr10plus::insert_av1({av_packet->data, size}, match->hdr10plus);
+            splice = hdr10plus::splice_av1({av_packet->data, size}, match->hdr10plus);
           } else {
-            access_unit = hdr10plus::insert_hevc({av_packet->data, size}, match->hdr10plus);
+            splice = hdr10plus::splice_hevc({av_packet->data, size}, match->hdr10plus);
           }
           pending.erase(match);
-          if (access_unit && access_unit->size() <= std::numeric_limits<int>::max() &&
-              av_grow_packet(av_packet, static_cast<int>(access_unit->size() - size)) == 0) {
-            std::ranges::copy(*access_unit, av_packet->data);
+          // Splice in place: growing the packet and shifting the tail costs
+          // one copy, where rebuilding the access unit cost three.
+          if (splice && splice->offset <= size &&
+              size + splice->payload.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max()) &&
+              av_grow_packet(av_packet, static_cast<int>(splice->payload.size())) == 0) {
+            const auto grew = static_cast<std::size_t>(splice->payload.size());
+            if (splice->offset < size) {
+              memmove(av_packet->data + splice->offset + grew, av_packet->data + splice->offset, size - splice->offset);
+            }
+            memcpy(av_packet->data + splice->offset, splice->payload.data(), grew);
             if (!session.dynamic_hdr_metadata_sent) {
               if (dolby) {
                 BOOST_LOG(info) << "Streaming HEVC Dolby Vision Profile 8.1 with Game content metadata.";
@@ -1847,8 +1968,34 @@ namespace video {
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
       }
 
-      if ((frame->flags & AV_FRAME_FLAG_KEY) && !(av_packet->flags & AV_PKT_FLAG_KEY)) {
-        BOOST_LOG(error) << "Encoder did not produce IDR frame when requested!"sv;
+      {
+        // The drained packet belongs to an earlier submission: with
+        // async_depth the current frame's flags say nothing about it.
+        // Validate by pts — the same matching the capture timestamps below
+        // use — so each request is confirmed (or genuinely missed) by its
+        // own packet. Comparing the just-submitted frame's flags instead
+        // reported a false failure on essentially every request while a
+        // genuine encoder refusal went undetected.
+        const auto pending_idr = std::ranges::find(session.idr_pending, av_packet->pts,
+                                                   &avcodec_encode_session_t::idr_pending_t::pts);
+
+        if (pending_idr != session.idr_pending.end()) {
+          if (av_packet->flags & AV_PKT_FLAG_KEY) {
+            BOOST_LOG(info) << "Encoder produced the requested IDR frame (pts "sv << av_packet->pts << ')';
+            session.idr_pending.erase(pending_idr);
+          } else {
+            const bool was_retry = pending_idr->retry;
+
+            BOOST_LOG(error) << "Encoder produced a non-key packet for the requested IDR frame (pts "sv
+                             << av_packet->pts << (was_retry ? "); the retry failed as well"sv : "); restamping once"sv);
+
+            session.idr_pending.erase(pending_idr);
+
+            if (!was_retry) {
+              session.idr_retry_request = true;
+            }
+          }
+        }
       }
 
       if (session.inject) {
@@ -1876,8 +2023,14 @@ namespace video {
         );
       }
 
-      if (av_packet && av_packet->pts == frame_nr) {
-        packet->frame_timestamp = frame_timestamp;
+      if (av_packet) {
+        // Match the packet to the frame it was made from, not the one just
+        // submitted: a deep pipeline holds frames inside the encoder.
+        const auto captured = std::ranges::find(session.frame_timestamps_pending, av_packet->pts, &std::pair<int64_t, std::chrono::steady_clock::time_point>::first);
+        if (captured != session.frame_timestamps_pending.end()) {
+          packet->frame_timestamp = captured->second;
+          session.frame_timestamps_pending.erase(captured);
+        }
       }
 
       if (session.intra_refresh_frames > 0) {
@@ -1890,6 +2043,24 @@ namespace video {
       packet->replacements = &session.replacements;
       packet->channel_data = channel_data;
       packets->raise(std::move(packet));
+
+      // Overflow evictions mean the broadcast thread has fallen this far
+      // behind; the queue now drops the oldest non-key packet instead of
+      // clearing the backlog, and this surfaces the losses at most once a
+      // second rather than per packet.
+      const auto dropped = packets->dropped_count();
+
+      if (dropped != session.last_logged_drops) {
+        const auto now = std::chrono::steady_clock::now();
+
+        if (session.last_drop_log.time_since_epoch().count() == 0 ||
+            now - session.last_drop_log >= std::chrono::seconds(1)) {
+          BOOST_LOG(warning) << "Video packet queue overflow: dropped "sv << (dropped - session.last_logged_drops)
+                             << " packet(s), oldest first, key frames protected ("sv << dropped << " total)";
+          session.last_logged_drops = dropped;
+          session.last_drop_log = now;
+        }
+      }
     }
 
     record_frame_metrics();
@@ -2283,7 +2454,16 @@ namespace video {
           ctx->hw_frames_ctx = av_buffer_ref(frame_ref.get());
         }
 
-        ctx->slices = config.slicesPerFrame;
+        // A hardware encoder keeps one encode job per slice, so a single-slice
+        // request leaves the media engine mostly idle at 4K. The client value is
+        // used as-is unless the user raises this floor.
+        //
+        // The floor is a VA-API setting: NVENC has no slice-count control of its
+        // own, so raising it there would only change what the encoder is handed
+        // without changing how it works.
+        ctx->slices = encoder.name == "vaapi"sv ?
+                        std::max(config.slicesPerFrame, config::video.vaapi.min_slices) :
+                        config.slicesPerFrame;
       } else /* software */ {
         ctx->pix_fmt = sw_fmt;
 
@@ -2410,8 +2590,32 @@ namespace video {
         av_dict_set_int(&options, "intra_refresh", std::max(1, config.framerate / 2), 0);
       }
 
+      // FEC-fit frame size cap (computed by the video thread from the
+      // negotiated packet size, see videoThread() in stream.cpp): the
+      // protocol's FEC blocks — four of at most 255 shards — can only carry
+      // parity for frames up to the cap; a bigger frame leaves with 0% FEC and
+      // one lost packet drops the whole frame. Only the VAAPI encoder can hand
+      // the cap to the driver.
+      std::size_t fec_fit_bytes = 0;
+      if (encoder.name == "vaapi"sv && config::video.vaapi.frame_size_cap != "disabled"sv) {
+        fec_fit_bytes = config.fec_fit_bytes;
+      }
+
       // Allow the encoding device a final opportunity to set/unset or override any options
-      encode_device->init_codec_options(ctx.get(), &options);
+      encode_device->init_codec_options(ctx.get(), &options, fec_fit_bytes);
+
+      // What the encoder was actually told, because a frame larger than the
+      // transport can carry is usually a rate-control setting that did not
+      // reach the driver rather than a driver that ignores it. Logged after
+      // the device hook above, which is where VAAPI rewrites the buffer.
+      BOOST_LOG(info) << "Rate control for "sv << encoder.name << ": "sv << config.bitrate << " kbps at "sv << config.framerate
+                      << " fps, buffer "sv << ctx->rc_buffer_size << " bits";
+      if (ctx->rc_buffer_size == 0) {
+        BOOST_LOG(info) << "Rate control: buffer left to the encoder, slices "sv << ctx->slices << ", gop "sv << ctx->gop_size;
+      } else {
+        BOOST_LOG(info) << "Rate control: buffer is "sv << ctx->rc_buffer_size / 8 / 1024 << " KiB, slices "sv << ctx->slices
+                        << ", gop "sv << ctx->gop_size;
+      }
 
       const int open_result = avcodec_open2(ctx.get(), codec, &options);
       av_dict_free(&options);
@@ -2523,7 +2727,12 @@ namespace video {
     encode_device_final->apply_colorspace();
     const bool hevc_dynamic_hdr = ctx->codec_id == AV_CODEC_ID_HEVC && (config.hevc_hdr10plus || config.hevc_dolby_vision);
     const bool av1_dynamic_hdr = ctx->codec_id == AV_CODEC_ID_AV1 && config.av1_hdr10plus;
-    if (!config.encoder_probe && (hevc_dynamic_hdr || av1_dynamic_hdr)) {
+    // Debug switch: exercise the per-frame statistics pass on a plain HDR10 stream so it
+    // can be validated without a client that negotiated HDR10+ or Dolby Vision.
+    const bool hdr_debug_statistics = config::video.hevc_hdr_debug_statistics && ctx->codec_id == AV_CODEC_ID_HEVC &&
+                                      !hevc_dynamic_hdr && colorspace_is_hdr(colorspace) && !config.encoder_probe;
+    bool debug_hdr_statistics {false};
+    if (!config.encoder_probe && (hevc_dynamic_hdr || av1_dynamic_hdr || hdr_debug_statistics)) {
       // VA-API serializes the AV1 mastering display OBU from this frame's side data.
       std::string_view fallback_reason;
       if (!colorspace_is_hdr(colorspace)) {
@@ -2541,6 +2750,9 @@ namespace video {
 
       if (!fallback_reason.empty()) {
         BOOST_LOG(info) << "Dynamic HDR metadata is unavailable (" << fallback_reason << "). Streaming the base video mode.";
+      } else if (hdr_debug_statistics) {
+        BOOST_LOG(info) << "hevc_hdr_debug_statistics is on: collecting PQ statistics without injecting metadata.";
+        debug_hdr_statistics = true;
       }
     }
 
@@ -2570,6 +2782,7 @@ namespace video {
     );
     session->intra_refresh_frames = static_cast<int>(intra_refresh_frames);
     session->dolby_mastering = dolby_mastering;
+    session->dynamic_hdr_metadata_inject = !debug_hdr_statistics;
 
     return session;
   }
@@ -2771,7 +2984,10 @@ namespace video {
     int &frame_nr,  // Store progress of the frame number
     safe::mail_t mail,
     img_event_t images,
-    config_t config,
+    // By reference: the loop writes an adaptive-bitrate recommendation into
+    // config.bitrate before restarting, and the caller's config (the
+    // session's copy, living as long as the capture thread) must see it.
+    config_t &config,
     std::shared_ptr<platf::display_t> disp,
     std::unique_ptr<platf::encode_device_t> encode_device,
     safe::signal_t &reinit_event,
@@ -2780,7 +2996,26 @@ namespace video {
   ) {
     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
     if (!session) {
+      // Adaptive bitrate: an encoder that will not open at a recommended rate
+      // goes back to the rate in effect instead of failing the session at
+      // the new one.
+      if (config.bitrate_link) {
+        const int applied = config.bitrate_link->applied_kbps.load(std::memory_order_acquire);
+        if (applied > 0 && config.bitrate != applied) {
+          BOOST_LOG(warning) << "The encoder did not open at the recommended "sv << config.bitrate
+                             << " kbps; going back to "sv << applied << " kbps"sv;
+          config.bitrate = applied;
+          return std::nullopt;
+        }
+      }
       return 0ns;
+    }
+
+    // Adaptive bitrate: the rate is in effect once the encoder accepted it.
+    // The broadcast thread paces by it from now on.
+    const auto encoder_opened = std::chrono::steady_clock::now();
+    if (config.bitrate_link) {
+      config.bitrate_link->applied_kbps.store(config.bitrate, std::memory_order_release);
     }
 
     // Record the stream resolution so diagnostics can report the real output
@@ -2813,6 +3048,10 @@ namespace video {
 
     auto shutdown_event = mail->event<bool>(mail::shutdown);
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
+    // Evict the oldest packet on overflow, never a key frame unless the
+    // queue holds nothing else: a stalled broadcast must not destroy the
+    // IDR a waiting client needs (see queue_t::set_drop_oldest).
+    packets->set_drop_oldest([](const auto &p) { return p && p->is_idr(); });
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 
@@ -2864,6 +3103,32 @@ namespace video {
       // the blank dummy frame just to let Moonlight know that we're alive.
       if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && frame_nr > 1)) {
         break;
+      }
+
+      // Adaptive bitrate: the control thread leaves the encoder rate the
+      // client's recommendation asks for in the session's link. Write it into
+      // the config we encode with and restart: rate control is latched when
+      // the encoder opens, so the only way to change it mid-session is to
+      // rebuild the encoder. The caller's config (held by reference) carries
+      // the new rate into the restarted encode_run, which publishes it once
+      // the encoder accepted it. A request waits until this encoder has run
+      // for bitrate_link_t::RESTART_INTERVAL, so a client changing its mind
+      // quickly costs one restart, not one per message.
+      //
+      // Only this async path is covered: a session on the sync encode path
+      // sets fixed_rate, and the control thread ignores its client's
+      // recommendations.
+      if (config.bitrate_link) {
+        const auto kbps = config.bitrate_link->take(config.bitrate, std::chrono::steady_clock::now() - encoder_opened);
+        if (kbps > 0) {
+          BOOST_LOG(info) << "Restarting the encoder at the client's recommended bitrate: "sv
+                          << config.bitrate << " -> "sv << kbps << " kbps"sv;
+          config.bitrate = kbps;
+          config.bitrate_link->restart_began = std::chrono::steady_clock::now();
+          // Resync the client at the new rate.
+          idr_events->raise(true);
+          break;
+        }
       }
 
       bool requested_idr_frame = false;
@@ -2926,6 +3191,16 @@ namespace video {
         return run.worked_for();
       }
       run.encoded(picture);
+
+      // Adaptive bitrate: how long the restart left the client without a
+      // picture. The broadcast thread reports the size of the keyframe.
+      if (config.bitrate_link && config.bitrate_link->restart_began) {
+        const auto gap = std::chrono::steady_clock::now() - *config.bitrate_link->restart_began;
+        config.bitrate_link->restart_began.reset();
+        BOOST_LOG(info) << "Bitrate restart: the first picture at "sv << config.bitrate << " kbps came "sv
+                        << std::chrono::duration_cast<std::chrono::microseconds>(gap).count() / 1000.0
+                        << " ms after the last at the previous rate"sv;
+      }
 
       session->request_normal_frame();
     }
@@ -3465,12 +3740,22 @@ namespace video {
     if (config.videoFormat == PYROWAVE_VIDEO_FORMAT || (chosen_encoder->flags & PARALLEL_ENCODING)) {
       capture_async(std::move(mail), config, channel_data);
     } else {
+      // Adaptive bitrate: sessions here share one encoding loop, which does
+      // not restart a single encoder at another rate.
+      if (config.bitrate_link) {
+        config.bitrate_link->fixed_rate.store(true, std::memory_order_release);
+      }
+
       safe::signal_t join_event;
+      // Evict the oldest packet on overflow, never a key frame unless the
+      // queue holds nothing else (see queue_t::set_drop_oldest).
+      auto sync_packets = mail::man->queue<packet_t>(mail::video_packets);
+      sync_packets->set_drop_oldest([](const auto &p) { return p && p->is_idr(); });
       auto ref = capture_thread_sync.ref();
       ref->encode_session_ctx_queue.raise(sync_session_ctx_t {
         &join_event,
         mail->event<bool>(mail::shutdown),
-        mail::man->queue<packet_t>(mail::video_packets),
+        std::move(sync_packets),
         std::move(idr_events),
         mail->event<hdr_info_t>(mail::hdr),
         mail->event<input::touch_port_t>(mail::touch_port),

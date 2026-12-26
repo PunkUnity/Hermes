@@ -221,10 +221,15 @@ namespace platf {
       std::string driver;
       bool nvidia = false;
       int capability = 0;
+      // Largest frame the encoder accepts, 0 when the driver does not say.
+      int max_width = 0;
+      int max_height = 0;
       std::uint64_t memory = 0;
     } best;
 
-    // Better is: the vendor NVENC needs, then more codecs, then more memory.
+    // Better is: the vendor NVENC needs, then more codecs, then more memory,
+    // then the larger frame. The last one only decides a tie, because a driver
+    // that reports no ceiling is not necessarily a limited one.
     const auto better = [nvenc](const choice_t &a, const choice_t &b) {
       if (nvenc && a.nvidia != b.nvidia) {
         return a.nvidia;
@@ -232,7 +237,10 @@ namespace platf {
       if (a.capability != b.capability) {
         return a.capability > b.capability;
       }
-      return a.memory > b.memory;
+      if (a.memory != b.memory) {
+        return a.memory > b.memory;
+      }
+      return (std::int64_t) a.max_width * a.max_height > (std::int64_t) b.max_width * b.max_height;
     };
 
     for (int i = 0; i < device_count; ++i) {
@@ -253,12 +261,18 @@ namespace platf {
       }
       candidate.nvidia = candidate.driver == "nvidia-drm"sv;
 #ifdef HERMES_BUILD_VAAPI
-      candidate.capability = va::encode_capability(candidate.fd);
+      if (const auto caps = va::encode_capability(candidate.fd); caps.codecs) {
+        candidate.capability = caps.codecs;
+        candidate.max_width = caps.max_width;
+        candidate.max_height = caps.max_height;
+      }
 #endif
       candidate.memory = video_memory(candidate.fd);
       BOOST_LOG(debug) << "Encoding GPU candidate "sv << candidate.node << " ("sv << candidate.driver
                        << "): "sv << capability_names(candidate.capability) << ", "sv
-                       << candidate.memory / (1024 * 1024) << " MiB video memory"sv;
+                       << candidate.memory / (1024 * 1024) << " MiB video memory"sv
+                       << (candidate.max_width && candidate.max_height ?
+                             std::format(", up to {}x{}", candidate.max_width, candidate.max_height) : ""s);
 
       if (best.fd < 0 || better(candidate, best)) {
         if (best.fd >= 0) {
@@ -279,7 +293,9 @@ namespace platf {
       if (reported != best.node) {
         reported = best.node;
         BOOST_LOG(info) << "Encoding on "sv << best.node << " ("sv << best.driver << "): "sv
-                        << capability_names(best.capability);
+                        << capability_names(best.capability)
+                        << (best.max_width && best.max_height ?
+                              std::format(", up to {}x{}", best.max_width, best.max_height) : ""s);
       }
     }
     return best.fd;

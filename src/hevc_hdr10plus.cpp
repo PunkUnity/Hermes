@@ -210,6 +210,19 @@ namespace video::hdr10plus {
   }
 
   std::optional<bytes_t> insert_hevc(view_t access_unit, view_t t35) {
+    auto splice = splice_hevc(access_unit, t35);
+    if (!splice) {
+      return std::nullopt;
+    }
+    bytes_t result;
+    result.reserve(access_unit.size() + splice->payload.size());
+    result.insert(result.end(), access_unit.begin(), access_unit.begin() + splice->offset);
+    result.insert(result.end(), splice->payload.begin(), splice->payload.end());
+    result.insert(result.end(), access_unit.begin() + splice->offset, access_unit.end());
+    return result;
+  }
+
+  std::optional<splice_t> splice_hevc(view_t access_unit, view_t t35) {
     if (!is_profile_a(t35)) {
       return std::nullopt;
     }
@@ -257,17 +270,26 @@ namespace video::hdr10plus {
     if (!insertion) {
       return std::nullopt;
     }
-    const auto prefix = access_unit.first(*insertion);
-    const auto suffix = access_unit.subspan(*insertion);
-    bytes_t result;
-    result.reserve(size + t35.size() + 16);
-    result.insert(result.end(), prefix.begin(), prefix.end());
-    write_prefix_sei(result, t35, temporal_id_plus_one);
-    result.insert(result.end(), suffix.begin(), suffix.end());
-    return result;
+    bytes_t payload;
+    payload.reserve(t35.size() + 16);
+    write_prefix_sei(payload, t35, temporal_id_plus_one);
+    return splice_t {*insertion, std::move(payload)};
   }
 
   std::optional<bytes_t> insert_av1(view_t access_unit, view_t t35) {
+    auto splice = splice_av1(access_unit, t35);
+    if (!splice) {
+      return std::nullopt;
+    }
+    bytes_t result;
+    result.reserve(access_unit.size() + splice->payload.size());
+    result.insert(result.end(), access_unit.begin(), access_unit.begin() + splice->offset);
+    result.insert(result.end(), splice->payload.begin(), splice->payload.end());
+    result.insert(result.end(), access_unit.begin() + splice->offset, access_unit.end());
+    return result;
+  }
+
+  std::optional<splice_t> splice_av1(view_t access_unit, view_t t35) {
     if (!is_profile_a(t35)) {
       return std::nullopt;
     }
@@ -320,18 +342,14 @@ namespace video::hdr10plus {
     if (!insertion) {
       return std::nullopt;
     }
-    bytes_t result;
-    const auto prefix = access_unit.first(*insertion);
-    const auto suffix = access_unit.subspan(*insertion);
-    result.reserve(access_unit.size() + t35.size() + 12);
-    result.insert(result.end(), prefix.begin(), prefix.end());
+    bytes_t payload;
+    payload.reserve(t35.size() + 12);
     // AOMedia HDR10+ AV1 Metadata Handling Specification, sections 2.1 and 2.2.2.
-    result.push_back((obu_metadata << 3) | 0x02);
-    write_leb128(result, 1 + t35.size() + 1);
-    result.push_back(metadata_itut_t35);
-    result.insert(result.end(), t35.begin(), t35.end());
-    result.push_back(0x80);  // AV1 trailing_bits.
-    result.insert(result.end(), suffix.begin(), suffix.end());
-    return result;
+    payload.push_back((obu_metadata << 3) | 0x02);
+    write_leb128(payload, 1 + t35.size() + 1);
+    payload.push_back(metadata_itut_t35);
+    payload.insert(payload.end(), t35.begin(), t35.end());
+    payload.push_back(0x80);  // AV1 trailing_bits.
+    return splice_t {*insertion, std::move(payload)};
   }
 }  // namespace video::hdr10plus
