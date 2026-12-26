@@ -1866,6 +1866,7 @@ namespace stream {
 
     server->map(packetTypes[IDX_REQUEST_IDR_FRAME], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_REQUEST_IDR_FRAME]"sv;
+      BOOST_LOG(info) << "TEST288 the client asked for a key frame"sv;
       note_recovery_after_silence(*session, "a key frame"sv);
 
       session->video.idr_events->raise(true);
@@ -2389,6 +2390,33 @@ namespace stream {
 
     auto ratecontrol_next_frame_start = std::chrono::steady_clock::now();
 
+    // TEST288: what the stream did, every five seconds.
+    struct {
+      std::vector<double> ready, sent;
+      int repeats = 0, key_frames = 0;
+      std::size_t largest_key_frame = 0;
+      std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    } test288;
+    auto report_test288 = [&](int bitrate_kbps, int fec_percentage) {
+      const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - test288.since).count();
+      if (seconds < 5) {
+        return;
+      }
+      auto at = [](std::vector<double> &v, double share) {
+        if (v.empty()) {
+          return 0.0;
+        }
+        std::ranges::sort(v);
+        return v[std::min(v.size() - 1, static_cast<std::size_t>(share * static_cast<double>(v.size())))];
+      };
+      BOOST_LOG(info) << "TEST288 "sv << static_cast<int>(seconds) << " s: new "sv << test288.ready.size() << ", repeats "sv << test288.repeats
+                      << ", ready ms "sv << at(test288.ready, 0.5) << '/' << at(test288.ready, 0.95) << '/' << at(test288.ready, 1)
+                      << ", sent ms "sv << at(test288.sent, 0.5) << '/' << at(test288.sent, 0.95) << '/' << at(test288.sent, 1)
+                      << ", key frames "sv << test288.key_frames << " largest "sv << test288.largest_key_frame / 1000 << " kB, encoder "sv
+                      << bitrate_kbps << " kbps, FEC "sv << fec_percentage << '%';
+      test288 = {};
+    };
+
     // Pipeline latency last measured on a genuine capture, in 0.1 ms wire units.
     // Re-encoded frames (static-screen re-encodes, forced IDRs with no new image)
     // carry no capture timestamp of their own. Reporting them as 0 latency makes
@@ -2506,6 +2534,17 @@ namespace stream {
         frame_processing_latency_logger.collect_and_log(*last_pipeline_latency / 10.);
       } else {
         frame_header.frame_processing_latency = 0;
+      }
+
+      // TEST288: capture to packet, before this thread splits and sends it.
+      if (packet->frame_timestamp) {
+        test288.ready.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - *packet->frame_timestamp).count());
+      } else {
+        test288.repeats++;
+      }
+      if (packet->is_idr()) {
+        test288.key_frames++;
+        test288.largest_key_frame = std::max(test288.largest_key_frame, payload.size());
       }
 
       auto fecPercentage = config::stream.fec_percentage;
@@ -2835,6 +2874,10 @@ namespace stream {
         });
 
         session->video.lowseq = lowseq;
+        if (packet->frame_timestamp) {
+          test288.sent.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - *packet->frame_timestamp).count());
+        }
+        report_test288(session->bitrate.applied_kbps.load(std::memory_order_acquire), fecPercentage);
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Broadcast video failed "sv << e.what();
         std::this_thread::sleep_for(100ms);

@@ -3071,6 +3071,21 @@ namespace video {
 
     encoder_run_t run;
 
+    // TEST288: pictures sent before this encoder has seen a captured one.
+    int blank_pictures = 0;
+    std::chrono::steady_clock::time_point blank_since;
+    auto report_blank = [&](const char *until) {
+      if (blank_pictures > 0) {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - blank_since).count();
+        BOOST_LOG(info) << "TEST288 blank picture sent "sv << blank_pictures << " times over "sv << ms << " ms after the encoder opened at "sv
+                        << config.bitrate << " kbps, until "sv << until;
+        blank_pictures = -1;
+      }
+    };
+    auto blank_guard = util::fail_guard([&]() {
+      report_blank("the encoder closed");
+    });
+
     if (config.input_only) {
       BOOST_LOG(info) << "Input only session, video will not be captured."sv;
 
@@ -3180,6 +3195,8 @@ namespace video {
           } else {
             picture = encoder_run_t::picture_e::captured;
             frame_timestamp = frame->captured;
+            report_blank("a captured picture came");
+            blank_pictures = -1;
           }
         } else if (limiter.holding()) {
           continue;
@@ -3191,6 +3208,9 @@ namespace video {
         return run.worked_for();
       }
       run.encoded(picture);
+      if (blank_pictures >= 0 && blank_pictures++ == 0) {
+        blank_since = std::chrono::steady_clock::now();
+      }
 
       // Adaptive bitrate: how long the restart left the client without a
       // picture. The broadcast thread reports the size of the keyframe.
