@@ -37,6 +37,23 @@ TEST_F(LifetimeTest, FailureIsNotReportedAsACleanExit) {
   EXPECT_EQ(lifetime::desired_exit_code.load(), 1);
 }
 
+TEST_F(LifetimeTest, UnavailablePortIsAFailure) {
+  lifetime::mark_port_unavailable();
+  EXPECT_EQ(lifetime::desired_exit_code.load(), 1);
+}
+
+TEST_F(LifetimeTest, StartLimitHintNamesTheServiceThatRuns) {
+  // Packages install the unit as hermes.service or as sunshine.service
+  for (const std::string unit : {"hermes.service", "sunshine.service"}) {
+    const auto hint = lifetime::start_limit_hint(unit);
+    EXPECT_NE(hint.find("systemctl --user reset-failed " + unit + "; systemctl --user start " + unit), std::string::npos) << hint;
+  }
+}
+
+TEST_F(LifetimeTest, NoStartLimitHintOutsideAService) {
+  EXPECT_EQ(lifetime::start_limit_hint(""), "");
+}
+
 TEST_F(LifetimeTest, FailureKeepsAnExitCodeThatWasAlreadyChosen) {
   lifetime::desired_exit_code = 7;
   lifetime::mark_failed();

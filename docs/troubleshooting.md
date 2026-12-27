@@ -127,6 +127,18 @@ resort suggestion.
 
 ## Linux
 
+### The service does not start again after a port conflict
+Hermes, Apollo and Sunshine use the same ports, so only one of them can run at a time. When another one is already
+running, the Hermes service fails to start. systemd tries again a few times and then gives up. For some minutes after
+that it also refuses a start by hand. The journal then says `Start request repeated too quickly`.
+
+Stop the other host, then clear the failed starts and start Hermes:
+
+```bash
+systemctl --user reset-failed hermes
+systemctl --user start hermes
+```
+
 ### Hardware Encoding fails
 Due to legal concerns, Mesa has disabled hardware decoding and encoding by default.
 

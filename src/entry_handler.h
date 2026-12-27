@@ -6,6 +6,7 @@
 
 // standard includes
 #include <atomic>
+#include <string>
 #include <string_view>
 
 // local includes
@@ -75,6 +76,20 @@ namespace lifetime {
    * Call it before raising the shutdown event for a fatal error. It does not start the shutdown itself.
    */
   void mark_failed();
+
+  /**
+   * @brief How to start the service again once systemd has given up on it.
+   * Failed starts count against the unit's start limit, and while that is used up systemd
+   * also refuses a start by hand.
+   * @param unit The systemd user service Hermes runs as, empty when it is not running as one.
+   * @return The text to log, empty when there is no service.
+   */
+  std::string start_limit_hint(std::string_view unit);
+
+  /**
+   * @brief mark_failed() for a port that could not be opened. Also logs start_limit_hint().
+   */
+  void mark_port_unavailable();
 
   /**
    * @brief Breaks into the debugger or terminates Sunshine if no debugger is attached.

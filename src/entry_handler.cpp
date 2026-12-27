@@ -17,6 +17,9 @@
 #include "logging.h"
 #include "network.h"
 #include "platform/common.h"
+#ifdef __linux__
+  #include "platform/linux/misc.h"
+#endif
 
 using namespace std::literals;
 
@@ -74,6 +77,26 @@ namespace lifetime {
     // systemd only restarts Hermes on failure, so a fatal error must not exit with 0
     int zero = 0;
     desired_exit_code.compare_exchange_strong(zero, 1);
+  }
+
+  std::string start_limit_hint(std::string_view unit) {
+    if (unit.empty()) {
+      return {};
+    }
+    return std::format(
+      "systemd starts Hermes again by itself, but gives up after a few failed starts and then also refuses a start by hand. "
+      "Stop the other program that uses the port, then run: systemctl --user reset-failed {0}; systemctl --user start {0}",
+      unit
+    );
+  }
+
+  void mark_port_unavailable() {
+    mark_failed();
+#ifdef __linux__
+    if (const auto hint = start_limit_hint(platf::own_user_service_unit()); !hint.empty()) {
+      BOOST_LOG(fatal) << hint;
+    }
+#endif
   }
 
   void debug_trap() {
