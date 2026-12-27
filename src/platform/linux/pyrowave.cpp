@@ -26,6 +26,7 @@ extern "C" {
 #include "gpu_kind.h"
 #include "graphics.h"
 #include "pyrowave.h"
+#include "pyrowave_capture.h"
 #include "pyrowave_fence.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -574,9 +575,8 @@ namespace pyrowave {
   };
 
   namespace {
-    file_t open_adapter() {
-      const auto *render_device = config::video.adapter_name.empty() ? "/dev/dri/renderD128" : config::video.adapter_name.c_str();
-      file_t file = ::open(render_device, O_RDWR | O_CLOEXEC);
+    file_t open_gpu(const std::string &render_device) {
+      file_t file = ::open(render_device.c_str(), O_RDWR | O_CLOEXEC);
       if (file.el < 0) {
         BOOST_LOG(error) << "[PyroWave] Could not open "sv << render_device << ": "sv << std::strerror(errno);
       }
@@ -592,11 +592,15 @@ namespace pyrowave {
     return device;
   }
 
-  std::unique_ptr<gpu_encode_device_t> make_gpu_encode_device(int width, int height, int offset_x, int offset_y) {
-    file_t file = open_adapter();
+  std::unique_ptr<gpu_encode_device_t> make_gpu_encode_device(int width, int height, const std::string &capture_node, int offset_x, int offset_y) {
+    const auto &adapter = config::video.adapter_name;
+    const bool search = capture_node.empty() && adapter.empty();
+    const auto node = import_gpu(capture_node, adapter, search ? platf::gpus_cards_first() : std::vector<platf::gpu_node_t> {});
+    file_t file = open_gpu(node);
     if (file.el < 0) {
       return nullptr;
     }
+    BOOST_LOG(info) << "[PyroWave] Converting and encoding on "sv << node << '.';
     return make_gpu_encode_device(width, height, std::move(file), offset_x, offset_y);
   }
 
@@ -613,7 +617,7 @@ namespace pyrowave {
 
   std::unique_ptr<platf::avcodec_encode_device_t> make_ram_encode_device(int width, int height, std::uint32_t fourcc) {
     if (!config::video.adapter_name.empty()) {
-      return make_ram_encode_device(width, height, open_adapter(), fourcc);
+      return make_ram_encode_device(width, height, open_gpu(config::video.adapter_name), fourcc);
     }
     // The frame is in system memory, so every GPU takes it with one upload.
     for (const auto &gpu : platf::gpus_cards_first()) {

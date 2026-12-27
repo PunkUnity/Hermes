@@ -9,6 +9,7 @@
 #include "misc.h"
 #include "pipewire_session.h"
 #include "pyrowave.h"
+#include "pyrowave_capture.h"
 #include "src/video.h"
 #include "vaapi.h"
 #include "vulkan_rgb_input.h"
@@ -218,9 +219,7 @@ namespace platf {
 
 #ifdef HAVE_PYROWAVE
       std::unique_ptr<avcodec_encode_device_t> make_pyrowave_encode_device() override {
-        // Only Vulkan captures into GPU buffers here. 8-bit streams keep the
-        // conversion they always had; there is none for 10 bits on the CPU.
-        if (!ten_bit_pyrowave || memory_type == mem_type_e::vulkan) {
+        if (!pyrowave::uploads_private_kwin(memory_type, ten_bit_pyrowave)) {
           return nullptr;
         }
         return pyrowave::make_ram_encode_device(width, height);

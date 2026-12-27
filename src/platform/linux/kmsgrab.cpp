@@ -39,6 +39,7 @@
 #include "kms_plane.h"
 #include "misc.h"
 #include "pyrowave.h"
+#include "pyrowave_capture.h"
 #include "src/config.h"
 #include "src/display_refusal.h"
 #include "src/logging.h"
@@ -2929,7 +2930,7 @@ namespace platf {
           return -1;
         }
         // NVENC's converter and PyroWave's on the GPU turn PQ into SDR for such a client.
-        if (source_color.pq() && !config.accepts_hdr() && !config.encoder_probe && mem_type != mem_type_e::cuda) {
+        if (source_color.pq() && !config.accepts_hdr() && !config.encoder_probe && mem_type != mem_type_e::cuda && mem_type != mem_type_e::system) {
           return refuse_display(refusal, "Hermes-KMS output is HDR but the client requested SDR. Disable HDR on this KDE output or enable HDR in the client.");
         }
         if (source_color.known() && source_color.colorspace == VDISPLAY::hermes_kms::colorspace_bt2020_rgb && !source_color.pq()) {
@@ -3035,6 +3036,10 @@ namespace platf {
           return va::make_avcodec_encode_device(width, height, false);
         }
 #endif
+        // PyroWave falls back to this CPU conversion, which cannot read PQ.
+        if (source_color.pq() && !probe_only) {
+          return nullptr;
+        }
         return std::make_unique<avcodec_encode_device_t>();
       }
 
@@ -3307,7 +3312,10 @@ namespace platf {
     // desktop. Use the dedicated capture path and never fall back to a KMS
     // card, which would stream a physical monitor.
     if (hermes_kms_display) {
-      if (hwdevice_type != mem_type_e::vulkan && hwdevice_type != mem_type_e::vaapi && hwdevice_type != mem_type_e::cuda) {
+      const char *force_cpu_copy = std::getenv("HERMES_KMS_FORCE_CPU_COPY");
+      const bool forced_cpu_copy = force_cpu_copy && !std::strcmp(force_cpu_copy, "1");
+      const auto route = pyrowave::hermes_route(hwdevice_type, config.videoFormat == ::video::PYROWAVE_VIDEO_FORMAT, forced_cpu_copy);
+      if (route == pyrowave::hermes_route_e::refused) {
         BOOST_LOG(error) << "Hermes-KMS capture requires Vulkan Video, VA-API or NVENC; "sv
                          << "the selected encoder is not supported."sv;
         return nullptr;
@@ -3321,12 +3329,10 @@ namespace platf {
       // HERMES_KMS_FORCE_CPU_COPY=1 sends VAAPI sessions down the CPU copy as
       // well, so the path NVIDIA users depend on can be exercised and
       // measured on hardware that does not need it.
-      const char *force_cpu_copy = std::getenv("HERMES_KMS_FORCE_CPU_COPY");
-      const bool forced_cpu_copy = force_cpu_copy && !std::strcmp(force_cpu_copy, "1");
       if (forced_cpu_copy && hwdevice_type == mem_type_e::vaapi) {
         BOOST_LOG(warning) << "HERMES_KMS_FORCE_CPU_COPY=1: using the CPU-copy capture path instead of zero-copy."sv;
       }
-      if (hwdevice_type == mem_type_e::cuda || (hwdevice_type == mem_type_e::vaapi && forced_cpu_copy)) {
+      if (route == pyrowave::hermes_route_e::cpu_copy) {
         auto disp = std::make_shared<kms::display_hermes_ram_t>(hwdevice_type);
         if (!disp->init(display_name, config, refusal)) {
           return disp;

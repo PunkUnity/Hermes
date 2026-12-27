@@ -139,8 +139,17 @@ namespace wl {
       // unread and unlistened discards them, and the monitor size stays 0x0.
       // An ICC session names its own device (dmabuf_device), which is the more
       // precise answer, so only screencopy asks the default feedback.
-      if (!use_icc) {
-        dmabuf.set_render_node(wl::compositor_render_node(display, interface.dmabuf_interface));
+      // PyroWave has to encode on that same GPU and is set up before the
+      // session exists, so it asks here as well.
+      const bool pyrowave = hwdevice_type != platf::mem_type_e::system && config.videoFormat == video::PYROWAVE_VIDEO_FORMAT;
+      if (!use_icc || pyrowave) {
+        auto node = wl::compositor_render_node(display, interface.dmabuf_interface);
+        // An ICC session may still name a GPU when the feedback does not.
+        const bool settled = !use_icc || !node.empty();
+        dmabuf.set_render_node(std::move(node));
+        if (pyrowave && settled) {
+          capture_node = dmabuf.capture_node();
+        }
       }
 
       auto monitor = interface.monitors[0].get();
@@ -308,6 +317,8 @@ namespace wl {
 
     wl_output *output;
     bool use_icc {false};
+    /// Where the capture buffers come from. Set for PyroWave only; empty when unknown.
+    std::string capture_node;
   };
 
   class wlr_ram_t: public wlr_t {
@@ -539,7 +550,7 @@ namespace wl {
 
 #ifdef HAVE_PYROWAVE
     std::unique_ptr<platf::avcodec_encode_device_t> make_pyrowave_encode_device() override {
-      return pyrowave::make_gpu_encode_device(width, height, 0, 0);
+      return pyrowave::make_gpu_encode_device(width, height, capture_node, 0, 0);
     }
 #endif
 

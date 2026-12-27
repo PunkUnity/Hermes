@@ -912,6 +912,18 @@ namespace wl {
     render_node = std::move(node);
   }
 
+  std::string dmabuf_t::capture_node() {
+    if (!init_gbm()) {
+      return {};
+    }
+    std::string path;
+    if (char *name = drmGetDeviceNameFromFd2(drm_fd)) {
+      path = name;
+      free(name);
+    }
+    return path;
+  }
+
   /**
    * @brief Pick the render node the capture buffers will be allocated on.
    *

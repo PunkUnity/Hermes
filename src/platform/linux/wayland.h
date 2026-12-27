@@ -68,6 +68,12 @@ namespace wl {
      * allocates there. See compositor_render_node().
      */
     void set_render_node(std::string node);
+    /**
+     * @brief The render node the capture buffers come from, for an encoder that
+     * imports them. Settles it, so set_render_node() has no effect afterwards.
+     * @return Its path, or an empty string when no GPU can allocate them.
+     */
+    std::string capture_node();
     static void buffer_params_created(void *data, struct zwp_linux_buffer_params_v1 *params, struct wl_buffer *wl_buffer);
     static void buffer_params_failed(void *data, struct zwp_linux_buffer_params_v1 *params);
 

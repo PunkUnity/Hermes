@@ -75,8 +75,11 @@ namespace pyrowave {
    */
   std::unique_ptr<gpu_encode_device_t> make_gpu_encode_device(int width, int height, file_t &&render_device, int offset_x, int offset_y);
 
-  /** As above, on the render node the configured adapter names (or the first one). */
-  std::unique_ptr<gpu_encode_device_t> make_gpu_encode_device(int width, int height, int offset_x, int offset_y);
+  /**
+   * As above, on the render node @p capture_node. When it is empty, on the
+   * configured adapter, or else on the first GPU, graphics cards first.
+   */
+  std::unique_ptr<gpu_encode_device_t> make_gpu_encode_device(int width, int height, const std::string &capture_node, int offset_x, int offset_y);
 
   /**
    * @brief Make a device for a capture that delivers frames in system memory.
