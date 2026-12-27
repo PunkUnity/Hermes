@@ -684,6 +684,13 @@ namespace platf {
           return nullptr;
         }
 
+        // PipeWire names no default until its session manager is back. Opening a
+        // recording before that takes 30 seconds to fail and holds up the end of
+        // the session.
+        if (reconnected && get_default_sink_name() == "@DEFAULT_SINK@"sv) {
+          return nullptr;
+        }
+
         // Sink choice priority:
         // 1. Config sink
         // 2. Last sink swapped to (Usually virtual in this case)

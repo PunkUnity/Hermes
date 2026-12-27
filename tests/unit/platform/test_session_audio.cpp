@@ -512,6 +512,31 @@ namespace {
     EXPECT_TRUE(record_host(*control));
   }
 
+  TEST_F(SessionAudioLiveTest, ARestartWithoutASessionManagerDoesNotHoldUpTheStream) {
+    auto host = start_host();
+    ASSERT_TRUE(host);
+    auto control = host_control(*host);
+    ASSERT_TRUE(control);
+    ASSERT_TRUE(control->sink_info());
+    ASSERT_TRUE(record_host(*control));
+    host.reset();
+    host = start_host();
+    ASSERT_TRUE(host);
+    for (const auto &client : query(*host, "list", "clients")) {
+      const auto &props = client.at("properties");
+      if (props.value("application.process.binary", "") == "wireplumber") {
+        kill(std::stoi(props.at("application.process.id").get<std::string>()), SIGKILL);
+      }
+    }
+    for (int i = 0; i < 100 && query(*host, "info").at("default_sink_name") != "@DEFAULT_SINK@"; ++i) {
+      std::this_thread::sleep_for(20ms);
+    }
+    ASSERT_EQ(query(*host, "info").at("default_sink_name"), "@DEFAULT_SINK@");
+    const auto asked = std::chrono::steady_clock::now();
+    EXPECT_FALSE(record_host(*control));
+    EXPECT_LT(std::chrono::steady_clock::now() - asked, 5s);
+  }
+
   TEST_F(SessionAudioLiveTest, ARequestEndsWhenTheServerDiesBeforeItAnswers) {
     auto host = start_host();
     ASSERT_TRUE(host);
