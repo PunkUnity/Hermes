@@ -173,7 +173,8 @@ if ! running $part; then
 
   after=(-p RuntimeMaxSec=3h)
   [ -x /usr/bin/hermes-monitor-recovery ] && after+=(-p "ExecStopPost=-/usr/bin/hermes-monitor-recovery")
-  systemctl --user is-active -q hermes && after+=(-p "ExecStopPost=/usr/bin/systemctl --user --no-block start hermes")
+  # It waits 5 seconds before it starts, and counts as "activating" until then.
+  [[ $(systemctl --user show -P ActiveState hermes) =~ ^(active|activating|reloading)$ ]] && after+=(-p "ExecStopPost=/usr/bin/systemctl --user --no-block start hermes")
   rm -f "$results"; : > "$progress"; start $part "$progress" "${after[@]}"
 fi
 
