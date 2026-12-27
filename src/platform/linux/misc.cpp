@@ -1506,7 +1506,8 @@ std::string get_local_ip_for_gateway() {
           dscp = 40;
           break;
         case qos_data_type_e::audio:
-          dscp = 48;
+          // Test build: like video with HERMES_TEST_NEW.
+          dscp = std::getenv("HERMES_TEST_NEW") ? 40 : 48;
           break;
         default:
           BOOST_LOG(error) << "Unknown traffic type: "sv << (int) data_type;
@@ -1532,7 +1533,8 @@ std::string get_local_ip_for_gateway() {
     // reset SO_PRIORITY back to 0.
     //
     // 6 is the highest priority that can be used without SYS_CAP_ADMIN.
-    int priority = data_type == qos_data_type_e::audio ? 6 : 5;
+    int priority = data_type == qos_data_type_e::audio && !std::getenv("HERMES_TEST_NEW") ? 6 : 5;
+    BOOST_LOG(info) << "TESTAB "sv << (data_type == qos_data_type_e::audio ? "sound"sv : "video"sv) << " priority "sv << priority << (dscp_tagging ? " with DSCP"sv : " without DSCP"sv);
     if (setsockopt(sockfd, SOL_SOCKET, SO_PRIORITY, &priority, sizeof(priority)) == 0) {
       // Reset SO_PRIORITY to 0 when QoS is disabled
       reset_options.emplace_back(std::make_tuple(SOL_SOCKET, SO_PRIORITY, 0));

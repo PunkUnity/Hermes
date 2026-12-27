@@ -6844,8 +6844,22 @@ namespace VDISPLAY {
     // New displays, shutdown and max_pending don't signal a descriptor.
     constexpr auto max_wait = std::chrono::milliseconds {5};
     std::vector<pollfd> waiting;
+    const bool test_new = std::getenv("HERMES_TEST_NEW");
+    std::vector<double> test_gaps;
+    std::chrono::steady_clock::time_point test_last_grab {}, test_report = std::chrono::steady_clock::now();
 
     while (evdi_events_running) {
+      if (const auto test_now = std::chrono::steady_clock::now(); test_now - test_report >= std::chrono::seconds {5}) {
+        if (!test_gaps.empty()) {
+          std::ranges::sort(test_gaps);
+          const auto at = [&](double part) {
+            return test_gaps[static_cast<std::size_t>(part * (test_gaps.size() - 1))];
+          };
+          BOOST_LOG(info) << "TESTAB evdi "sv << (test_new ? "new"sv : "old"sv) << " grabs "sv << test_gaps.size() << " gap ms "sv << at(0.05) << '/' << at(0.5) << '/' << at(0.95) << '/' << at(1);
+        }
+        test_gaps.clear();
+        test_report = test_now;
+      }
       std::chrono::steady_clock::time_point wake_at;
       waiting.clear();
       {
@@ -6897,6 +6911,11 @@ namespace VDISPLAY {
           evdi.grab_pixels(display.handle, rects, &rect_count);
           display.evdi_buffer->end_write();
           display.evdi_buffer->mark_updated();
+          const auto test_grab = std::chrono::steady_clock::now();
+          if (test_last_grab.time_since_epoch().count()) {
+            test_gaps.push_back(std::chrono::duration<double, std::milli> {test_grab - test_last_grab}.count());
+          }
+          test_last_grab = test_grab;
           if (!evdi.request_update(display.handle, display.evdi_buffer_id)) {
             pending_since[display.handle] = now;
           }
@@ -6922,7 +6941,12 @@ namespace VDISPLAY {
       // The mutex is free here, so a display can be removed and its descriptor
       // number reused meanwhile. That only wakes the pump early: every pass
       // looks at the displays again and trusts nothing from this wait.
-      wait_for_evdi_event(waiting, wake_at);
+      // Test build: the old wait without HERMES_TEST_NEW.
+      if (test_new) {
+        wait_for_evdi_event(waiting, wake_at);
+      } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds {1});
+      }
     }
   }
 
