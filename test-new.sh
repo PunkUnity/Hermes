@@ -38,8 +38,11 @@ answers() { curl -m 1 -fsS --noproxy '*' "http://127.0.0.1:$port/serverinfo" >/d
 test_pid=
 end_test() { [ -n "$test_pid" ] && { kill "$test_pid" 2>/dev/null; wait "$test_pid" 2>/dev/null; }; test_pid=; }
 
-# All of them use the EVDI virtual display. If it doesn't start, the monitor.
-virtual=yes
+# All of them use a virtual display: EVDI if this PC has it, because the display
+# change is for that one, else the one from your settings. If it doesn't start,
+# they use the monitor.
+virtual=yes backend=()
+modinfo evdi >/dev/null 2>&1 && ldconfig -p | grep -q libevdi && backend=(virtual_display_backend=evdi)
 beep() { # One short tone a second, until stopped.
   perl -e '$r=48000; $d=pack("v*",map{my$t=$_/$r; $t<.12?(int(6000*sin(6.2832*660*$t))&65535):0} 0..$r-1); print "RIFF".pack("V",36+length$d)."WAVEfmt ".pack("VvvVVvv",16,1,1,$r,2*$r,2,16)."data".pack("V",length$d).$d' > "$here/beep.wav"
   while :; do pw-play "$here/beep.wav" 2>/dev/null || sleep 1; done
@@ -48,7 +51,7 @@ sound_service() { for s in pipewire-pulse pulseaudio; do systemctl --user is-act
 round() { # number, name, what to do, shortest time in seconds, new or old
   local n=$1 name=$2 todo=$3 shortest=$4 log=$here/round-$1.log start seconds args beeper="" service vars=(); [ "$5" = new ] && vars=(HERMES_TEST_NEW=1)
   while :; do
-    rm -f "$log"; args=(virtual_display_backend=evdi); [ $virtual = yes ] && args+=(headless_mode=enabled)
+    rm -f "$log"; args=("${backend[@]}"); [ $virtual = yes ] && args+=(headless_mode=enabled)
     env "${vars[@]}" "$bin" min_log_level=info "log_path=$log" system_tray=disabled "${args[@]}" > "$here/round-$n.out" 2>&1 & test_pid=$!
     for _ in {1..120}; do answers && break; kill -0 $test_pid 2>/dev/null || break; sleep .5; done
     answers || { tail -20 "$here/round-$n.out"; die "The test version did not start. Send me the lines above."; }
@@ -115,8 +118,10 @@ streams() {
   3. Disconnect after about a minute." 45 new
   { echo; echo "RESULT"
     [ $virtual = yes ] && echo "Screen: virtual display" || echo "Screen: monitor"
-    echo "Time between pictures (5 % / usual / 95 %), today: $(pictures 1)"
-    echo "Time between pictures (5 % / usual / 95 %), new:   $(pictures 2)"
+    if grep -q 'TESTAB evdi' "$here"/round-[12].log; then
+      echo "Time between pictures (5 % / usual / 95 %), today: $(pictures 1)"
+      echo "Time between pictures (5 % / usual / 95 %), new:   $(pictures 2)"
+    else echo "Display change: not used here, it is only for EVDI displays."; fi
     echo "Sound: did the tone come back in stream 3? Only you can tell."
   } | tee -a "$results"
 }
