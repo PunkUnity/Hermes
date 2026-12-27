@@ -46,7 +46,7 @@ beep() { # One short tone a second, until stopped.
 }
 sound_service() { for s in pipewire-pulse pulseaudio; do systemctl --user is-active -q $s && { echo $s; return; }; done; }
 round() { # number, name, what to do, shortest time in seconds, new or old
-  local n=$1 name=$2 todo=$3 shortest=$4 log=$here/round-$1.log start seconds args beeper= service vars=(); [ "$5" = new ] && vars=(HERMES_TEST_NEW=1)
+  local n=$1 name=$2 todo=$3 shortest=$4 log=$here/round-$1.log start seconds args beeper="" service vars=(); [ "$5" = new ] && vars=(HERMES_TEST_NEW=1)
   while :; do
     rm -f "$log"; args=(virtual_display_backend=evdi); [ $virtual = yes ] && args+=(headless_mode=enabled)
     env "${vars[@]}" "$bin" min_log_level=info "log_path=$log" system_tray=disabled "${args[@]}" > "$here/round-$n.out" 2>&1 & test_pid=$!
