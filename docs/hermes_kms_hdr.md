@@ -62,9 +62,9 @@ on the GPU tone-map each frame to BT.709 SDR as they convert it, so an HDR and a
 can share one display. The brightest light the output reports becomes SDR white,
 with 203 cd/m² (BT.2408) as the reference.
 
-PyroWave on an NVIDIA host cannot do this when it has to convert on the CPU: a
-stream for an SDR client then fails with a message.
-Disable HDR on that virtual output or enable HDR in the client.
+On hosts that encode with NVENC or Vulkan Video, PyroWave converts on the CPU when no GPU
+can do it, and then reads 8-bit SDR only. A stream of an HDR or 10-bit output fails with a
+message in that case: turn HDR or 10-bit off for that output, or use another codec.
 BT.2020 SDR input is also rejected until its matching conversion is supported.
 The new CUDA upload converter supports NV12 and P010, not YUV 4:4:4.
 

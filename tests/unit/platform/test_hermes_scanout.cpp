@@ -206,4 +206,24 @@ namespace {
     EXPECT_EQ(capture_time(driver_time(1h - 100ms - 1ns), NOW), NOW);  // An old picture.
     EXPECT_EQ(capture_time(1, NOW), NOW);
   }
+
+  using platf::mem_type_e;
+
+  TEST(HermesCaptureRoute, PyrowaveTakesACopyWhenTheHostEncodesWithVulkan) {
+    EXPECT_EQ(capture_route(mem_type_e::system, true, false), capture_route_e::cpu_copy);
+  }
+
+  TEST(HermesCaptureRoute, OtherCodecsCannotUseSystemMemory) {
+    EXPECT_EQ(capture_route(mem_type_e::system, false, false), capture_route_e::refused);
+    EXPECT_EQ(capture_route(mem_type_e::unknown, true, false), capture_route_e::refused);
+  }
+
+  TEST(HermesCaptureRoute, HardwareEncodersKeepTheirRoutes) {
+    for (const bool pyrowave : {false, true}) {
+      EXPECT_EQ(capture_route(mem_type_e::cuda, pyrowave, false), capture_route_e::cpu_copy);
+      EXPECT_EQ(capture_route(mem_type_e::vaapi, pyrowave, false), capture_route_e::zero_copy);
+      EXPECT_EQ(capture_route(mem_type_e::vaapi, pyrowave, true), capture_route_e::cpu_copy);
+      EXPECT_EQ(capture_route(mem_type_e::vulkan, pyrowave, false), capture_route_e::zero_copy);
+    }
+  }
 }  // namespace

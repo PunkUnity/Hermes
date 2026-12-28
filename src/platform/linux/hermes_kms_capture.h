@@ -10,7 +10,42 @@
 #include <cstdint>
 #include <limits>
 
+// local includes
+#include "src/platform/common.h"
+
 namespace VDISPLAY::hermes_kms {
+
+  enum class capture_route_e {
+    refused,  ///< No capture suits the encoder.
+    cpu_copy,  ///< Frames are copied to memory the CPU can read.
+    zero_copy,  ///< Frames stay in the buffers of the display.
+  };
+
+  /**
+   * @brief How a Hermes-KMS display is captured.
+   * @param memory Where the encoder wants its frames.
+   * @param force_cpu_copy Copy for VA-API too, for tests.
+   * @details NVENC needs the copy: NVIDIA's EGL import of these system-memory
+   * DMA-BUFs reads the wrong pages beyond the first ones (diagonal-stripe
+   * corruption). PyroWave asks for system memory when the host encodes with
+   * Vulkan Video, and uploads the copy to a GPU. No other codec can use system
+   * memory here, so a host without a hardware encoder still fails the launch
+   * checks, which don't use PyroWave.
+   */
+  constexpr capture_route_e capture_route(platf::mem_type_e memory, bool pyrowave, bool force_cpu_copy) {
+    switch (memory) {
+      case platf::mem_type_e::cuda:
+        return capture_route_e::cpu_copy;
+      case platf::mem_type_e::vaapi:
+        return force_cpu_copy ? capture_route_e::cpu_copy : capture_route_e::zero_copy;
+      case platf::mem_type_e::vulkan:
+        return capture_route_e::zero_copy;
+      case platf::mem_type_e::system:
+        return pyrowave ? capture_route_e::cpu_copy : capture_route_e::refused;
+      default:
+        return capture_route_e::refused;
+    }
+  }
 
   constexpr uint64_t status_output_enabled = 1ULL << 0;
   constexpr uint64_t status_connected = 1ULL << 1;

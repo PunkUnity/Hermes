@@ -2937,7 +2937,7 @@ Vulkan device is available.
 
 On Linux the captured image is converted to YCbCr with OpenGL and the encoder reads the result through
 Vulkan. On a host that encodes with VAAPI (AMD and Intel) the capture's GPU buffers are used in place,
-without a copy through system memory. On a host that encodes with NVENC, Hermes-KMS virtual displays are
+without a copy through system memory. On a host that encodes with NVENC or Vulkan Video, Hermes-KMS virtual displays are
 captured with a CPU copy and uploaded to the GPU for the conversion. If the GPU cannot share buffers
 between OpenGL and Vulkan, a capture into system memory is converted on the CPU instead, which costs
 several milliseconds per frame and more than a 4K frame at 60 fps allows.

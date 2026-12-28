@@ -83,7 +83,7 @@ namespace pyrowave {
    *
    * The frame is uploaded and converted on the GPU, which costs a fraction of
    * a CPU conversion; this is how Hermes-KMS displays reach PyroWave on
-   * NVIDIA, where they are captured with a CPU copy. When the GPU cannot be
+   * hosts that encode with NVENC or Vulkan Video. When the GPU cannot be
    * used this way the result converts on the CPU instead, so a capture into
    * system memory always has a path to the encoder.
    *
