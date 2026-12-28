@@ -85,6 +85,18 @@ run `scripts/bump-version.sh <major|minor|patch>` — it moves everything under
   not understand its command line, so systemd tries again.
 - Clients can resume a TLS session on hosts with OpenSSL 3 instead of losing the
   connection.
+- On Hyprland, a new virtual output no longer lands on top of another client's or
+  resets it to 1080p. With Wayland capture, the pointer stays right when another
+  client's output appears or goes away. By @aarontanx
+  ([#350](https://github.com/Open-Pantheon/Hermes/pull/350)).
+- On Wayland, a stream stays on its monitor when another one is unplugged.
+- With `double_refreshrate`, clients above 120 Hz no longer fail to start on a
+  Hermes-KMS display. The refresh rate is doubled only up to the driver's limit.
+- Hermes warns when Plasma's colour setting makes the stream of an HDR monitor
+  too dark, and names the setting to change.
+- PyroWave (experimental) starts on a detached desktop in 8-bit, and on a
+  Hermes-KMS display when the host encodes with Vulkan Video. Before, those
+  streams ended without a picture.
 - The install script goes on when an optional part cannot be downloaded or built,
   asks before it replaces Hermes with an older build, offers an update only when
   there is one, and says when Hermes still needs a restart.
