@@ -211,6 +211,33 @@ TEST_F(HestiaCapabilitiesTest, ReportsTheInstalledHermesVersion) {
   EXPECT_EQ(version.get<std::string>(), std::string {PROJECT_VERSION});
 }
 
+TEST_F(HestiaCapabilitiesTest, OffersEveryFrameRateItPrepares) {
+  // A list of six rates left out 144 Hz monitors and 50 Hz TVs: their clients
+  // prepared no session, and lost what only that sets, like Gamescope.
+  const auto limits = confighttp::hestia_capabilities_json()["limits"];
+  const auto offered = limits["supported_fps"].get<std::set<int>>();
+  const auto prepares = [](int fps) {
+    std::string error;
+    return confighttp::validate_hestia_session_prepare({
+      {"client", {{"name", "Hestia"}, {"version", "1"}, {"platform", "linux"}, {"display_width", 2560},
+                  {"display_height", 1440}, {"refresh_rate", 144}, {"hdr", false}}},
+      {"stream", {{"requested_width", 2560}, {"requested_height", 1440}, {"requested_fps", fps}, {"codec", "hevc"},
+                  {"bitrate_kbps", 50000}, {"hdr_mode", "sdr"}, {"scale_factor", 100}}},
+      {"virtual_display", {{"enabled", true}, {"backend", "auto"}, {"desktop_integration", "auto"},
+                           {"recover_physical_monitor", true}}},
+      {"app", {{"id", "1"}, {"launch_mode", "gamescope"}}},
+    }, error);
+  };
+  for (const int fps : {24, 30, 48, 50, 60, 75, 90, 100, 120, 144, 165, 240, 360, 540}) {
+    EXPECT_TRUE(offered.contains(fps)) << fps;
+    EXPECT_TRUE(prepares(fps)) << fps;
+  }
+  EXPECT_EQ(*offered.rbegin(), limits["max_fps"].get<int>());
+  EXPECT_TRUE(prepares(*offered.rbegin()));
+  EXPECT_FALSE(prepares(*offered.rbegin() + 1));
+  EXPECT_FALSE(prepares(0));
+}
+
 TEST(HestiaCapabilitiesSchema, IsValidatedByEveryKeywordItUses) {
   // Guards the guard: if the schema starts using a keyword the validator does
   // not implement, the document above would pass on a check that silently

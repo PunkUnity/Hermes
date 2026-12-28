@@ -35,6 +35,12 @@ namespace confighttp {
   nlohmann::json hestia_preflight_json();
 
   /**
+   * @brief Whether a Hestia client's session/prepare request can be honored.
+   * @param error Why not, for the client.
+   */
+  bool validate_hestia_session_prepare(const nlohmann::json &request, std::string &error);
+
+  /**
    * @brief The Hestia extension capabilities document.
    *
    * Exposed so the served document can be checked against the

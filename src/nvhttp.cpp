@@ -103,7 +103,7 @@ namespace nvhttp {
     }
   }  // namespace
 
-  nlohmann::json describe_applied_settings(const std::string &app_id, bool virtual_display, int scale_factor, bool hdr) {
+  nlohmann::json describe_applied_settings(const std::string &app_id, const crypto::named_cert_t &client, bool virtual_display, int scale_factor, bool hdr) {
     const auto apps = proc::proc.get_apps();
     const auto app = std::find_if(apps.begin(), apps.end(), [&](const proc::ctx_t &candidate) {
       return candidate.id == app_id;
@@ -148,6 +148,7 @@ namespace nvhttp {
         {"effective", hdr && app->hdr != "off" && !sdr_desktop},
         {"source", app->hdr == "off" ? "app_forced" : sdr_desktop ? "private_desktop" : "client"},
       }},
+      {"on_disconnect", proc::on_disconnect(*app, client)},
     };
   }
 
@@ -891,8 +892,10 @@ namespace nvhttp {
     }
     launch_session->launch_mode = "normal";
 
-    launch_session->client_do_cmds = named_cert_p->do_cmds;
-    launch_session->client_undo_cmds = named_cert_p->undo_cmds;
+    if (named_cert_p->allow_client_commands) {
+      launch_session->client_do_cmds = named_cert_p->do_cmds;
+      launch_session->client_undo_cmds = named_cert_p->undo_cmds;
+    }
 
     launch_session->input_only = input_only;
 
@@ -2051,18 +2054,10 @@ namespace nvhttp {
     launch_session->game_hdr_mapping = requested_app && requested_app->game_hdr_mapping;
     const auto hestia_prepare = !is_input_only ? take_hestia_session_prepare(named_cert_p->uuid) : std::nullopt;
     if (hestia_prepare) {
-      launch_session->width = hestia_prepare->width;
-      launch_session->height = hestia_prepare->height;
-      launch_session->fps = hestia_prepare->fps * 1000;
-      launch_session->enable_hdr = hestia_prepare->hdr;
-      launch_session->virtual_display = hestia_prepare->virtual_display;
-      launch_session->client_virtual_display = hestia_prepare->virtual_display;
-      launch_session->scale_factor = hestia_prepare->scale_factor;
-      launch_session->client_scale_factor = static_cast<int>(hestia_prepare->scale_factor);
-      launch_session->launch_mode = hestia_prepare->launch_mode;
+      apply_hestia_session_prepare(*launch_session, *hestia_prepare, *named_cert_p);
       BOOST_LOG(info) << "[HestiaAPI] applying prepared session for client " << named_cert_p->uuid
                       << ": " << launch_session->width << 'x' << launch_session->height
-                      << '@' << hestia_prepare->fps << "Hz virtual_display=" << launch_session->virtual_display
+                      << '@' << launch_session->fps / 1000 << "Hz virtual_display=" << launch_session->virtual_display
                       << " launch_mode=" << launch_session->launch_mode;
     }
     if (requested_app) {
@@ -2295,8 +2290,8 @@ namespace nvhttp {
       stream.dynamicRange = launch_session->enable_hdr ? 1 : 0;
       stream.framerate = launch_session->fps / 1000;
       if (hestia_prepare) {
-        stream.width = hestia_prepare->width;
-        stream.height = hestia_prepare->height;
+        stream.width = launch_session->width;
+        stream.height = launch_session->height;
       }
       std::string failure;
       const auto readiness = check_preferred_capture(stream, named_cert_p->uuid, launch_session->prefer_vulkan_video, failure);
@@ -2878,6 +2873,21 @@ namespace nvhttp {
       .prepare = std::move(prepare),
       .expires_at = std::chrono::steady_clock::now() + 60s,
     };
+  }
+
+  void apply_hestia_session_prepare(rtsp_stream::launch_session_t &session, const hestia_session_prepare_t &prepare, const crypto::named_cert_t &client) {
+    // The device's Display Mode Override is already in the session.
+    if (client.display_mode.empty()) {
+      session.width = prepare.width;
+      session.height = prepare.height;
+      session.fps = prepare.fps * 1000;
+    }
+    session.enable_hdr = prepare.hdr;
+    session.virtual_display = prepare.virtual_display;
+    session.client_virtual_display = prepare.virtual_display;
+    session.scale_factor = prepare.scale_factor;
+    session.client_scale_factor = static_cast<int>(prepare.scale_factor);
+    session.launch_mode = prepare.launch_mode;
   }
 
   std::optional<hestia_session_prepare_t> take_hestia_session_prepare(const std::string &client_uuid) {

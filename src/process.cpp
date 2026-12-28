@@ -183,6 +183,17 @@ namespace proc {
     launch_session.force_sdr = true;
   }
 
+  const char *on_disconnect(const ctx_t &app, const crypto::named_cert_t &client) {
+    if (app.terminate_on_pause) {
+      return "ends_app";
+    }
+    const bool commands = (app.allow_client_commands && client.allow_client_commands && !client.undo_cmds.empty()) ||
+                          std::ranges::any_of(app.state_cmds, [](const cmd_t &cmd) {
+                            return !cmd.undo_cmd.empty();
+                          });
+    return commands ? "runs_commands" : "keeps_app";
+  }
+
   scale_factor_decision_t decide_scale_factor(
     const ctx_t &app,
     const rtsp_stream::launch_session_t &launch_session,
@@ -4861,6 +4872,7 @@ exec "$@"
         // Only a desktop on a Hermes-KMS card of its own can be in HDR.
         .sdr_desktop = desktop && !runtime->detached_drm_hdr.has_value(),
         .started_in_sdr = desktop ? !runtime->detached_drm_hdr.value_or(true) : runtime->started_in_sdr,
+        .terminate_on_pause = runtime->app.terminate_on_pause,
       };
     }
     if (const int app = running(); app <= 0 || std::to_string(app) != app_id) {
@@ -4871,6 +4883,7 @@ exec "$@"
       .virtual_display = virtual_display,
       .sdr_desktop = false,
       .started_in_sdr = _started_in_sdr && (!_app.cmd.empty() || !_app.detached.empty()),
+      .terminate_on_pause = _app.terminate_on_pause,
     };
   }
 

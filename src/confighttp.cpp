@@ -1951,6 +1951,10 @@ namespace confighttp {
     send_response(response, endpoint, {{"Cache-Control", "no-store"}});
   }
 
+  /// The highest frame rate a Hestia session can be prepared for. Every
+  /// whole rate up to it is fine: clients ask for their screen's own.
+  constexpr int hestia_max_fps = 600;
+
   nlohmann::json hestia_capabilities_json() {
     nlohmann::json capabilities {
       {"ok", true},
@@ -2000,12 +2004,17 @@ namespace confighttp {
       {"limits", {
         {"max_width", 7680},
         {"max_height", 4320},
-        {"max_fps", 120},
-        {"supported_fps", {30, 40, 45, 60, 90, 120}},
+        {"max_fps", hestia_max_fps},
+        {"supported_fps", nlohmann::json::array()},
         {"supported_codecs", {"h264", "hevc", "av1"}},
       }},
     };
 
+    // One by one: clients look for their rate in this list, and prepare no
+    // session when it is missing.
+    for (int fps = 1; fps <= hestia_max_fps; ++fps) {
+      capabilities["limits"]["supported_fps"].push_back(fps);
+    }
     if (config::video.pyrowave && video::pyrowave_available()) {
       capabilities["limits"]["supported_codecs"].push_back("pyrowave");
     }
@@ -2169,8 +2178,7 @@ namespace confighttp {
     const int requested_height = stream["requested_height"].get<int>();
     const int requested_fps = stream["requested_fps"].get<int>();
     const int scale_factor = stream["scale_factor"].get<int>();
-    static const std::set<int> supported_fps {30, 40, 45, 60, 90, 120};
-    if (requested_width > 7680 || requested_height > 4320 || !supported_fps.contains(requested_fps) || scale_factor > 500) {
+    if (requested_width > 7680 || requested_height > 4320 || requested_fps > hestia_max_fps || scale_factor > 500) {
       error = "Requested stream settings exceed host limits";
       return false;
     }
@@ -2207,7 +2215,9 @@ namespace confighttp {
    * `app_forced` for an app that forces its setting, `app` or
    * `host_default` when the client's value is not used, `headless`, or
    * `isolated_session` for an app that always runs on a display of its own).
-   * It is null when no app has the requested id.
+   * `on_disconnect` says what the end of the stream does to the app
+   * (`ends_app`, `runs_commands` or `keeps_app`). `settings` is null when no
+   * app has the requested id.
    */
   void prepare_hestia_session(resp_https_t response, req_https_t request) {
     if (!authenticate_hestia_client(response, request, crypto::PERM::launch, "session prepare")) {
@@ -2264,6 +2274,7 @@ namespace confighttp {
 
       auto applied = nvhttp::describe_applied_settings(
         app["id"].get<std::string>(),
+        *client,
         virtual_display["enabled"].get<bool>(),
         stream["scale_factor"].get<int>(),
         stream["hdr_mode"] == "hdr"
@@ -2271,6 +2282,9 @@ namespace confighttp {
       bool hdr = stream["hdr_mode"] == "hdr";
       hdr_notice::request_t sdr;
       const auto running = proc::proc.running_app(app["id"].get<std::string>(), client->uuid);
+      if (running && running->terminate_on_pause && applied.is_object()) {
+        applied["on_disconnect"] = "ends_app";  // As it was started.
+      }
       if (hdr && applied.is_object() && !applied["hdr"].value("effective", true)) {
         sdr.app_is_sdr = applied["hdr"].value("source", std::string {}) == "app_forced";
         sdr.sdr_desktop = !sdr.app_is_sdr;

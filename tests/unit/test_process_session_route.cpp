@@ -407,3 +407,74 @@ TEST(ProcessSessionRoute, MigrationRenamesSessionType) {
   }
   EXPECT_EQ(tree["version"], 7);
 }
+
+TEST(ProcessSessionRoute, OnlyAnAppThatNothingHappensToSurvivesADisconnect) {
+  proc::ctx_t app {};
+  crypto::named_cert_t device {};
+  app.allow_client_commands = true;
+  device.allow_client_commands = true;
+  EXPECT_STREQ(proc::on_disconnect(app, device), "keeps_app");
+
+  // Only the pause half of a state command runs when the stream ends.
+  app.state_cmds.emplace_back(std::string {"on-resume"}, std::string {}, false);
+  EXPECT_STREQ(proc::on_disconnect(app, device), "keeps_app");
+  app.state_cmds.emplace_back(std::string {}, std::string {"systemctl suspend"}, false);
+  EXPECT_STREQ(proc::on_disconnect(app, device), "runs_commands");
+  app.state_cmds.clear();
+
+  device.undo_cmds.emplace_back();
+  EXPECT_STREQ(proc::on_disconnect(app, device), "runs_commands");
+  app.allow_client_commands = false;
+  EXPECT_STREQ(proc::on_disconnect(app, device), "keeps_app");
+
+  app.terminate_on_pause = true;
+  EXPECT_STREQ(proc::on_disconnect(app, device), "ends_app");
+}
+
+TEST(ProcessSessionRoute, TheDevicesDisplayModeOverrideWinsOverAPreparedMode) {
+  const nvhttp::hestia_session_prepare_t prepare {
+    .virtual_display = true,
+    .width = 2560,
+    .height = 1440,
+    .fps = 144,
+    .hdr = true,
+    .scale_factor = 125,
+    .launch_mode = "gamescope",
+  };
+  rtsp_stream::launch_session_t session {};
+  crypto::named_cert_t device {};
+  nvhttp::apply_hestia_session_prepare(session, prepare, device);
+  EXPECT_EQ(session.width, 2560);
+  EXPECT_EQ(session.height, 1440);
+  EXPECT_EQ(session.fps, 144000);
+
+  device.display_mode = "1920x1080x60";
+  session.width = 1920;
+  session.height = 1080;
+  session.fps = 60000;
+  nvhttp::apply_hestia_session_prepare(session, prepare, device);
+  EXPECT_EQ(session.width, 1920);
+  EXPECT_EQ(session.height, 1080);
+  EXPECT_EQ(session.fps, 60000);
+  EXPECT_TRUE(session.enable_hdr);
+  EXPECT_TRUE(session.virtual_display);
+  EXPECT_EQ(session.scale_factor, 125);
+  EXPECT_EQ(session.launch_mode, "gamescope");
+}
+
+TEST(ProcessSessionRoute, ADevicesCommandsRunOnlyWhenItMayRunThem) {
+  crypto::named_cert_t device {};
+  device.do_cmds.emplace_back();
+  device.undo_cmds.emplace_back();
+  const nvhttp::args_t args {{"rikey", "00112233445566778899aabbccddeeff"}, {"rikeyid", "1"}};
+
+  device.allow_client_commands = false;
+  auto session = nvhttp::make_launch_session(false, false, args, &device);
+  EXPECT_TRUE(session->client_do_cmds.empty());
+  EXPECT_TRUE(session->client_undo_cmds.empty());
+
+  device.allow_client_commands = true;
+  session = nvhttp::make_launch_session(false, false, args, &device);
+  EXPECT_EQ(session->client_do_cmds.size(), 1);
+  EXPECT_EQ(session->client_undo_cmds.size(), 1);
+}

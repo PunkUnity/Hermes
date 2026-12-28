@@ -233,6 +233,14 @@ namespace proc {
   };
 
   /**
+   * What happens to an app when its last stream ends: "ends_app",
+   * "runs_commands" (the app's pause or the device's undo commands) or
+   * "keeps_app". A client that wants to start its stream again by itself, in
+   * another mode, may only do so with the last one.
+   */
+  const char *on_disconnect(const ctx_t &app, const crypto::named_cert_t &client);
+
+  /**
    * Decide a launch's resolution scale: an app that forces its scale wins,
    * then the client's, then the app's own when it is not 100, then the host
    * default.
@@ -429,6 +437,7 @@ namespace proc {
       bool virtual_display;  ///< On a virtual display Hermes made for it on the desktop.
       bool sdr_desktop;  ///< On a private desktop that has no HDR.
       bool started_in_sdr;  ///< Its programs were started with HDR turned off.
+      bool terminate_on_pause;  ///< It ends with its last stream.
     };
 
     /// The app's state when it is running and this client can resume it.
