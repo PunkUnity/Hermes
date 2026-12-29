@@ -8,12 +8,12 @@ compiled or linked.
 
 The dependency is our fork,
 [Open-Pantheon/libvirtualhid](https://github.com/Open-Pantheon/libvirtualhid), pinned by the Linux SDK setup
-to commit `14ee6c4717d32b678c2983bfa6c54019b944d421`. Updating the dependency
+to commit `a9b51accb8f44c08c93e06f026c09b69968b70db`. Updating the dependency
 requires reviewing and intentionally changing that SHA.
 
-That revision was promoted to the fork's `master` on 2026-10-25 by a
-fast-forward from `38904f3`. Hermes keeps the exact pin; building this branch
-does not require installing a separate libvirtualhid package. Promoting the
+That revision is the fork's `master` of 2026-12-24, which adds the Pause,
+Brazilian (ABNT2) and keypad separator keys. Hermes keeps the exact pin; building
+this branch does not require installing a separate libvirtualhid package. Promoting the
 library does not promote Hermes' integration branch or validate streaming.
 
 The library uses C++23, Linux `uinput`/`uhid`, and libevdev. Hermes needs read
