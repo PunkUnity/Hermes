@@ -3935,7 +3935,7 @@ namespace confighttp {
       }
 
       // Fixed command only: no request data is passed to a privileged shell.
-      constexpr auto install_command = R"EVDI(pkexec sh -c 'set -eu
+      constexpr auto install_script = R"EVDI(set -eu
 if command -v pacman >/dev/null 2>&1; then
   pacman -S --needed --noconfirm evdi
 elif command -v apt-get >/dev/null 2>&1; then
@@ -3953,7 +3953,7 @@ fi
 printf "options evdi initial_device_count=1\n" > /etc/modprobe.d/apollo-evdi.conf
 modprobe -r evdi 2>/dev/null || true
 modprobe evdi
-printf "evdi\\n" > /etc/modules-load.d/evdi.conf')EVDI";
+printf "evdi\\n" > /etc/modules-load.d/evdi.conf)EVDI";
 
       if (evdi_install_status.load() == 1) {
         output_tree["status"] = true;
@@ -3963,20 +3963,19 @@ printf "evdi\\n" > /etc/modules-load.d/evdi.conf')EVDI";
       }
 
       evdi_install_status.store(1);
-      std::thread([install_command] {
+      std::thread([install_script] {
         auto working_dir = boost::filesystem::path(std::getenv("HOME") ?: "/tmp");
         auto env = boost::this_process::environment();
         std::error_code ec;
-        auto child = platf::run_command(false, true, install_command, working_dir, env, nullptr, ec, nullptr);
+        const int exit_code = proc::run_and_wait("pkexec", {"sh", "-c", install_script}, working_dir, env, ec);
         if (ec) {
           BOOST_LOG(warning) << "Unable to launch EVDI installer: " << ec.message();
           evdi_install_status.store(3);
           return;
         }
 
-        child.wait();
-        if (child.exit_code() != 0) {
-          BOOST_LOG(warning) << "EVDI installer exited with code " << child.exit_code();
+        if (exit_code != 0) {
+          BOOST_LOG(warning) << "EVDI installer exited with code " << exit_code;
           evdi_install_status.store(3);
           return;
         }
@@ -4309,7 +4308,7 @@ printf "evdi\\n" > /etc/modules-load.d/evdi.conf')EVDI";
       }
 
       // Fixed package-manager commands only. No request value reaches the shell.
-      constexpr auto install_command = R"CLIP(pkexec sh -c 'set -eu
+      constexpr auto install_script = R"CLIP(set -eu
 if command -v pacman >/dev/null 2>&1; then
   pacman -S --needed --noconfirm wl-clipboard xclip
 elif command -v apt-get >/dev/null 2>&1; then
@@ -4320,20 +4319,19 @@ elif command -v dnf >/dev/null 2>&1; then
 else
   echo "Unsupported package manager. Install wl-clipboard and xclip manually." >&2
   exit 2
-fi')CLIP";
+fi)CLIP";
       clipboard_install_status.store(1);
-      std::thread([install_command] {
+      std::thread([install_script] {
         auto working_dir = boost::filesystem::path(std::getenv("HOME") ?: "/tmp");
         auto env = boost::this_process::environment();
         std::error_code ec;
-        auto child = platf::run_command(false, true, install_command, working_dir, env, nullptr, ec, nullptr);
+        const int exit_code = proc::run_and_wait("pkexec", {"sh", "-c", install_script}, working_dir, env, ec);
         if (ec) {
           BOOST_LOG(warning) << "Unable to launch clipboard installer: " << ec.message();
           clipboard_install_status.store(3);
           return;
         }
-        child.wait();
-        clipboard_install_status.store(child.exit_code() == 0 ? 2 : 3);
+        clipboard_install_status.store(exit_code == 0 ? 2 : 3);
       }).detach();
       output_tree["status"] = true;
       output_tree["installStatus"] = "running";

@@ -54,14 +54,16 @@ TEST_F(AppsReload, UnreadableJsonOnReloadReturnsNothing) {
 }
 
 TEST_F(AppsReload, AtStartupAFailedLoadStillGivesTheFallbackDesktop) {
-  write(bad_entry);
-  const auto loaded = proc::parse(file.string(), true);
-  ASSERT_TRUE(loaded);
-  bool has_fallback = false;
-  for (const auto &app : loaded->get_apps()) {
-    has_fallback |= app.name == "Desktop (fallback)";
+  for (const std::string &content : {bad_entry, std::string {}, std::string {"{ not json"}}) {
+    write(content);
+    const auto loaded = proc::parse(file.string(), true);
+    ASSERT_TRUE(loaded);
+    int fallbacks = 0;
+    for (const auto &app : loaded->get_apps()) {
+      fallbacks += app.name == "Desktop (fallback)";
+    }
+    EXPECT_EQ(fallbacks, 1) << content;
   }
-  EXPECT_TRUE(has_fallback);
 }
 
 TEST_F(AppsReload, AnEmptyListIsALoadNotAFailure) {

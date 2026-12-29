@@ -14,6 +14,8 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <limits>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -294,6 +296,9 @@ namespace platf {
 
     using conn_type_count_t = std::map<std::uint32_t, std::uint32_t>;
 
+    /// Guards env_width, env_height and card_descriptors: one client can list the
+    /// displays while another opens one.
+    static std::mutex card_descriptors_mutex;
     static int env_width;
     static int env_height;
 
@@ -1277,11 +1282,20 @@ namespace platf {
             BOOST_LOG(info) << "Found monitor for DRM screencasting"sv;
 
             // We need to find the correct /dev/dri/card{nr} to correlate the crtc_id with the monitor descriptor
-            auto pos = std::find_if(std::begin(card_descriptors), std::end(card_descriptors), [&](card_descriptor_t &cd) {
-              return cd.path == filestring;
-            });
+            std::optional<card_descriptor_t> descriptor;
+            {
+              std::lock_guard lock {card_descriptors_mutex};
+              auto pos = std::find_if(std::begin(card_descriptors), std::end(card_descriptors), [&](card_descriptor_t &cd) {
+                return cd.path == filestring;
+              });
+              if (pos != std::end(card_descriptors)) {
+                descriptor = *pos;
+              }
+              this->env_width = ::platf::kms::env_width;
+              this->env_height = ::platf::kms::env_height;
+            }
 
-            if (pos == std::end(card_descriptors) && virtual_card.empty()) {
+            if (!descriptor && virtual_card.empty()) {
               // card_descriptors is populated by display enumeration. Physical
               // displays need it for desktop-coordinate correlation.
               BOOST_LOG(error) << "Couldn't find ["sv << entry.path() << "]: This shouldn't have happened :/"sv;
@@ -1297,12 +1311,9 @@ namespace platf {
             img_offset_x = crtc->x;
             img_offset_y = crtc->y;
 
-            this->env_width = ::platf::kms::env_width;
-            this->env_height = ::platf::kms::env_height;
-
-            if (pos != std::end(card_descriptors) &&
-                pos->crtc_to_monitor.find(plane->crtc_id) != std::end(pos->crtc_to_monitor)) {
-              auto monitor = pos->crtc_to_monitor.find(plane->crtc_id);
+            if (descriptor &&
+                descriptor->crtc_to_monitor.find(plane->crtc_id) != std::end(descriptor->crtc_to_monitor)) {
+              auto monitor = descriptor->crtc_to_monitor.find(plane->crtc_id);
               auto &viewport = monitor->second.viewport;
 
               width = viewport.width;
@@ -3605,9 +3616,6 @@ namespace platf {
           index_by_connector.emplace(name->second, count);
         }
 
-        kms::env_width = std::max(kms::env_width, (int) (crtc->x + crtc->width));
-        kms::env_height = std::max(kms::env_height, (int) (crtc->y + crtc->height));
-
         kms::print(plane.get(), fb.get(), crtc.get());
 
         display_names.emplace_back(std::to_string(count++));
@@ -3624,8 +3632,8 @@ namespace platf {
     }
 
     // Deduce the full virtual desktop size
-    kms::env_width = 0;
-    kms::env_height = 0;
+    int env_width = 0;
+    int env_height = 0;
 
     for (auto &card_descriptor : cds) {
       for (auto &[_, monitor_descriptor] : card_descriptor.crtc_to_monitor) {
@@ -3633,14 +3641,19 @@ namespace platf {
         BOOST_LOG(debug) << "Resolution: "sv << monitor_descriptor.viewport.width << 'x' << monitor_descriptor.viewport.height;
         BOOST_LOG(debug) << "Offset: "sv << monitor_descriptor.viewport.offset_x << 'x' << monitor_descriptor.viewport.offset_y;
 
-        kms::env_width = std::max(kms::env_width, (int) (monitor_descriptor.viewport.offset_x + monitor_descriptor.viewport.width));
-        kms::env_height = std::max(kms::env_height, (int) (monitor_descriptor.viewport.offset_y + monitor_descriptor.viewport.height));
+        env_width = std::max(env_width, (int) (monitor_descriptor.viewport.offset_x + monitor_descriptor.viewport.width));
+        env_height = std::max(env_height, (int) (monitor_descriptor.viewport.offset_y + monitor_descriptor.viewport.height));
       }
     }
 
-    BOOST_LOG(debug) << "Desktop resolution: "sv << kms::env_width << 'x' << kms::env_height;
+    BOOST_LOG(debug) << "Desktop resolution: "sv << env_width << 'x' << env_height;
 
-    kms::card_descriptors = std::move(cds);
+    {
+      std::lock_guard lock {kms::card_descriptors_mutex};
+      kms::env_width = env_width;
+      kms::env_height = env_height;
+      kms::card_descriptors = std::move(cds);
+    }
 
     // Monitor numbers follow DRM plane order, which has nothing to do with the
     // desktop layout: monitor 0 can be a capture device or a dummy plug. When

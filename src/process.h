@@ -210,8 +210,8 @@ namespace proc {
 
   /**
    * The environment an isolated app starts from: the host's without what the
-   * shared app's launch changed for that app only. Its frame limit and its HDR
-   * setting are not the isolated app's.
+   * shared app's launch changed for that app only. Its frame limit, its HDR
+   * setting and its controllers are not the isolated app's.
    */
   boost::process::v1::environment isolated_app_environment(
     boost::process::v1::environment env,
@@ -487,6 +487,18 @@ namespace proc {
 
   boost::filesystem::path
   find_working_directory(const std::string &cmd, const boost::process::v1::environment &env);
+
+  /**
+   * @brief Run a command and wait for it, however long it takes.
+   *
+   * The reaper in proc_t::running() leaves its exit status alone.
+   * @param ec Set when the command could not be started.
+   * @return The exit code, or -1 when there is none.
+   */
+  int run_and_wait(bool elevated, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec);
+
+  /// The same for a program from PATH and its arguments, which are passed on as they are.
+  int run_and_wait(const std::string &program, const std::vector<std::string> &arguments, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, std::error_code &ec);
 
   /**
    * @brief Calculate a stable id based on name and image data

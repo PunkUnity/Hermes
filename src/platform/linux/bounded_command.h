@@ -8,7 +8,9 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <mutex>
 #include <optional>
+#include <set>
 #include <shared_mutex>
 #include <string>
 #include <thread>
@@ -21,13 +23,72 @@ namespace platf::bounded_command {
   /**
    * Held shared by every bounded command from before its fork until its child
    * is reaped, and taken exclusively by proc_t::running() before it reaps
-   * stray children with waitpid(-1). Without it, that waitpid can take a
+   * stray children (reap_strays()). Without it, the reaper can take a
    * command's exit status first: waitpid(child) then fails with ECHILD, and a
    * complete reply is discarded as a failure.
    */
   inline std::shared_mutex &reap_mutex() {
     static std::shared_mutex mutex;
     return mutex;
+  }
+
+  /**
+   * A child some thread waits for, however long it runs, so it cannot hold
+   * reap_mutex() all that time. reap_strays() leaves it to that thread. Make
+   * this while still holding reap_mutex() from before the fork.
+   */
+  class waited_child_t {
+  public:
+    explicit waited_child_t(pid_t child):
+        child {child} {
+      std::lock_guard lock {mutex()};
+      children().insert(child);
+    }
+
+    ~waited_child_t() {
+      std::lock_guard lock {mutex()};
+      children().erase(child);
+    }
+
+    waited_child_t(const waited_child_t &) = delete;
+    waited_child_t &operator=(const waited_child_t &) = delete;
+
+    static bool contains(pid_t child) {
+      std::lock_guard lock {mutex()};
+      return children().contains(child);
+    }
+
+  private:
+    static std::mutex &mutex() {
+      static std::mutex mutex;
+      return mutex;
+    }
+
+    static std::set<pid_t> &children() {
+      static std::set<pid_t> children;
+      return children;
+    }
+
+    pid_t child;
+  };
+
+  /**
+   * Reap the exited children nobody waits for. Never blocks: while a bounded
+   * command runs, or when the next child belongs to a waiting thread, the rest
+   * is left for a later call.
+   */
+  inline void reap_strays() {
+    std::unique_lock lock {reap_mutex(), std::try_to_lock};
+    if (!lock) {
+      return;
+    }
+    for (;;) {
+      siginfo_t exited {};
+      if (::waitid(P_ALL, 0, &exited, WEXITED | WNOHANG | WNOWAIT) != 0 || exited.si_pid == 0 || waited_child_t::contains(exited.si_pid)) {
+        return;
+      }
+      ::waitpid(exited.si_pid, nullptr, WNOHANG);
+    }
   }
 
   inline std::optional<std::string> output(const std::string &command, std::chrono::milliseconds timeout, bool *timed_out) {

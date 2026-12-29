@@ -41,6 +41,76 @@ TEST(BoundedCommand, KeepsItsReplyWhileTheAppReaperRuns) {
   EXPECT_EQ(lost, 0);
 }
 
+TEST(RunAndWait, KeepsItsExitCodeWhileTheAppReaperRuns) {
+  std::atomic<bool> stop {false};
+  std::thread reaper([&stop]() {
+    while (!stop) {
+      proc::proc.running();
+    }
+  });
+
+  int lost = 0;
+  boost::filesystem::path working_dir;
+  for (int i = 0; i < 100; ++i) {
+    std::error_code ec;
+    if (proc::run_and_wait(false, "sh -c \"exit 3\"", working_dir, boost::this_process::environment(), nullptr, ec) != 3 || ec) {
+      ++lost;
+    }
+  }
+  stop = true;
+  reaper.join();
+
+  EXPECT_EQ(lost, 0);
+}
+
+TEST(RunAndWait, PassesAScriptOnAsOneArgument) {
+  const std::string script = R"SH(set -eu
+if [ "$(printf 'two  words')" = "two  words" ]; then
+  exit 7
+fi)SH";
+  std::error_code ec;
+  boost::filesystem::path working_dir;
+  EXPECT_EQ(proc::run_and_wait("sh", {"-c", script}, working_dir, boost::this_process::environment(), ec), 7);
+  EXPECT_FALSE(ec);
+
+  EXPECT_EQ(proc::run_and_wait("hermes-no-such-program", {"-c", script}, working_dir, boost::this_process::environment(), ec), -1);
+  EXPECT_TRUE(ec);
+}
+
+TEST(RunAndWait, DoesNotKeepOtherChildrenFromBeingReaped) {
+  // A pause command may run for as long as the app does.
+  std::thread waiting([]() {
+    std::error_code ec;
+    boost::filesystem::path working_dir;
+    EXPECT_EQ(proc::run_and_wait(false, "sleep 1", working_dir, boost::this_process::environment(), nullptr, ec), 0);
+  });
+  std::this_thread::sleep_for(200ms);
+
+  const pid_t stray = ::fork();
+  if (stray == 0) {
+    ::_exit(0);
+  }
+  std::this_thread::sleep_for(200ms);
+  proc::proc.running();
+  EXPECT_EQ(::kill(stray, 0), -1);
+  waiting.join();
+}
+
+TEST(RunAndWait, SaysWhenTheCommandDoesNotStart) {
+  std::error_code ec;
+  boost::filesystem::path working_dir;
+  EXPECT_NE(proc::run_and_wait(false, "/nonexistent/hermes-command", working_dir, boost::this_process::environment(), nullptr, ec), 0);
+  EXPECT_TRUE(ec);
+}
+
+TEST(WorkingDirectory, OfACommandWithOtherBackslashesIsLeftOpen) {
+  const auto env = proc::proc.get_env();
+  for (const std::string command : {R"(/bin/sh -c "echo \$HOME >> /tmp/log")", R"(/usr/bin/find . -exec ls {} \;)", R"(/bin/sed 's/\.//')", R"(/bin/echo trailing \)"}) {
+    EXPECT_NO_THROW(EXPECT_TRUE(proc::find_working_directory(command, env).empty())) << command;
+  }
+  EXPECT_EQ(proc::find_working_directory("/bin/sh -c \"true\"", env), "/bin");
+}
+
 TEST(BoundedCommand, AFailedCommandStillFails) {
   EXPECT_FALSE(platf::bounded_command::output("printf 'partial'; exit 7", 2s, nullptr));
 }

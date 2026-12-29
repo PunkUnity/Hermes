@@ -22,6 +22,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -54,7 +55,11 @@
 #include <boost/crc.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/program_options/parsers.hpp>
+#include <boost/process/v1/env.hpp>
+#include <boost/process/v1/handles.hpp>
+#include <boost/process/v1/io.hpp>
 #include <boost/process/v1/search_path.hpp>
+#include <boost/process/v1/start_dir.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <openssl/evp.h>
@@ -108,6 +113,12 @@ namespace proc {
     boost::process::v1::group &group,
     std::chrono::seconds exit_timeout
   );
+
+  /// Tell an app's commands what is happening, under the current name and the old one.
+  static void set_app_status(boost::process::v1::environment &env, const char *status) {
+    env["APOLLO_APP_STATUS"] = status;
+    env["HERMES_APP_STATUS"] = status;
+  }
 
   virtual_display_decision_t decide_virtual_display(
     const ctx_t &app,
@@ -169,6 +180,7 @@ namespace proc {
   ) {
     restore_variables(env, shared_frame_limit);
     restore_variables(env, shared_hdr);
+    env.erase("HERMES_INPUT_STATE_FILE");
     return env;
   }
 
@@ -1233,6 +1245,7 @@ namespace proc {
         argv.push_back(const_cast<char *>(argument.c_str()));
       }
       argv.push_back(nullptr);
+      std::shared_lock reap_lock {platf::bounded_command::reap_mutex()};
       const pid_t pid = ::fork();
       if (pid < 0) {
         return -1;
@@ -1642,7 +1655,12 @@ exec "$@"
       const std::string &name,
       const std::vector<std::string> &assignments = {}
     ) {
-      auto arguments = boost::program_options::split_unix(command);
+      std::vector<std::string> arguments;
+      try {
+        arguments = boost::program_options::split_unix(command);
+      } catch (const std::exception &e) {
+        BOOST_LOG(error) << "[IsolatedSession] Unable to parse command ["sv << command << "]: "sv << e.what();
+      }
       if (arguments.empty()) {
         return false;
       }
@@ -1791,8 +1809,7 @@ exec "$@"
         runtime->process_group = boost::process::v1::group {};
       }
       auto stopping_env = runtime->env;
-      stopping_env["APOLLO_APP_STATUS"] = "TERMINATING";
-      stopping_env["HERMES_APP_STATUS"] = "TERMINATING";
+      set_app_status(stopping_env, "TERMINATING");
 
       for (size_t index = runtime->prep_completed; index > 0; --index) {
         const auto &cmd = runtime->app.prep_cmds[index - 1];
@@ -2001,7 +2018,14 @@ exec "$@"
 
   boost::filesystem::path find_working_directory(const std::string &cmd, const boost::process::v1::environment &env) {
     // Parse the raw command string into parts to get the actual command portion
-    auto parts = boost::program_options::split_unix(cmd);
+    std::vector<std::string> parts;
+    try {
+      parts = boost::program_options::split_unix(cmd);
+    } catch (const std::exception &e) {
+      // It takes few backslash escapes. The command itself may still be fine.
+      BOOST_LOG(warning) << "No working directory from command ["sv << cmd << "]: "sv << e.what();
+      return boost::filesystem::path();
+    }
     if (parts.empty()) {
       BOOST_LOG(error) << "Unable to parse command: "sv << cmd;
       return boost::filesystem::path();
@@ -2028,6 +2052,45 @@ exec "$@"
 
     // Now that we have a complete path, we can just use parent_path()
     return cmd_path.parent_path();
+  }
+
+  /// Start a child with @p start and wait for it. @p name is for the log.
+  template<class Start>
+  static int start_and_wait(const std::string &name, std::error_code &ec, Start &&start) {
+    // Keep the reaper out until it knows that this child is waited for.
+    std::shared_lock reap_lock {platf::bounded_command::reap_mutex()};
+    boost::process::v1::child child = start();
+    if (ec) {
+      return -1;
+    }
+    const platf::bounded_command::waited_child_t waited {static_cast<pid_t>(child.id())};
+    reap_lock.unlock();
+
+    std::error_code wait_ec;
+    child.wait(wait_ec);
+    if (wait_ec) {
+      BOOST_LOG(warning) << "Unable to read the status of ["sv << name << "]: "sv << wait_ec.message();
+      return -1;
+    }
+    return child.exit_code();
+  }
+
+  int run_and_wait(bool elevated, const std::string &cmd, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, FILE *file, std::error_code &ec) {
+    return start_and_wait(cmd, ec, [&]() {
+      return platf::run_command(elevated, true, cmd, working_dir, env, file, ec, nullptr);
+    });
+  }
+
+  int run_and_wait(const std::string &program, const std::vector<std::string> &arguments, boost::filesystem::path &working_dir, const boost::process::v1::environment &env, std::error_code &ec) {
+    namespace bp = boost::process::v1;
+    const auto executable = bp::search_path(program);
+    if (executable.empty()) {
+      ec = std::make_error_code(std::errc::no_such_file_or_directory);
+      return -1;
+    }
+    return start_and_wait(program, ec, [&]() {
+      return bp::child(executable, arguments, env, bp::start_dir(working_dir), bp::std_in < bp::null, bp::std_out > bp::null, bp::std_err > bp::null, bp::limit_handles, ec);
+    });
   }
 
   void proc_t::launch_input_only() {
@@ -2898,24 +2961,13 @@ exec "$@"
                            boost::filesystem::path {app.working_dir};
       BOOST_LOG(info) << "[IsolatedSession] Executing Do Cmd: [" << cmd.do_cmd
                       << "] elevated: " << cmd.elevated;
-      auto child = platf::run_command(
-        cmd.elevated,
-        true,
-        cmd.do_cmd,
-        working_dir,
-        runtime->env,
-        runtime->pipe.get(),
-        ec,
-        nullptr
-      );
+      const int ret = run_and_wait(cmd.elevated, cmd.do_cmd, working_dir, runtime->env, runtime->pipe.get(), ec);
       if (ec) {
         BOOST_LOG(error) << "[IsolatedSession] Could not start prep command: " << ec.message();
         return -1;
       }
-      child.wait();
-      if (child.exit_code() != 0) {
-        BOOST_LOG(error) << "[IsolatedSession] Prep command failed with code "
-                         << child.exit_code();
+      if (ret != 0) {
+        BOOST_LOG(error) << "[IsolatedSession] Prep command failed with code " << ret;
         return -1;
       }
       runtime->prep_completed = index + 1;
@@ -3442,8 +3494,7 @@ exec "$@"
       return 503;
     }
 
-    runtime->env["APOLLO_APP_STATUS"] = "RUNNING";
-    runtime->env["HERMES_APP_STATUS"] = "RUNNING";
+    set_app_status(runtime->env, "RUNNING");
     for (size_t index = 0; index < app.detached.size(); ++index) {
       std::error_code ec;
       // One scope per command, because each becomes a unit and two units
@@ -4231,7 +4282,7 @@ exec "$@"
     _env["APOLLO_APP_ID"] = _app.id;
     _env["APOLLO_APP_NAME"] = _app.name;
     _env["APOLLO_APP_UUID"] = _app.uuid;
-    _env["APOLLO_APP_STATUS"] = "STARTING";
+    set_app_status(_env, "STARTING");
     _env["APOLLO_CLIENT_UUID"] = launch_session->unique_id;
     _env["APOLLO_CLIENT_NAME"] = launch_session->device_name;
     _env["APOLLO_CLIENT_WIDTH"] = std::to_string(render_width);
@@ -4251,7 +4302,6 @@ exec "$@"
     _env["HERMES_APP_ID"] = _app.id;
     _env["HERMES_APP_NAME"] = _app.name;
     _env["HERMES_APP_UUID"] = _app.uuid;
-    _env["HERMES_APP_STATUS"] = "STARTING";
     _env["HERMES_CLIENT_UUID"] = launch_session->unique_id;
     _env["HERMES_CLIENT_NAME"] = launch_session->device_name;
     _env["HERMES_CLIENT_WIDTH"] = std::to_string(render_width);
@@ -4339,7 +4389,7 @@ exec "$@"
                                               find_working_directory(cmd.do_cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing Do Cmd: ["sv << cmd.do_cmd << "] elevated: " << cmd.elevated;
-      auto child = platf::run_command(cmd.elevated, true, cmd.do_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
+      const int ret = run_and_wait(cmd.elevated, cmd.do_cmd, working_dir, _env, _pipe.get(), ec);
 
       if (ec) {
         BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
@@ -4351,15 +4401,13 @@ exec "$@"
         }
       }
 
-      child.wait();
-      auto ret = child.exit_code();
       if (ret != 0 && ec != std::errc::permission_denied) {
         BOOST_LOG(error) << '[' << cmd.do_cmd << "] failed with code ["sv << ret << ']';
         return -1;
       }
     }
 
-    _env["APOLLO_APP_STATUS"] = "RUNNING";
+    set_app_status(_env, "RUNNING");
 
     // Parse exactly as application commands are parsed elsewhere. Quoted
     // executable paths and Flatpak Steam entries must not silently miss this.
@@ -4537,15 +4585,7 @@ exec "$@"
     // calls to bp::wait() and platf::process_group_running() which both
     // invoke waitpid() under the hood.
     auto reaper = util::fail_guard([]() {
-      // A bounded command (kscreen-doctor and the like) reaps its own child.
-      // Reaping it here would take its exit status, and its complete reply
-      // would be thrown away. Skip this round while one runs; whatever exits
-      // meanwhile is reaped on a later call.
-      std::unique_lock lock {platf::bounded_command::reap_mutex(), std::try_to_lock};
-      if (!lock) {
-        return;
-      }
-      while (waitpid(-1, nullptr, WNOHANG) > 0);
+      platf::bounded_command::reap_strays();
     });
 
     if (placebo) {
@@ -4584,7 +4624,7 @@ exec "$@"
     if (!_app.state_cmds.empty()) {
       auto exec_thread = std::thread([cmd_list = _app.state_cmds, app_working_dir = _app.working_dir, _env = _env]() mutable {
 
-        _env["APOLLO_APP_STATUS"] = "RESUMING";
+        set_app_status(_env, "RESUMING");
 
         std::error_code ec;
         auto _state_resume_it = std::begin(cmd_list);
@@ -4601,16 +4641,13 @@ exec "$@"
                                                   find_working_directory(cmd.do_cmd, _env) :
                                                   boost::filesystem::path(app_working_dir);
           BOOST_LOG(info) << "Executing Resume Cmd: ["sv << cmd.do_cmd << "] elevated: " << cmd.elevated;
-          auto child = platf::run_command(cmd.elevated, true, cmd.do_cmd, working_dir, _env, nullptr, ec, nullptr);
+          const int ret = run_and_wait(cmd.elevated, cmd.do_cmd, working_dir, _env, nullptr, ec);
 
           if (ec) {
             BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
             break;
           }
 
-          child.wait();
-
-          auto ret = child.exit_code();
           if (ret != 0 && ec != std::errc::permission_denied) {
             BOOST_LOG(error) << '[' << cmd.do_cmd << "] failed with code ["sv << ret << ']';
             break;
@@ -4638,7 +4675,7 @@ exec "$@"
 
     if (!_app.state_cmds.empty()) {
       auto exec_thread = std::thread([cmd_list = _app.state_cmds, app_working_dir = _app.working_dir, _env = _env]() mutable {
-        _env["APOLLO_APP_STATUS"] = "PAUSING";
+        set_app_status(_env, "PAUSING");
 
         std::error_code ec;
         auto _state_pause_it = std::begin(cmd_list);
@@ -4655,16 +4692,13 @@ exec "$@"
                                                   find_working_directory(cmd.undo_cmd, _env) :
                                                   boost::filesystem::path(app_working_dir);
           BOOST_LOG(info) << "Executing Pause Cmd: ["sv << cmd.undo_cmd << "] elevated: " << cmd.elevated;
-          auto child = platf::run_command(cmd.elevated, true, cmd.undo_cmd, working_dir, _env, nullptr, ec, nullptr);
+          const int ret = run_and_wait(cmd.elevated, cmd.undo_cmd, working_dir, _env, nullptr, ec);
 
           if (ec) {
             BOOST_LOG(error) << "Couldn't run ["sv << cmd.undo_cmd << "]: System: "sv << ec.message();
             break;
           }
 
-          child.wait();
-
-          auto ret = child.exit_code();
           if (ret != 0 && ec != std::errc::permission_denied) {
             BOOST_LOG(error) << '[' << cmd.undo_cmd << "] failed with code ["sv << ret << ']';
             break;
@@ -4694,7 +4728,7 @@ exec "$@"
     _process = boost::process::v1::child();
     _process_group = boost::process::v1::group();
 
-    _env["APOLLO_APP_STATUS"] = "TERMINATING";
+    set_app_status(_env, "TERMINATING");
 
     for (; _app_prep_it != _app_prep_begin; --_app_prep_it) {
       auto &cmd = *(_app_prep_it - 1);
@@ -5716,7 +5750,7 @@ exec "$@"
       return std::nullopt;
     }
 
-    if (fail_count > 0) {
+    if (fail_count > 0 || !loaded) {
       BOOST_LOG(warning) << "No applications configured, adding fallback Desktop entry.";
       proc::ctx_t ctx;
       ctx.idx = std::to_string(i);

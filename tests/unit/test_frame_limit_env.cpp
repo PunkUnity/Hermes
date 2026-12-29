@@ -47,7 +47,10 @@ TEST(FrameLimitEnv, TheSharedAppsLimitDoesNotReachAnIsolatedApp) {
     host[name] = value;
   }
 
+  host["HERMES_INPUT_STATE_FILE"] = "/run/user/1000/shared-app";
+
   auto isolated = proc::isolated_app_environment(host, before, {{"DXVK_HDR", std::nullopt}});
+  EXPECT_EQ(isolated.count("HERMES_INPUT_STATE_FILE"), 0u);
   EXPECT_EQ(isolated.count("DXVK_FRAME_RATE"), 0u);
   EXPECT_EQ(isolated.count("VKD3D_FRAME_RATE"), 0u);
   EXPECT_EQ(isolated["MANGOHUD_CONFIG"].to_string(), "fps");
