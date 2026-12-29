@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - 'scripts/install.sh'
+      - 'packaging/linux/flatpak/scripts/additional-install.sh'
       - 'hermes.install'
       - 'scripts/tests/installer-*.sh'
       - 'README.md'
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - 'scripts/install.sh'
+      - 'packaging/linux/flatpak/scripts/additional-install.sh'
       - 'hermes.install'
       - 'scripts/tests/installer-*.sh'
       - 'README.md'

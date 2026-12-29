@@ -110,6 +110,70 @@ fi
   backup=$(find "$(dirname "$conf")" -maxdepth 1 -name 'hermes.conf.bak.*' -print -quit)
   grep -qx 'virtual_display_backend = evdi' "$backup"
 )
+# A last line without a line break keeps its value.
+(
+  XDG_CONFIG_HOME="$workdir/no-line-break"
+  config_changed=0
+  config_backed_up=0
+  conf=$(config_file)
+  mkdir -p "$(dirname "$conf")"
+  printf 'adapter_name = /dev/dri/renderD129' > "$conf"
+  set_config virtual_display_backend hermes_kms
+  [ "$(cat "$conf")" = $'adapter_name = /dev/dri/renderD129\nvirtual_display_backend = hermes_kms' ]
+)
+# A configuration that is a link, as dotfile managers make it, is edited and
+# backed up where it points to, and stays a link.
+(
+  XDG_CONFIG_HOME="$workdir/linked/home"
+  config_changed=0
+  config_backed_up=0
+  conf=$(config_file)
+  target="$workdir/linked/dotfiles/hermes.conf"
+  mkdir -p "$(dirname "$conf")" "$(dirname "$target")"
+  printf 'virtual_display_backend = evdi\n' > "$target"
+  ln -s ../../dotfiles/hermes.conf "$conf"
+  backup_config_for_update
+  set_config virtual_display_backend hermes_kms
+  [ -L "$conf" ]
+  grep -qx 'virtual_display_backend = hermes_kms' "$target"
+  grep -qx 'virtual_display_backend = evdi' "$target".bak.*
+)
+# One that cannot be written does not stop the run or count as set. Nobody can
+# create a file in /proc, not even root.
+(
+  XDG_CONFIG_HOME="$workdir/unwritable"
+  conf=$(config_file)
+  mkdir -p "$(dirname "$conf")"
+  kms_ready=1
+  did_kwin_virtual=0
+  ask() { return 0; }
+  plasma_wayland_session() { return 0; }
+  setup_gamescope_isolation() { exit 1; }
+  for target in /proc/version "$workdir/no-such-folder/hermes.conf"; do
+    config_changed=0 config_backed_up=0 notes=()
+    ln -sfn "$target" "$conf"
+    choose_kms_backend > "$workdir/unwritable-output" 2>&1
+    install_isolated >> "$workdir/unwritable-output" 2>&1
+    [ "$config_changed$config_backed_up$did_kwin_virtual" = 000 ]
+    [[ "${notes[0]}" == "Set virtual_display_backend = hermes_kms in $conf yourself"* ]]
+    if grep -q 'Backed up' "$workdir/unwritable-output"; then exit 1; fi
+  done
+)
+
+# The Flatpak's script writes the udev rules, quotes and all, as they are.
+(
+  mkdir -p "$workdir/flatpak"/{home,app/systemd/user,app/modules-load.d,app/udev/rules.d,etc/modules-load.d,etc/udev/rules.d}
+  touch "$workdir/flatpak/app/systemd/user/sunshine.service"
+  echo uhid > "$workdir/flatpak/app/modules-load.d/60-hermes.conf"
+  cp "$repo_dir"/src_assets/linux/misc/{60-hermes,74-hermes-session-acl}.rules "$workdir/flatpak/app/udev/rules.d/"
+  sed -e "s|/app/share/sunshine|$workdir/flatpak/app|g" -e "s|/etc/|$workdir/flatpak/etc/|g" \
+    "$repo_dir/packaging/linux/flatpak/scripts/additional-install.sh" > "$workdir/flatpak/install.sh"
+  flatpak-spawn() { shift 2; if [ "$1" != modprobe ]; then "$@"; fi; }
+  HOME="$workdir/flatpak/home"
+  source "$workdir/flatpak/install.sh" > /dev/null
+  diff -r "$workdir/flatpak/app/udev" "$workdir/flatpak/etc/udev"
+  diff -r "$workdir/flatpak/app/modules-load.d" "$workdir/flatpak/etc/modules-load.d"
+)
 
 # Stock Gamescope is not valid for private DRM sessions.
 cat > "$workdir/gamescope-patched" <<'SCRIPT'
@@ -253,6 +317,21 @@ mkdir -p "$kernel_modules_dir/$(uname -r)/kernel"
 )
 [ -f "$workdir/update-installed" ]
 [ -f "$workdir/update-backup" ]
+# An update goes on without a copy of the configuration.
+rm "$workdir/update-installed"
+(
+  distro=ubuntu
+  distro_version=24.04
+  CHANNEL=release
+  installed_package_version() { echo 0.6.0; }
+  release_assets() { echo 'https://example.invalid/hermes_0.7.0_ubuntu24.04_amd64.deb'; }
+  ask() { return 0; }
+  download() { printf 'new hermes package' > "$2"; }
+  backup_config_for_update() { return 1; }
+  install_local_package() { printf '%s\n' "$1" > "$workdir/update-installed"; }
+  update_hermes >/dev/null 2>&1
+)
+[ -f "$workdir/update-installed" ]
 
 # A nightly of the installed stable version is an update on Fedora too.
 while read -r expected installed candidate; do
@@ -847,6 +926,20 @@ update_driver() {
 new_broker() {
   if install_kms_broker; then return 1; fi
 }
+# The broker's package needs the driver of its own version. One that matches an
+# older driver stays in use.
+older_driver_broker() {
+  older_driver
+  new_broker
+  has_note 'The private-seat broker was not installed'
+}
+older_broker() {
+  older_driver
+  installed_package_version() { echo 0.4.1-1; }
+  install_kms_broker >"$workdir/older-broker" 2>&1 || true
+  grep -Fq 'Using the installed broker of Hermes-KMS 0.4.1.' "$workdir/older-broker"
+}
+for check in older_driver_broker older_broker; do optional_part ubuntu none "$check"; done
 new_gamescope() {
   install_gamescope
   [ "$did_gamescope" = 0 ]
@@ -899,6 +992,39 @@ built_driver() {
   [ "$updated_kms" = 0 ]
   has_note 'Hermes-KMS update incomplete'
 }
+# A source build that is declined, or fails before it removes the driver from
+# before, leaves that one in use.
+kept_driver() {
+  older_driver
+  pkg_install() { :; }
+  ask() { [[ ! "$1" =~ $declined ]]; }
+  install_kms
+  [ "$kms_ready:$kms_expected_version:$broker_from_source" = 1:0.4.1:0 ]
+  if has_note 'The failed build removed'; then return 1; fi
+}
+# One that fails later has removed it, and only the new source is registered.
+lost_driver() {
+  older_driver
+  dkms() {
+    if [ -e "$log.failed" ]; then echo 'hermes-kms/0.5.0: added'; return; fi
+    printf 'hermes-kms/0.4.1, %s, x86_64: installed\n' "$(uname -r)"
+  }
+  pkg_install() { :; }
+  ask() { [[ "$1" != *upstream* ]]; }
+  install_kms
+  [ "$kms_ready" = 0 ]
+  has_note 'The failed build removed Hermes-KMS 0.4.1'
+}
+# After a failed build only the source is registered; there was no driver to lose.
+no_driver_to_lose() {
+  older_driver
+  dkms() { echo 'hermes-kms/0.5.0: added'; }
+  pkg_install() { :; }
+  ask() { [[ "$1" != *upstream* ]]; }
+  install_kms
+  [ "$kms_ready" = 0 ]
+  if has_note 'The failed build removed'; then return 1; fi
+}
 built_evdi() {
   install_evdi_if_needed
   has_note 'EVDI was not installed completely'
@@ -906,6 +1032,11 @@ built_evdi() {
 for scenario in git meson ninja; do optional_part fedora "$scenario" built_gamescope; done
 for scenario in git makepkg; do optional_part arch "$scenario" built_gamescope; done
 for scenario in git make; do optional_part ubuntu "$scenario" built_driver; done
+for declined in none upstream 'upstream|release tag'; do
+  for scenario in git make; do optional_part ubuntu "$scenario" kept_driver; done
+done
+optional_part ubuntu make lost_driver
+optional_part ubuntu make no_driver_to_lose
 optional_part arch paru built_evdi
 optional_part ubuntu apt-get built_evdi
 
@@ -1083,7 +1214,8 @@ Build Hermes-KMS from upstream main (experimental)?" ]
 # The other states of an installed driver: a newer release is offered with both
 # versions, a missing build is named, and a newer driver is never replaced.
 plain_kms() {
-  # $1 = installed, $2 = kernel DKMS built it for, $3 = answer, $4 = distribution
+  # $1 = installed, $2 = kernel DKMS built it for, $3 = answer (development is
+  # yes to that build too), $4 = distribution
   local have=$1 kernel=$2 answer=$3 family=${4:-arch} file
   rm -f "$workdir/asked" "$workdir/changed"
   case "$family" in
@@ -1101,7 +1233,7 @@ plain_kms() {
     install_driver_build_tools() { return 0; }
     kernel_headers_present() { return 0; }
     choose_kms_backend() { :; }
-    ask() { printf '%s [%s]\n' "$1" "$2" | tee -a "$workdir/asked"; [ "$2$answer" = yy ]; }
+    ask() { printf '%s [%s]\n' "$1" "$2" | tee -a "$workdir/asked"; [ "$2$answer" = yy ] || [ "$answer" = development ]; }
     download_checked_kms() { echo "download ${3##*/}" >> "$workdir/changed"; }
     as_root() { echo "root $*" >> "$workdir/changed"; }
     install_kms
@@ -1117,6 +1249,12 @@ not_offered() {
 running=$(uname -r)
 plain_kms 0.5.0.r100.gaaaaaaa-1 "$running" n
 printed 'Installed: Hermes-KMS 0.5.0.r100.gaaaaaaa-1' 'Available: Hermes-KMS 0.5.0.r213.g18b3b8c-1' 'Update Hermes-KMS? [y]' kms_ready=1; untouched
+# Also when the update has a new driver version, or its development build is
+# refused because the driver came as a package.
+plain_kms 0.4.1.r90.gccccccc-1 "$running" n
+printed 'Update Hermes-KMS? [y]' 'Using the installed Hermes-KMS module.' kms_ready=1; untouched
+plain_kms 0.4.1.r90.gccccccc-1 "$running" development
+printed 'the requested development build was skipped' kms_ready=1; untouched
 plain_kms 0.5.0.r100.gaaaaaaa-1 "$running" y
 grep -Fxq 'download hermes-kms-dkms-git-0.5.0.r213.g18b3b8c-1-any.pkg.tar.zst' "$workdir/changed"
 plain_kms 0.5.0.r213.g18b3b8c-1 other-kernel n
@@ -1552,7 +1690,7 @@ fi
 
 # The pre-login CLI returns 1 when a valid enable is pending a reboot. Keep
 # going only when systemd confirms that the boot unit and lingering are set.
-for scenario in ready pending failed signing-blocked; do
+for scenario in ready pending failed signing-blocked unwritable; do
   (
     kms_ready=1
     did_prelogin=0
@@ -1585,7 +1723,16 @@ for scenario in ready pending failed signing-blocked; do
     }
     loginctl() { printf '%s\n' yes; }
     as_root() { printf '%s\n' input >> "$actions"; }
+    if [ "$scenario" = unwritable ]; then
+      mkdir -p "$XDG_CONFIG_HOME/hermes"
+      ln -s /proc/version "$(config_file)"
+    fi
     setup_prelogin > /dev/null 2>&1
+    if [ "$scenario" = unwritable ]; then
+      [ "$did_prelogin" = 0 ]
+      [ "$(cat "$actions")" = $'access\ninitramfs' ]
+      exit 0
+    fi
     if [ "$scenario" = signing-blocked ]; then
       [ ! -e "$actions" ]
       [ "$did_prelogin" = 0 ]
@@ -2073,6 +2220,24 @@ grep -Fq 'does not mean that Hermes is incompatible with Some OS' "$workdir/fit-
   kernel_headers_present() { return 0; }
   pkg_install() { [[ "$*" != *linux-headers* ]]; }
   install_driver_build_tools >/dev/null
+)
+
+# The package sets Hermes' capabilities, so the Gamescope setup neither asks
+# for them nor sets them again.
+(
+  distro=fedora
+  gamescope_unavailable() { return 1; }
+  pkg_install() { :; }
+  install_gamescope() { did_gamescope=1; }
+  install_kms_broker() { :; }
+  verify_gamescope_binary() { :; }
+  setup_optional_brokers() { :; }
+  ask() { printf 'asked: %s\n' "$1"; }
+  as_root() { printf 'ran: %s\n' "$*"; }
+  setup_gamescope_isolation >"$workdir/isolation"
+  [ "$did_isolated" = 1 ]
+  [ "$(grep -c '^asked: ' "$workdir/isolation")" = 1 ]
+  ! grep -q '^ran: ' "$workdir/isolation" || exit 1
 )
 
 # A command that ends the run is named, instead of the output just stopping.

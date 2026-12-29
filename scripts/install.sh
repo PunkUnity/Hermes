@@ -642,31 +642,44 @@ config_flag_enabled() {
 }
 
 # Set key = value in Hermes' config, replacing an existing line for the key.
-# Preserve user configuration, avoid repeated writes, and back up once.
+# Fails with a note when the file cannot be written, such as a link to a
+# read-only file; the installation can go on without the setting.
 set_config() {
-  local key=$1 value=$2 file backup
+  local key=$1 value=$2 file
   file=$(config_file)
   printf '    %s%s: %s = %s%s\n' "$dim" "$file" "$key" "$value" "$reset"
   [ "$DRY_RUN" = 1 ] && return 0
+  edit_config "$key" "$value" && return 0
+  warn "Could not change $file."
+  notes+=("Set ${key} = ${value} in ${file} yourself; the installer could not write it.")
+  return 1
+}
+
+# Preserve user configuration, avoid repeated writes, and back up once.
+edit_config() {
+  local key=$1 value=$2 file backup
+  file=$(config_file)
+  # Edit the target of a link, as Hermes does, so that the link stays.
   if [ -L "$file" ]; then
-    warn "Refusing to edit symlinked configuration: $file"
-    return 1
+    file=$(readlink -f -- "$file") || return 1
   fi
-  mkdir -p "$(dirname "$file")"
+  mkdir -p "$(dirname "$file")" || return 1
   if [ -f "$file" ] && grep -Eq "^[[:space:]]*${key}[[:space:]]*=[[:space:]]*${value}[[:space:]]*$" "$file"; then
     return 0
   fi
   if [ -f "$file" ] && [ "$config_backed_up" = 0 ]; then
-    backup=$(mktemp "${file}.bak.XXXXXXXX")
-    cp -p -- "$file" "$backup"
+    backup=$(mktemp "${file}.bak.XXXXXXXX") || return 1
+    cp -p -- "$file" "$backup" || { rm -f -- "$backup"; return 1; }
     ok "Backed up Hermes configuration to $backup"
     config_backed_up=1
   fi
-  touch "$file"
+  touch "$file" || return 1
   if grep -Eq "^[[:space:]]*${key}[[:space:]]*=" "$file"; then
-    sed -i -E "s|^[[:space:]]*${key}[[:space:]]*=.*|${key} = ${value}|" "$file"
+    sed -i -E "s|^[[:space:]]*${key}[[:space:]]*=.*|${key} = ${value}|" "$file" || return 1
   else
-    printf '%s = %s\n' "$key" "$value" >>"$file"
+    # A file edited by hand can end without a line break.
+    [ -z "$(tail -c1 -- "$file")" ] || echo >>"$file" || return 1
+    printf '%s = %s\n' "$key" "$value" >>"$file" || return 1
   fi
   config_changed=1
 }
@@ -812,6 +825,17 @@ has_kms_installed() {
 use_installed_kms() {
   kms_expected_version=$(kms_base_version "$1")
   if has_kms_installed; then kms_ready=1; fi
+}
+
+# The same after a source build that was declined, or that failed before it
+# removed the driver. It may already have selected the new source for the broker.
+keep_kms_before_build() {
+  [ -n "$1" ] || return 0
+  if ! keep_installed_kms_main; then
+    broker_from_source=0
+    use_installed_kms "$1"
+  fi
+  if [ "$kms_ready" = 1 ]; then info "Using the installed Hermes-KMS module."; fi
 }
 
 verify_kms_installed() {
@@ -1042,7 +1066,7 @@ backup_config_for_update() {
   local file backup
   file=$(config_file)
   [ -f "$file" ] || return 0
-  [ ! -L "$file" ] || { warn "Refusing symlinked Hermes configuration: $file"; return 1; }
+  file=$(readlink -f -- "$file") || return 1
   backup=$(mktemp "${file}.bak.XXXXXXXX") || return 1
   cp -p -- "$file" "$backup" || return 1
   config_backed_up=1
@@ -1331,7 +1355,7 @@ install_fedora_kms_source_packages() {
 }
 
 install_kms_from_source() {
-  local ref=$1 src="${workdir}/Hermes-KMS" commit=""
+  local ref=$1 src="${workdir}/Hermes-KMS" commit="" before
   can_install_kms_from_source "$ref" || return 1
   pkg_install git || return 1
   run git clone --depth 1 --single-branch --branch "$ref" "https://github.com/${KMS_REPO}.git" "$src" || return 1
@@ -1350,10 +1374,15 @@ install_kms_from_source() {
     install_fedora_kms_source_packages "$src" "$commit"
     return
   fi
+  before=$(dkms status -m hermes-kms 2>/dev/null |
+    awk -F '[/,:]' '$1 == "hermes-kms" && /: installed/ { print $2; exit }' || true)
   if ! as_root make -C "$src" dkms-install; then
     if has_kms_installed; then
       warn "DKMS reports the driver installed, but the source install did not finish."
       kms_runtime_diagnostics
+    elif [ -n "$before" ] && ! dkms status -m hermes-kms 2>/dev/null | grep -q ': installed'; then
+      # The driver's Makefile removes every older version before it builds.
+      notes+=("The failed build removed Hermes-KMS $before, which was installed before. Rerun this installer to install the driver again.")
     fi
     return 1
   fi
@@ -1479,7 +1508,7 @@ EVDI remains the default Hermes virtual-display backend. Select Hermes-KMS
 to enable its zero-copy path and the independent-session capabilities.
 EOF
   if ask "Make Hermes-KMS Hermes' virtual display backend?" y; then
-    set_config virtual_display_backend hermes_kms
+    set_config virtual_display_backend hermes_kms || return 0
   else
     notes+=("Hermes-KMS installed but not selected: set virtual_display_backend = hermes_kms in $(config_file) to use it.")
   fi
@@ -1523,17 +1552,15 @@ EOF
   fi
   if [ "$keep" = 0 ] && ! ask "$question" y; then
     keep_installed_kms_main && return 0
-    if find_kms_release && has_kms_installed; then
-      kms_ready=1
-      info "Using the installed Hermes-KMS module."
-    fi
+    [ -z "$installed" ] || use_installed_kms "$installed"
+    if [ "$kms_ready" = 1 ]; then info "Using the installed Hermes-KMS module."; fi
     return 0
   fi
 
   local from_main=0
   if ask "Build Hermes-KMS from upstream ${KMS_DEVELOPMENT_BRANCH} (experimental)?" n; then
     if ! can_install_kms_from_source "$KMS_DEVELOPMENT_BRANCH"; then
-      if find_kms_release && has_kms_installed; then kms_ready=1; fi
+      [ -z "$installed" ] || use_installed_kms "$installed"
       notes+=("Kept the installed Hermes-KMS packages; the requested development build was skipped.")
       return 0
     fi
@@ -1552,17 +1579,20 @@ EOF
   if ! install_driver_build_tools || { [ "$DRY_RUN" = 0 ] && ! kernel_headers_present; }; then
     warn "The build tools or headers for kernel $(uname -r) are missing; Hermes-KMS installation skipped."
     notes+=("Hermes-KMS was not installed: install the headers for kernel $(uname -r) and rerun this installer.")
+    keep_kms_before_build "$installed"
     return 0
   fi
 
   if [ "$from_main" = 1 ]; then
     if ! install_kms_from_source "$KMS_DEVELOPMENT_BRANCH"; then
       notes+=("The requested Hermes-KMS development build was not installed successfully.")
+      keep_kms_before_build "$installed"
       return 0
     fi
   else
     if ! find_kms_release; then
       notes+=("Hermes-KMS was not installed: its latest release could not be read from GitHub. Rerun this installer later.")
+      keep_kms_before_build "$installed"
       return 0
     fi
     info "The latest Hermes-KMS release is ${KMS_RELEASE#v}."
@@ -1583,10 +1613,12 @@ fetching unreviewed changes from the moving development branch.
 EOF
       if ! ask "Build Hermes-KMS from its stable release tag?" n; then
         notes+=("Hermes-KMS was not installed; check the driver's release packages for your distribution.")
+        keep_kms_before_build "$installed"
         return 0
       fi
       if ! install_kms_from_source "$KMS_RELEASE"; then
         notes+=("The requested Hermes-KMS release source build was not installed successfully.")
+        keep_kms_before_build "$installed"
         return 0
       fi
     fi
@@ -1627,15 +1659,29 @@ install_kms_broker() {
     as_root udevadm control --reload-rules
   else
     find_kms_release || { warn "Cannot read Hermes-KMS broker release."; return 1; }
-    assets=$kms_release_assets
-    url=$(kms_package_url "$assets" broker)
-    if [ -z "$url" ]; then
-      warn "No matching private-seat package for $(system_name)."
+    # Empty when the driver is the release's, or will be after a dry run.
+    core=""
+    [ "$DRY_RUN" = 1 ] || core=$(kms_base_version "$(kms_installed_version || true)")
+    [ "$core" != "${KMS_RELEASE#v}" ] || core=""
+    broker=$(kms_base_version "$(installed_package_version "$(kms_broker_package_name)" || true)")
+    if [ -n "$core" ] && [ "$broker" = "$core" ]; then
+      info "Using the installed broker of Hermes-KMS $core."
+    elif [ -n "$core" ] && [ "$distro" != arch ]; then
+      # Except on Arch, the package needs the driver of the same version.
+      warn "The broker of Hermes-KMS ${KMS_RELEASE#v} needs that driver version, but $core is installed."
+      notes+=("The private-seat broker was not installed: it needs the Hermes-KMS ${KMS_RELEASE#v} driver, and $core is installed.")
       return 1
+    else
+      assets=$kms_release_assets
+      url=$(kms_package_url "$assets" broker)
+      if [ -z "$url" ]; then
+        warn "No matching private-seat package for $(system_name)."
+        return 1
+      fi
+      file="${workdir}/$(url_basename "$url")"
+      download_checked_kms "$assets" "$url" "$file" || return 1
+      install_driver_package "$file"
     fi
-    file="${workdir}/$(url_basename "$url")"
-    download_checked_kms "$assets" "$url" "$file" || return 1
-    install_driver_package "$file"
   fi
 
   if [ "$DRY_RUN" = 0 ] && [ ! -x /usr/lib/hermes-kms/hermes-kms-setup ]; then
@@ -1948,11 +1994,9 @@ without Hermes' Gamescope and the private-seat broker. kwin_virtual runs those
 apps inside the KWin virtual desktop instead. Rerun this installer and choose
 the Gamescope step later to switch back.
 EOF
-    set_config isolation_method kwin_virtual
-    current=kwin_virtual
+    if set_config isolation_method kwin_virtual; then current=kwin_virtual; fi
   elif [ "$current" = kwin_virtual ] && [ "$did_isolated" = 1 ]; then
-    if ask "Make gamescope the isolation method for apps that ask for a virtual display?" y; then
-      set_config isolation_method gamescope
+    if ask "Make gamescope the isolation method for apps that ask for a virtual display?" y && set_config isolation_method gamescope; then
       current=gamescope
     fi
   fi
@@ -2081,17 +2125,11 @@ EOF
 
   explain <<'EOF'
 An optional private /dev hides host input controllers, keyboard and audio
-devices from the remote game. It needs capabilities on the Hermes binary.
-Review this permission carefully: cap_sys_admin is very powerful. Packages
-may reset capabilities during an upgrade.
+devices from the remote game. The capabilities it needs, among them the very
+powerful cap_sys_admin, come with the Hermes package. The private /dev is on
+where they are set; turn it off for an app with "Hide host devices" and
+"Hide host sound devices" in its settings.
 EOF
-  if ask "Allow private /dev device isolation?" n; then
-    if [ "$DRY_RUN" = 0 ] && ! command -v setcap >/dev/null 2>&1; then
-      warn "setcap missing; install your distribution's libcap tools first."
-    else
-      as_root setcap cap_sys_admin,cap_mknod,cap_sys_chroot+p /usr/bin/hermes
-    fi
-  fi
   did_isolated=1
   ok "Dedicated Gamescope session prerequisites configured."
   setup_optional_brokers
@@ -2128,8 +2166,11 @@ EOF
     warn "Elsewhere, use Gamescope isolation, or hermes_kms_session_compositor = weston (which needs the private-seat broker)."
   fi
 
-  set_config virtual_display_backend hermes_kms
-  set_config hermes_kms_isolated_sessions enabled
+  if ! set_config virtual_display_backend hermes_kms ||
+     ! set_config hermes_kms_isolated_sessions enabled; then
+    warn "Skipping independent sessions: they are not enabled in the configuration."
+    return 0
+  fi
   if [ "$DRY_RUN" = 1 ] || [ -x /usr/bin/hermes-detached-session ]; then
     did_kwin_virtual=1
     ok "Independent-session capability enabled; shared streaming remains available."
@@ -2299,7 +2340,10 @@ EOF
   fi
   if [ "$(config_value virtual_display_backend)" != hermes_kms ]; then
     info "Selecting Hermes-KMS for the requested pre-login streaming setup."
-    set_config virtual_display_backend hermes_kms || return 1
+    if ! set_config virtual_display_backend hermes_kms; then
+      notes+=("Pre-login startup was not enabled: it needs Hermes-KMS as the virtual display backend.")
+      return 0
+    fi
   fi
   account=$(id -un)
   if ! id -nG "$account" | tr ' ' '\n' | grep -Fxq input; then
@@ -2554,7 +2598,7 @@ update_hermes() {
     info "Dry-run: would install Hermes $candidate."
     return 0
   fi
-  backup_config_for_update
+  backup_config_for_update || warn "Going on without a copy of the configuration."
   install_local_package ${hermes_apt_flags[@]+"${hermes_apt_flags[@]}"} "$hermes_file" || keep_hermes_after_error "$candidate"
   updated_hermes=1
   ok "Hermes updated. Existing user configuration was preserved."
@@ -2922,8 +2966,7 @@ ready here, so those launches would fail. kwin_virtual runs them inside the
 KWin virtual desktop instead.
 EOF
   if ask "Set isolation_method = kwin_virtual?" n; then
-    set_config isolation_method kwin_virtual
-    isolation_method_note=kwin_virtual
+    if set_config isolation_method kwin_virtual; then isolation_method_note=kwin_virtual; fi
   else
     notes+=("isolation_method defaults to gamescope, which is not ready here; set isolation_method = kwin_virtual or install Hermes' Gamescope.")
   fi
