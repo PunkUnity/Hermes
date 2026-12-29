@@ -2272,7 +2272,7 @@ the host administrator.
   <tbody>
     <tr>
         <td>Description</td>
-        <td colSpan={2}>Hermes will attempt to open ports for streaming over the internet.</td>
+        <td colSpan={2}>Hermes asks the router to open the streaming ports, so clients outside the home can connect.</td>
     </tr>
     <tr>
         <td>Default</td>
@@ -2285,11 +2285,44 @@ the host administrator.
   </tbody>
 </table>
 
+#### Streaming from outside your home
+
+At home you don't need to open any port on the router. For streaming from elsewhere, a VPN is the safest way:
+
+1. **A VPN such as Tailscale or WireGuard.** Leave UPnP off and connect to the host's VPN address. Hermes'
+   ports stay closed to the internet.
+2. **UPnP.** Turn it on in the Web UI under **Configuration > Network**, save and apply. The log says
+   `Completed UPnP port mappings` when the router accepted them. That is not proof that the internet gets
+   through: some providers share one public address between customers, and then you usually need a VPN.
+   Turn UPnP off again when you no longer need it. The router normally closes everything within an hour; look at
+   its own list of forwarded ports to be sure.
+3. **Forwarding ports by hand.** Forward only the ports in the table on the same page, to this host only.
+   Don't put the host in the router's DMZ. Moonlight doesn't need the Web UI port.
+
+With open ports, anyone on the internet can try to connect. Before you open them:
+
+- Keep Hermes up to date.
+- Leave [origin_web_ui_allowed](#origin_web_ui_allowed) on `lan` or `pc`, so the Web UI refuses requests from the internet.
+- Leave [wan_encryption_mode](#wan_encryption_mode) on `1`, which encrypts video when the client asks for it,
+  or set `2` to refuse clients that don't encrypt.
+- Pair new devices at home, and unpair the ones you no longer use. Strangers can send pairing requests too:
+  enter a PIN only for a device you are pairing right now.
+- Under **Device Management**, edit each device that should connect from outside and turn on **Allow Direct
+  Internet Connections**. It is off by default, and a device without it is refused even when the ports are
+  open. Devices on a VPN don't need it.
+
+UPnP being off doesn't always mean closed. If the host has a public IPv6 address and the router lets incoming
+connections through, the same ports can be reached. Block them in the router's or the host's firewall, or set
+[address_family](#address_family) to `ipv4`.
+
+#### How the mapping works
+
 When enabled, UPnP also attempts forwarding through two routers (double NAT). Hermes selects the discovered
 IGD closest to the host's IPv4 address. If that router has a private WAN address and a suitable outer IGD is
 also discoverable, it maps the same ports there to the inner router's WAN address. Both hops follow `upnp`;
-there is no separate double-NAT switch. The application default remains disabled. Container installations
-seed `upnp = enabled` only when creating a configuration without that key.
+there is no separate double-NAT switch. UPnP is off by default, in containers too. Containers created
+with an older version have `upnp = enabled` in their configuration and keep it; turn it off in the Web UI
+under **Configuration > Network** if you only stream at home or over a VPN.
 
 This can avoid manual forwarding on both a personal router and an ISP router, allowing direct remote
 streaming without a VPN relay. Both routers must offer reachable UPnP services. It does not bypass ISP

@@ -42,6 +42,11 @@ docker compose up -d
 
 Then open `https://<host>:47990`.
 
+A new container doesn't open any port on your router. To stream from outside your home, use a VPN or turn on
+UPnP in the web UI; see
+[Streaming from outside your home](../../docs/configuration.md#streaming-from-outside-your-home).
+Containers created with an older version keep UPnP on until you turn it off there.
+
 The compose file grants `SYS_ADMIN` and unconfines seccomp, AppArmor and the
 locked system paths. That is a wide posture, and it is there for Steam's
 pressure-vessel sandbox, which does `mount --make-rslave /` inside its own mount

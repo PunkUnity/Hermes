@@ -75,6 +75,10 @@ const checkboxValues = (() => {
   const mappedValues = (() => {
     const boolValues = mapToBoolRepresentation(model.value);
     if (boolValues !== null) {
+      // Hermes reads "Enabled" and "TRUE" as on too. The box compares the text itself.
+      if (typeof model.value === "string") {
+        model.value = boolValues.value as T;
+      }
       return boolValues.possibleValues;
     }
 

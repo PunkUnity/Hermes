@@ -67,8 +67,9 @@ For Android clients use
 
 For iOS clients use [HE.NET Network Tools](https://apps.apple.com/us/app/he-net-network-tools/id858241710).
 
-If you are testing a remote connection (over the internet), you will need to
-forward the port 5201 (TCP and UDP) from your host.
+If you are testing a remote connection, run the test over a VPN if you have one.
+Over the internet you will need to forward the port 5201 (TCP and UDP) from your
+host. `iperf3` accepts anyone: stop it and remove the forward when you are done.
 
 ### Packet loss (Buffer overrun)
 If the host PC (running Hermes) has a much faster connection to the network

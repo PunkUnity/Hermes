@@ -95,6 +95,21 @@ for add in ensure_conf_key set_conf_key; do
     fail "$add damaged the configuration"
 done
 
+# UPnP opens ports to the internet: a start never turns it on, and keeps what the user chose.
+# shellcheck source=/dev/null
+source <(sed -n -e '/^seed_config() {$/,/^}$/p' "$container/usr/local/bin/entrypoint.sh")
+LEGACY_HERMES_CONFIG="$workdir/sunshine.conf"
+RENDER_NODE="" KMS_ZEROCOPY=false START_PIPEWIRE=false
+rm -- "$HERMES_CONFIG"
+seed_config
+grep -q '^address_family = both$' "$HERMES_CONFIG" || fail "a new configuration was not filled in"
+! grep -q upnp "$HERMES_CONFIG" || fail "a new container opens ports by itself"
+for value in enabled TRUE yes on 1; do
+  printf 'upnp = %s\n' "$value" >"$HERMES_CONFIG"
+  seed_config
+  [ "$(grep upnp "$HERMES_CONFIG")" = "upnp = $value" ] || fail "the user's UPnP setting was changed"
+done
+
 # The focus watcher only acts when Virtual-1 is there without the focus.
 mkdir "$workdir/bin"
 cat >"$workdir/bin/swaymsg" <<'EOF'

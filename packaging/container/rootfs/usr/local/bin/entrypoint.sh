@@ -644,7 +644,7 @@ append_conf_key() {
 # Hermes rewrites this file itself whenever you change settings in the web UI,
 # so merge idempotently: add each required key only when it is absent, and never
 # overwrite a value the user (or Hermes) has already written. These keys enable
-# the Hermes-KMS virtual display backend, dual-stack networking and UPnP.
+# the Hermes-KMS virtual display backend and dual-stack networking.
 ensure_conf_key() {
     local key="$1" val="$2"
     if ! grep -Eq "^[[:space:]]*${key}[[:space:]]*=" "${HERMES_CONFIG}" 2>/dev/null; then
@@ -676,7 +676,9 @@ seed_config() {
     fi
     touch "${HERMES_CONFIG}"
     ensure_conf_key address_family both
-    ensure_conf_key upnp enabled
+    # UPnP opens ports to the internet, so it stays off until the user turns it on.
+    # The Web UI leaves a setting out when it has its default: adding "enabled"
+    # here turned UPnP back on at the next start.
     ensure_conf_key system_tray disabled
     # Name the GPU explicitly. Both of Hermes' fallbacks are wrong on a hybrid
     # host: VAAPI defaults to /dev/dri/renderD128, and capture takes the first
@@ -839,5 +841,6 @@ sanitize_apps
 configure_steam_app
 log "launching hermes with config: ${HERMES_CONFIG}"
 log "web UI will be available at https://<host>:47990"
+log "UPnP opens the streaming ports to the internet. New containers leave it off, older ones turned it on. If you only stream at home or over a VPN, keep it off in the web UI under Configuration > Network."
 cd /config
 exec /usr/bin/hermes "${HERMES_CONFIG}" "$@"

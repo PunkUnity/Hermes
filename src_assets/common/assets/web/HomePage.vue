@@ -12,6 +12,9 @@ import UpdateNotice from './UpdateNotice.vue'
 import HermesVersion, { type GithubRelease } from './hermes_version'
 import type { ConfigurationResponse } from './config-types'
 import { hostWarnings as computeHostWarnings } from './hostWarnings'
+import { configFlagEnabled } from './configValues'
+import { fetchDeviceAccess } from './portForwarding'
+import type { DeviceAccess } from './portForwarding'
 import { hermesWebsite } from './links'
 const hermesApi = "https://api.github.com/repos/Open-Pantheon/Hermes";
 async function fetchJson<T>(url: string): Promise<T> {
@@ -44,6 +47,7 @@ export default defineComponent({
     return {
       hermesWebsite,
       config: null as ConfigurationResponse | null,
+      deviceAccess: null as DeviceAccess | null,
       version: null as HermesVersion | null,
       stableVersion: null as HermesVersion | null,
       nightlyVersion: null as HermesVersion | null,
@@ -86,6 +90,7 @@ export default defineComponent({
         if (!config || typeof config.platform !== 'string') {
           throw new Error('Invalid configuration response');
         }
+        this.deviceAccess = configFlagEnabled(config.upnp) ? await fetchDeviceAccess() : null;
         this.config = config;
       } catch (e) {
         this.readinessFailed = true;
@@ -192,7 +197,7 @@ export default defineComponent({
       // The body lives in ./hostWarnings so it can be tested without a
       // browser: it feeds the root render, and a value it could not cope
       // with used to blank the whole page rather than drop one banner.
-      return computeHostWarnings(this.config);
+      return computeHostWarnings(this.config, this.deviceAccess);
     },
     readinessResult(): 'ready' | 'warning' | 'error' {
       if (this.readinessFailed || this.hasStartupErrors || this.hostWarnings.some(warning => warning.level === 'danger')) {

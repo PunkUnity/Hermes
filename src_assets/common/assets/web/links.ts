@@ -7,6 +7,7 @@ export const hermesDocs = {
   troubleshooting: `${hermesWebsite}troubleshooting/`,
   appExamples: `${hermesWebsite}app_examples/`,
   clientPermissions: `${hermesWebsite}api/#get-apihestiav1clientpermissions`,
+  internetStreaming: `${hermesWebsite}configuration/#streaming-from-outside-your-home`,
   displayMode: `${hermesWebsite}app_examples/#changing-resolution-and-refresh-rate`,
   preparationCommands: `${hermesWebsite}app_examples/#prep-commands`,
 }

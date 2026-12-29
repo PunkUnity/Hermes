@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Configuration } from '../../config-types'
 import { computed, ref } from 'vue'
-import Checkbox from "../../Checkbox.vue";
+import InternetAccess from './network/InternetAccess.vue'
 
 const props = defineProps<{
   platform: string;
@@ -16,6 +16,8 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
 
 <template>
   <div id="network" class="config-page">
+    <InternetAccess :config="config"></InternetAccess>
+
     <div class="mb-3">
       <label for="hestia_webtransport_port" class="form-label">{{ $t('config.hestia_webtransport_port') }}</label>
       <input id="hestia_webtransport_port" type="number" min="0" max="65535" step="1"
@@ -64,14 +66,6 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
              class="form-control" v-model="config.hestia_browser_websocket_private_key" />
       <div class="form-text">{{ $t('config.hestia_browser_websocket_private_key_desc') }}</div>
     </div>
-
-    <!-- UPnP -->
-    <Checkbox class="mb-3"
-              id="upnp"
-              locale-prefix="config"
-              v-model="config.upnp"
-              default="false"
-    ></Checkbox>
 
     <!-- Address family -->
     <div class="mb-3">
@@ -136,19 +130,14 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
           <td></td>
         </tr>
         <tr>
-          <!-- Video, Control, Audio -->
+          <!-- Video, Control, Audio, Microphone, Bandwidth test -->
           <td>{{ $t('config.port_udp') }}</td>
-          <td>{{+effectivePort + 9}} - {{+effectivePort + 11}}</td>
-          <td></td>
+          <td>{{+effectivePort + 9}} - {{+effectivePort + 13}}</td>
+          <td>{{ $t('config.port_media', { microphone: +effectivePort + 12, bandwidth: +effectivePort + 13 }) }}</td>
         </tr>
-        <!--            <tr>-->
-        <!--              &lt;!&ndash; Mic &ndash;&gt;-->
-        <!--              <td>UDP</td>-->
-        <!--              <td>{{+effectivePort + 13}}</td>-->
-        <!--              <td></td>-->
-        <!--            </tr>-->
         </tbody>
       </table>
+      <div class="form-text mb-3">{{ $t('config.port_forward_note') }}</div>
       <!-- add warning about exposing web ui to the internet -->
       <div class="alert alert-warning" v-if="config.origin_web_ui_allowed === 'wan'">
         <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.port_warning') }}
@@ -193,6 +182,9 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
         <option value="2">{{ $t('config.wan_encryption_mode_2') }}</option>
       </select>
       <div class="form-text">{{ $t('config.wan_encryption_mode_desc') }}</div>
+      <div class="alert alert-warning mt-2 mb-0" v-if="String(config.wan_encryption_mode) === '0'">
+        <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.wan_encryption_mode_warning') }}
+      </div>
     </div>
 
     <!-- Ping Timeout -->

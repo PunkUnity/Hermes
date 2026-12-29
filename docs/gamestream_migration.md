@@ -10,7 +10,8 @@ directory you choose. It writes Sunshine's `apps.json`, which Hermes reads the s
 
 ## Internet Streaming
 If you are using the Moonlight Internet Hosting Tool, you can remove it from your system when you migrate.
-To stream over the Internet with a UPnP-capable router, enable the UPnP option in the Web UI.
+To stream over the Internet, use a VPN or enable the UPnP option in the Web UI. UPnP opens ports to the internet:
+read [Streaming from outside your home](configuration.md#streaming-from-outside-your-home) first.
 
 > [!NOTE]
 > Running Hermes together with versions of the Moonlight Internet Hosting Tool prior to v5.6 will cause UPnP

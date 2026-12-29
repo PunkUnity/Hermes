@@ -654,7 +654,7 @@ by default. You may replace *localhost* with your internal ip address.
 4. When the client displays a PIN:
 
    - Login to the web ui
-   - Go to "PIN" in the Navbar
+   - Go to "Device Management" in the Navbar
    - Type in your PIN and press Enter, you should get a Success Message
    - In your client, select an application from the list
 
