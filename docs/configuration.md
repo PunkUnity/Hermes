@@ -3557,7 +3557,8 @@ This option only applies for H.264 and HEVC when using VA-API [encoder](#encoder
         <td>Description</td>
         <td colSpan={2}>
 
-FFmpeg VA-API quality (global_quality) option. -1 leaves the codec default; otherwise 0-8, where lower values mean higher quality.
+The driver's VA-API quality level, for H.264, HEVC and AV1. -1 leaves the driver's default. What 0-8 mean depends on the
+driver: on AMD (Mesa), 0 is the fastest and 1 is balanced. A slower level takes more encoding time per frame.
 
 :::note
 
@@ -3588,7 +3589,8 @@ Only applies when using the VA-API [encoder](#encoder).
 
 Rolling intra refresh: the encoder refreshes a band of rows in every frame, the whole picture every half
 second. A frame lost on the network then heals on its own, so Hermes offers reference frame invalidation
-and a client that lost frames keeps decoding instead of waiting for a key frame.
+and a client that lost frames keeps decoding instead of waiting for a key frame. This works for H.264
+and HEVC; AV1 recovers with a key frame.
 
 :::note
 

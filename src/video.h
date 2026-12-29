@@ -311,7 +311,8 @@ namespace video {
 
     virtual void request_normal_frame() = 0;
 
-    virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+    /// @return Whether the client needs a key frame to recover, which the caller then requests.
+    virtual bool invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
   };
 
   // encoders

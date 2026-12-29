@@ -10,6 +10,10 @@
 #include <src/video.h>
 #include <thread>
 
+extern "C" {
+#include <libavutil/opt.h>
+}
+
 struct EncoderTest: PlatformTestSuite, testing::WithParamInterface<video::encoder_t *> {
   void SetUp() override {
     auto &encoder = *GetParam();
@@ -162,6 +166,26 @@ TEST(PyroWaveFrameBudget, KeepsAFloorForTinyBitrates) {
 
 TEST(PyroWaveFrameBudget, SurvivesAMissingFrameRateOrBitrate) {
   EXPECT_EQ(video::pyrowave_frame_budget(pyrowave_config(1280, 720, 0, 0)), 16u * 1024u);
+}
+
+// FFmpeg silently ignores an option its encoder does not have.
+TEST(EncoderOptions, ExistInFfmpeg) {
+  for (const auto *encoder : {&video::nvenc, &video::vaapi}) {
+    for (const auto *codec : {&encoder->h264, &encoder->hevc, &encoder->av1}) {
+      const auto *ffmpeg_encoder = avcodec_find_encoder_by_name(codec->name.c_str());
+      if (!ffmpeg_encoder) {
+        continue;
+      }
+      const auto *options = ffmpeg_encoder->priv_class;
+      for (const auto &option : codec->common_options) {
+        // Newer than some FFmpeg versions, and off by default.
+        if (option.name == "cbr_padding") {
+          continue;
+        }
+        EXPECT_TRUE(av_opt_find(&options, option.name.c_str(), nullptr, 0, AV_OPT_SEARCH_FAKE_OBJ)) << codec->name << ' ' << option.name;
+      }
+    }
+  }
 }
 
 TEST(ForceSdr, AnAppSetToSdrIsNeverStreamedInHdr) {

@@ -422,7 +422,8 @@ namespace video {
     void request_normal_frame() override {
     }
 
-    void invalidate_ref_frames(int64_t, int64_t) override {
+    bool invalidate_ref_frames(int64_t, int64_t) override {
+      return false;
     }
 
     std::unique_ptr<platf::avcodec_encode_device_t> device;
@@ -542,6 +543,7 @@ namespace video {
       dolby_mastering = other.dolby_mastering;
 
       inject = other.inject;
+      last_key_frame = other.last_key_frame;
       frame_submitted = other.frame_submitted;
       other.frame_submitted = false;
       intra_refresh_frames = other.intra_refresh_frames;
@@ -574,11 +576,15 @@ namespace video {
       }
     }
 
-    void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
+    bool invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
       if (intra_refresh_frames <= 0) {
-        BOOST_LOG(error) << "Encoder doesn't support reference frame invalidation";
-        request_idr_frame();
-        return;
+        // The client repeats its request for every frame it drops until the
+        // key frame arrives. If that one is lost too, the request includes it.
+        if (last_frame < last_key_frame) {
+          return false;
+        }
+        BOOST_LOG(info) << "Frames "sv << first_frame << '-' << last_frame << " lost; sending a key frame"sv;
+        return true;
       }
 
       // The encoder refreshes a band of rows in every frame, so whatever the
@@ -593,11 +599,12 @@ namespace video {
       next_after_invalidation = true;
       if (first_frame <= recovering_until) {
         recovering_until = std::max(recovering_until, last_frame);
-        return;
+        return false;
       }
       recovering_until = last_frame;
       BOOST_LOG(info) << "Frames "sv << first_frame << '-' << last_frame
                       << " lost; intra refresh heals them within "sv << intra_refresh_frames << " frames"sv;
+      return false;
     }
 
     avcodec_ctx_t avcodec_ctx;
@@ -627,6 +634,8 @@ namespace video {
     bool next_after_invalidation {false};
     /// The last frame of the loss being recovered; requests up to it are repeats.
     int64_t recovering_until {-1};
+    /// The last key frame that was encoded.
+    int64_t last_key_frame {-1};
   };
 
   class nvenc_encode_session_t: public encode_session_t {
@@ -650,14 +659,8 @@ namespace video {
       force_idr = false;
     }
 
-    void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
-      if (!device || !device->nvenc) {
-        return;
-      }
-
-      if (!device->nvenc->invalidate_ref_frames(first_frame, last_frame)) {
-        force_idr = true;
-      }
+    bool invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
+      return device && device->nvenc && !device->nvenc->invalidate_ref_frames(first_frame, last_frame);
     }
 
     nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index) {
@@ -748,7 +751,7 @@ namespace video {
         {"tune"s, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
+        {"spatial-aq"s, &config::video.nv_legacy.aq},
       },
       {},  // SDR-specific options
       {},  // HDR-specific options
@@ -769,7 +772,7 @@ namespace video {
         {"tune"s, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
+        {"spatial-aq"s, &config::video.nv_legacy.aq},
       },
       {
         // SDR-specific options
@@ -796,7 +799,7 @@ namespace video {
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"coder"s, &config::video.nv_legacy.h264_coder},
         {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
+        {"spatial-aq"s, &config::video.nv_legacy.aq},
       },
       {
         // SDR-specific options
@@ -1313,14 +1316,18 @@ namespace video {
     return pipeline_metrics_state.published;
   }
   namespace {
-    /// vaapi_intra_refresh: rolling intra refresh, when FFmpeg and the driver can do it.
-    bool vaapi_intra_refresh_requested() {
-      return config::video.vaapi.intra_refresh;
-    }
-
     /// A session opened during the current encoder probe had intra refresh.
     bool probe_saw_intra_refresh = false;
   }  // namespace
+
+  /**
+   * vaapi_intra_refresh: rolling intra refresh, when FFmpeg and the driver can do it.
+   * Not for AV1: its frames take their entropy tables from the frame before, so
+   * after a lost frame even the refreshed rows decode wrongly until a key frame.
+   */
+  bool vaapi_intra_refresh_requested(const config_t &config) {
+    return config::video.vaapi.intra_refresh && config.videoFormat != 2;
+  }
 
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {
@@ -1875,6 +1882,7 @@ namespace video {
 
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
+        session.last_key_frame = av_packet->pts;
       }
 
       if ((frame->flags & AV_FRAME_FLAG_KEY) && !(av_packet->flags & AV_PKT_FLAG_KEY)) {
@@ -2380,7 +2388,8 @@ namespace video {
         av_dict_set_int(&options, "dpb_size", config.numRefFrames, 0);
       }
       if (config::video.vaapi.quality >= 0 && encoder.name == "vaapi") {
-        av_dict_set_int(&options, "quality", config::video.vaapi.quality, 0);
+        // Only h264_vaapi has a "quality" option; all of them read this field.
+        ctx->compression_level = config::video.vaapi.quality;
       }
       if (config.chromaSamplingType == 1) {
         for (auto &option : (config.dynamicRange ? video_format.hdr444_options : video_format.sdr444_options)) {
@@ -2436,7 +2445,7 @@ namespace video {
       // Rolling intra refresh lets a client recover from a lost frame
       // without a key frame (see invalidate_ref_frames()). It needs an
       // FFmpeg whose VAAPI encoders have the option; others ignore it.
-      if (encoder.name == "vaapi"sv && vaapi_intra_refresh_requested()) {
+      if (encoder.name == "vaapi"sv && vaapi_intra_refresh_requested(config)) {
         av_dict_set_int(&options, "intra_refresh", std::max(1, config.framerate / 2), 0);
       }
 
@@ -2575,7 +2584,7 @@ namespace video {
     }
 
     int64_t intra_refresh_frames = 0;
-    if (encoder.name == "vaapi"sv && vaapi_intra_refresh_requested()) {
+    if (encoder.name == "vaapi"sv && vaapi_intra_refresh_requested(config)) {
       // The patched encoder reads 0 back when the driver cannot do it.
       if (av_opt_get_int(ctx->priv_data, "intra_refresh", 0, &intra_refresh_frames) < 0) {
         intra_refresh_frames = 0;
@@ -2900,7 +2909,7 @@ namespace video {
 
       while (invalidate_ref_frames_events->peek()) {
         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
-          session->invalidate_ref_frames(frames->first, frames->second);
+          requested_idr_frame |= session->invalidate_ref_frames(frames->first, frames->second);
         }
       }
 
