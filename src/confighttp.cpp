@@ -1064,21 +1064,6 @@ namespace confighttp {
   }
 
   /**
-   * @brief Get the clients page.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   */
-  void getClientsPage(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request, true)) {
-      return;
-    }
-
-    print_req(request);
-
-    send_web_page(response, request, "clients.html");
-  }
-
-  /**
    * @brief Get the configuration page.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1468,7 +1453,9 @@ namespace confighttp {
       proc::migrate_apps(&fileTree, &inputTree);
 
       // Write the updated file tree back to disk.
-      file_handler::write_file(config::stream.file_apps.c_str(), fileTree.dump(4));
+      if (!file_handler::update_file(config::stream.file_apps, fileTree.dump(4))) {
+        throw std::runtime_error("Couldn't write " + config::stream.file_apps);
+      }
       proc::refresh(config::stream.file_apps);
 
       // Prepare and send the output response.
@@ -1603,7 +1590,9 @@ namespace confighttp {
       fileTree["apps"] = reordered_apps_list;
 
       // Write the modified fileTree back to the apps configuration file.
-      file_handler::write_file(config::stream.file_apps.c_str(), fileTree.dump(4));
+      if (!file_handler::update_file(config::stream.file_apps, fileTree.dump(4))) {
+        throw std::runtime_error("Couldn't write " + config::stream.file_apps);
+      }
 
       // Notify relevant parts of the system that the apps configuration has changed.
       proc::refresh(config::stream.file_apps);
@@ -1658,7 +1647,9 @@ namespace confighttp {
       }
 
       // Write the updated JSON back to the file.
-      file_handler::write_file(config::stream.file_apps.c_str(), fileTree.dump(4));
+      if (!file_handler::update_file(config::stream.file_apps, fileTree.dump(4))) {
+        throw std::runtime_error("Couldn't write " + config::stream.file_apps);
+      }
       proc::refresh(config::stream.file_apps);
 
       // Prepare and send the response.
@@ -3815,6 +3806,33 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
+  std::string config_file_text(const nlohmann::json &settings) {
+    std::string text;
+    for (const auto &[k, v] : settings.items()) {
+      if (v.is_null()) {
+        continue;
+      }
+
+      // v.dump() will dump valid json, which we do not want for strings in the config right now
+      // we should migrate the config file to straight json and get rid of all this nonsense
+      auto value = v.is_string() ? v.get<std::string>() : v.dump();
+      // Blanks around a value mean nothing in the file, and not all of them read back.
+      value.erase(value.find_last_not_of(" \t") + 1);
+      value.erase(0, value.find_first_not_of(" \t"));
+      if (value.empty()) {
+        continue;
+      }
+
+      const auto line = k + " = " + value + '\n';
+      const auto read_back = config::parse_config(line);
+      if (read_back.size() != 1 || read_back.begin()->second != value) {
+        throw std::runtime_error("The settings file can't hold the value of \"" + k + "\": '#' starts a comment there, a value that starts with '[' ends at its ']', and line breaks can't be stored. Nothing was saved.");
+      }
+      text += line;
+    }
+    return text;
+  }
+
   /**
    * @brief Save the configuration settings.
    * @param response The HTTP response object.
@@ -3840,20 +3858,11 @@ namespace confighttp {
     std::stringstream ss;
     ss << request->content.rdbuf();
     try {
-      // TODO: Input Validation
-      std::stringstream config_stream;
       nlohmann::json output_tree;
       nlohmann::json input_tree = nlohmann::json::parse(ss);
-      for (const auto &[k, v] : input_tree.items()) {
-        if (v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
-          continue;
-        }
-
-        // v.dump() will dump valid json, which we do not want for strings in the config right now
-        // we should migrate the config file to straight json and get rid of all this nonsense
-        config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
+      if (!file_handler::update_file(config::sunshine.config_file, config_file_text(input_tree))) {
+        throw std::runtime_error("Couldn't write " + config::sunshine.config_file);
       }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
       // Plasma reads this at login, so it should not wait for a Hermes restart.
       // The web UI leaves out values equal to the default, which is disabled.
       {
@@ -4466,8 +4475,10 @@ fi')CLIP";
           if (newPassword.empty() || newPassword != confirmPassword)
             errors.push_back("Password Mismatch");
           else {
-            http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword);
-            http::reload_user_creds(config::sunshine.credentials_file);
+            if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword) ||
+                http::reload_user_creds(config::sunshine.credentials_file)) {
+              throw std::runtime_error("Couldn't write " + config::sunshine.credentials_file);
+            }
             sessionCookie.clear(); // force re-login
             output_tree["status"] = true;
           }

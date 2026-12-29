@@ -1092,11 +1092,11 @@ alone. A game run without Steam Input then has no controller.
     </tr>
     <tr>
         <td>Default</td>
-        <td colSpan={2}>`enabled`</td>
+        <td colSpan={2}>`disabled`</td>
     </tr>
     <tr>
         <td>Example</td>
-        <td colSpan={2}>`enable_input_only_mode = disabled`</td>
+        <td colSpan={2}>`enable_input_only_mode = enabled`</td>
     </tr>
   </tbody>
 </table>
@@ -2856,11 +2856,11 @@ at your desired streaming settings on your hardware.
     </tr>
     <tr>
         <td>Default</td>
-        <td colSpan={2}>`disabled`</td>
+        <td colSpan={2}>`enabled`</td>
     </tr>
     <tr>
         <td>Example</td>
-        <td colSpan={2}>`limit_framerate = enabled`</td>
+        <td colSpan={2}>`limit_framerate = disabled`</td>
     </tr>
   </tbody>
 </table>

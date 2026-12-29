@@ -127,3 +127,41 @@ TEST(FileHandlerTests, WriteFileAtomicFailureLeavesNothingBehind) {
   EXPECT_FALSE(file_handler::write_file_atomic(filename.string(), "contents"));
   EXPECT_FALSE(std::filesystem::exists(filename.parent_path()));
 }
+
+TEST(FileHandlerTests, WriteFileReportsAFullDisk) {
+  if (!std::filesystem::exists("/dev/full")) {
+    GTEST_SKIP() << "no /dev/full";
+  }
+  EXPECT_EQ(file_handler::write_file("/dev/full", "contents"), -1);
+}
+
+TEST(FileHandlerTests, UpdateFileKeepsThePermissionsAndTheLink) {
+  const auto directory = SunshineEnvironment::artifact_directory / "update";
+  std::filesystem::remove_all(directory);
+  std::filesystem::create_directories(directory / "dotfiles");
+  const auto file = directory / "dotfiles/hermes.conf";
+  const auto link = directory / "hermes.conf";
+  std::ofstream {file} << "old contents that are longer than the new ones";
+  std::filesystem::permissions(file, static_cast<std::filesystem::perms>(0640));
+  std::filesystem::create_symlink("dotfiles/hermes.conf", link);
+  // A reader that has the old file open still sees all of it.
+  std::ifstream reader {file};
+
+  ASSERT_TRUE(file_handler::update_file(link.string(), "port = 48000"));
+
+  EXPECT_TRUE(std::filesystem::is_symlink(link));
+  EXPECT_EQ(file_handler::read_file(file.c_str()), "port = 48000");
+  EXPECT_EQ(std::filesystem::status(file).permissions(), static_cast<std::filesystem::perms>(0640));
+  std::string old;
+  std::getline(reader, old);
+  EXPECT_EQ(old, "old contents that are longer than the new ones");
+}
+
+TEST(FileHandlerTests, UpdateFileCreatesAFileAndReportsAFailure) {
+  const auto directory = SunshineEnvironment::artifact_directory / "update-new";
+  std::filesystem::remove_all(directory);
+  EXPECT_FALSE(file_handler::update_file((directory / "hermes.conf").string(), "contents"));
+  std::filesystem::create_directories(directory);
+  EXPECT_TRUE(file_handler::update_file((directory / "hermes.conf").string(), "contents"));
+  EXPECT_EQ(file_handler::read_file((directory / "hermes.conf").c_str()), "contents");
+}

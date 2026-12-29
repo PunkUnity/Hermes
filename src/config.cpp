@@ -90,6 +90,17 @@ namespace config {
     }
   }  // namespace sw
 
+  /** Reads the JSON of an option. JSON that can't be read must not keep Hermes from starting: it is logged and left out. */
+  static bool read_json_option(const std::string &name, std::istream &json, boost::property_tree::ptree &tree) {
+    try {
+      boost::property_tree::read_json(json, tree);
+      return true;
+    } catch (const boost::property_tree::json_parser_error &err) {
+      BOOST_LOG(error) << "config: ignoring ["sv << name << "], which isn't valid JSON: "sv << err.message();
+      return false;
+    }
+  }
+
   namespace dd {
     video_t::dd_t::config_option_e config_option_from_view(const ::std::string_view value) {
 #define _CONVERT_(x) \
@@ -159,12 +170,15 @@ namespace config {
       json_stream << "{\"dd_mode_remapping\":" << value << "}";
 
       boost::property_tree::ptree json_tree;
-      boost::property_tree::read_json(json_stream, json_tree);
-
       video_t::dd_t::mode_remapping_t output;
-      parse_entry_list(json_tree.get_child("dd_mode_remapping.mixed"), output.mixed);
-      parse_entry_list(json_tree.get_child("dd_mode_remapping.resolution_only"), output.resolution_only);
-      parse_entry_list(json_tree.get_child("dd_mode_remapping.refresh_rate_only"), output.refresh_rate_only);
+      if (!read_json_option("dd_mode_remapping", json_stream, json_tree)) {
+        return output;
+      }
+
+      const boost::property_tree::ptree none;
+      parse_entry_list(json_tree.get_child("dd_mode_remapping.mixed", none), output.mixed);
+      parse_entry_list(json_tree.get_child("dd_mode_remapping.resolution_only", none), output.resolution_only);
+      parse_entry_list(json_tree.get_child("dd_mode_remapping.refresh_rate_only", none), output.refresh_rate_only);
 
       return output;
     }
@@ -365,10 +379,55 @@ namespace config {
     return result;
   }
 
+  /**
+   * @return The end of the string that opens at @p quote. A '"' that isn't
+   *         closed on its line doesn't open one, and is skipped on its own.
+   */
+  template<class It>
+  It skip_string(It quote, It end) {
+    for (auto pos = quote + 1; pos != end && !endline(*pos); ++pos) {
+      if (*pos == '"') {
+        return pos + 1;
+      }
+      if (*pos == '\\' && pos + 1 != end && !endline(pos[1])) {
+        ++pos;
+      }
+    }
+
+    return quote + 1;
+  }
+
+  /** Like to_string(), but a '#' inside a string of a list or JSON object isn't a comment. */
+  std::string list_to_string(const char *begin, const char *end) {
+    std::string result;
+
+    while (begin != end) {
+      if (*begin == '#') {
+        begin = std::find_if(begin, end, endline);
+        continue;
+      }
+      const auto next = *begin == '"' ? skip_string(begin, end) : begin + 1;
+      result.append(begin, next);
+      begin = next;
+    }
+
+    return result;
+  }
+
   template<class It>
   It skip_list(It skipper, It end) {
     int stack = 1;
+    bool comment = false;
     while (skipper != end && stack) {
+      if (*skipper == '#') {
+        comment = true;
+      } else if (endline(*skipper)) {
+        comment = false;
+      } else if (*skipper == '"' && !comment) {
+        skipper = skip_string(skipper, end);
+        continue;
+      }
+
       if (*skipper == '[') {
         ++stack;
       }
@@ -417,9 +476,10 @@ namespace config {
       }
     }
 
+    const bool structured = *begin_val == '[' || *begin_val == '{';
     return std::make_pair(
       endl,
-      std::make_pair(to_string(begin, end_name), to_string(begin_val, endl))
+      std::make_pair(to_string(begin, end_name), structured ? list_to_string(begin_val, endl) : to_string(begin_val, endl))
     );
   }
 
@@ -749,7 +809,9 @@ namespace config {
     jsonStream << "{\"prep_cmd\":" << string << "}";
 
     boost::property_tree::ptree jsonTree;
-    boost::property_tree::read_json(jsonStream, jsonTree);
+    if (!read_json_option(name, jsonStream, jsonTree)) {
+      return;
+    }
 
     for (auto &[_, prep_cmd] : jsonTree.get_child("prep_cmd"s)) {
       auto do_cmd = prep_cmd.get_optional<std::string>("do"s);
@@ -775,7 +837,9 @@ namespace config {
     jsonStream << "{\"server_cmd\":" << string << "}";
 
     boost::property_tree::ptree jsonTree;
-    boost::property_tree::read_json(jsonStream, jsonTree);
+    if (!read_json_option(name, jsonStream, jsonTree)) {
+      return;
+    }
 
     for (auto &[_, prep_cmd] : jsonTree.get_child("server_cmd"s)) {
       auto cmd_name = prep_cmd.get_optional<std::string>("name"s);
@@ -834,7 +898,8 @@ namespace config {
       auto key = list[x++];
       auto val = list[x++];
 
-      input.emplace(key, val);
+      // The defaults are in the map already.
+      input.insert_or_assign(key, val);
     }
   }
 

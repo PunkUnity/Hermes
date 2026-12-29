@@ -5436,7 +5436,7 @@ exec "$@"
       changed = true;
     }
     if (changed && persist) {
-      file_handler::write_file(fileName.c_str(), fileTree.dump(4));
+      file_handler::update_file(fileName, fileTree.dump(4));
     }
   }
 

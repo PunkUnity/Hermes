@@ -9,6 +9,7 @@ import Advanced from './configs/tabs/Advanced.vue'
 import AudioVideo from './configs/tabs/AudioVideo.vue'
 import ContainerEncoders from './configs/tabs/ContainerEncoders.vue'
 import {$tp, usePlatformI18n} from './platform-i18n'
+import { isDisplayMode } from './configValues'
 
 import type { ClipboardStatus, Configuration, ConfigurationResponse, EvdiStatus, HermesKmsStatus, PowerInhibitorStatus, PreparationCommand, ServerCommand } from './config-types'
 
@@ -50,6 +51,8 @@ export default defineComponent({
       sessionCompositor: "",
       saved: false,
       restarted: false,
+      saveError: "",
+      loginExpired: false,
       config: null as Configuration | null,
       currentTab: "general",
       tabIcons,
@@ -283,7 +286,13 @@ export default defineComponent({
         const specialOptions = ["dd_mode_remapping", "global_prep_cmd", "global_state_cmd", "server_cmd"]
         for (const optionKey of specialOptions) {
           if (typeof editable[optionKey] === "string") {
-            editable[optionKey] = JSON.parse(editable[optionKey]);
+            try {
+              editable[optionKey] = JSON.parse(editable[optionKey]);
+            } catch {
+              // Hermes ignores it too. Without this the whole page stays empty.
+              editable[optionKey] = null;
+              this.saveError = this.$t('config.option_unreadable', { option: optionKey });
+            }
           } else {
             editable[optionKey] = null;
           }
@@ -339,7 +348,7 @@ export default defineComponent({
     serialize(): Configuration | null {
       if (!this.config) return null;
       // Validate fallback mode
-      if (this.config.fallback_mode && !this.config.fallback_mode.match(/^\d+x\d+x\d+$/)) {
+      if (this.config.fallback_mode && !isDisplayMode(this.config.fallback_mode)) {
         this.config.fallback_mode = fallbackDisplayModeCache;
       } else {
         fallbackDisplayModeCache = this.config.fallback_mode ?? "";
@@ -353,6 +362,8 @@ export default defineComponent({
     save(): Promise<boolean> {
       this.saved = false;
       this.restarted = false;
+      this.saveError = "";
+      this.loginExpired = false;
 
       // create a temp copy of this.config to use for the post request
       const config = this.serialize();
@@ -381,14 +392,20 @@ export default defineComponent({
         },
         method: 'POST',
         body: JSON.stringify(config),
-      }).then((r) => {
+      }).then(async (r) => {
         if (r.status === 200) {
           this.saved = true
           return this.saved
         }
-        else {
-          return false
+        if (r.status === 401) {
+          this.loginExpired = true;
         }
+        const reply: { error?: string } = await r.json().catch(() => ({}));
+        this.saveError = this.$t('config.save_failed', { reason: reply.error || `HTTP ${r.status}` });
+        return false
+      }).catch((e) => {
+        this.saveError = this.$t('config.save_failed', { reason: e.message });
+        return false
       });
     },
     apply() {
@@ -546,6 +563,10 @@ export default defineComponent({
           <div class="configuration-status text-success-emphasis" role="status">
             <span v-if="saved && !restarted">{{ $t('config.apply_note') }}</span>
             <span v-else-if="restarted">{{ $t('config.restart_note') }}</span>
+          </div>
+          <div class="configuration-status text-danger-emphasis" role="alert">
+            <a v-if="loginExpired" href="./login" target="_blank" rel="noopener noreferrer">{{ $t('config.login_expired') }}</a>
+            <template v-else>{{ saveError }}</template>
           </div>
           <div class="d-flex flex-wrap justify-content-end gap-2">
             <button type="button" class="btn btn-primary" @click="save">{{ $t('_common.save') }}</button>

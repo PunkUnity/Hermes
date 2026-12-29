@@ -9,7 +9,37 @@
 #include <src/config.h>
 #include <src/confighttp.h>
 #include <src/network.h>
+#include <stdexcept>
 #include <unordered_map>
+
+TEST(ConfigFileTextTest, WhatIsSavedReadsBackTheSame) {
+  const auto commands = nlohmann::json::array({nlohmann::json::object({{"do", "led '#ff0000' ]"}, {"undo", "[ \"x\" #"}, {"elevated", false}})});
+  const auto text = confighttp::config_file_text(nlohmann::json::object({
+    {"sunshine_name", "  Den "},
+    {"hestia_browser_webtransport_keys", "[04ab, 04cd] \t"},
+    {"adapter_name", "   "},
+    {"global_prep_cmd", commands},
+    {"key_repeat_frequency", 30.5},
+    {"port", 48000},
+    {"ds5_inputtino_randomize_mac", "disabled"},
+    {"external_ip", ""},
+    {"output_name", nullptr},
+  }));
+  const auto vars = config::parse_config(text);
+  EXPECT_EQ(vars.size(), 6U);
+  EXPECT_EQ(vars.at("sunshine_name"), "Den");
+  EXPECT_EQ(vars.at("hestia_browser_webtransport_keys"), "[04ab, 04cd]");
+  EXPECT_EQ(nlohmann::json::parse(vars.at("global_prep_cmd")), commands);
+  EXPECT_EQ(vars.at("key_repeat_frequency"), "30.5");
+  EXPECT_EQ(vars.at("port"), "48000");
+  EXPECT_EQ(vars.at("virtualhid_randomize_mac"), "disabled");
+}
+
+TEST(ConfigFileTextTest, AValueTheFileCannotHoldIsRefused) {
+  for (const auto *value : {"Den #2", "#2", "[Den", "[Den] PC", "Den\nport = 1"}) {
+    EXPECT_THROW(confighttp::config_file_text(nlohmann::json::object({{"sunshine_name", value}})), std::runtime_error) << value;
+  }
+}
 
 TEST(GameModeLocalTokenOriginTest, AllowsOnlyPcAndLanAddresses) {
   EXPECT_TRUE(confighttp::local_api_token_origin_allowed("127.0.0.1"));

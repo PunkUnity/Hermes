@@ -48,6 +48,22 @@ TEST_F(AppsReload, AFailedLoadDoesNotRewriteTheFile) {
   EXPECT_EQ(read(), bad_entry);
 }
 
+TEST_F(AppsReload, AConvertedListReplacesTheOldFileOnlyWhenComplete) {
+  const std::string old_format = R"({"version": 6, "env": {}, "apps": []})";
+  write(old_format);
+  // A second name of the old file shows whether that was written to.
+  const auto old_file = fs::path {file}.concat(".old");
+  fs::remove(old_file);
+  fs::create_hard_link(file, old_file);
+
+  EXPECT_TRUE(proc::parse(file.string(), false));
+
+  std::ifstream in {old_file};
+  EXPECT_EQ(std::string(std::istreambuf_iterator<char> {in}, {}), old_format);
+  fs::remove(old_file);
+  EXPECT_NE(read().find("\"version\": 7"), std::string::npos);
+}
+
 TEST_F(AppsReload, UnreadableJsonOnReloadReturnsNothing) {
   write("{ not json");
   EXPECT_FALSE(proc::parse(file.string(), false));

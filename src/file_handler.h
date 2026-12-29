@@ -55,6 +55,21 @@ namespace file_handler {
   int write_file(const char *path, const std::string_view &contents);
 
   /**
+   * @brief Write new contents to a settings file the user may have set up.
+   *
+   * The old contents stay when the new ones can't be written completely, where
+   * the file can be replaced atomically. Its permissions, and a symbolic link
+   * that leads to it, are kept.
+   * @param path The path of the file.
+   * @param contents The contents to write.
+   * @return `true` on success.
+   * @examples
+   * bool saved = update_file("path/to/file", "file contents");
+   * @examples_end
+   */
+  bool update_file(const std::string &path, std::string_view contents);
+
+  /**
    * @brief Replace a file atomically.
    *
    * The contents are written to a temporary file in the same directory, synced to
@@ -63,7 +78,7 @@ namespace file_handler {
    * @param path The path of the file.
    * @param contents The contents to write.
    * @param mode Permission bits of the new file (default: owner read/write only).
-   * @return `true` on success. On failure the destination is left untouched.
+   * @return `true` on success. On failure the destination is left untouched and errno says why.
    * @examples
    * bool saved = write_file_atomic("path/to/file", "file contents");
    * @examples_end

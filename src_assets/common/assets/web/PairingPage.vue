@@ -2,6 +2,7 @@
 import { defineComponent } from 'vue'
 import Navbar from './Navbar.vue'
 import Checkbox from './Checkbox.vue'
+import { isDisplayMode } from './configValues'
 import { hermesDocs } from './links'
 
 interface HostAddress {
@@ -220,7 +221,7 @@ let currentEditingClient: Client | null = null;
 // An empty override means that the client chooses the mode.
 function isValidModeOverride(mode: string) {
   const value = mode.trim();
-  return !value || /^\d+x\d+x\d+(\.\d+)?$/.test(value);
+  return !value || isDisplayMode(value);
 }
 
 /** A pairing request waiting for a PIN, from /api/pin/pending. */
@@ -420,7 +421,9 @@ export default defineComponent({
 
           clearTimeout(resetOTPTimeout)
           resetOTPTimeout = window.setTimeout(() => {
+            const clients = this.clients;
             Object.assign(this, data(), {
+              clients,
               otp: this.$t('pin.otp_expired'),
               otpMessage: this.$t('pin.otp_expired_msg')
             })

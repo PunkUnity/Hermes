@@ -73,6 +73,7 @@ export default defineComponent({
           }
         }
       }).catch((e) => {
+        this.loading = false;
         this.error = `Login failed: ${e.message}`;
       });
     },

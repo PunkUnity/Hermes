@@ -69,6 +69,13 @@ describe('hostWarnings', () => {
     expect(Array.isArray(hostWarnings(mangled))).toBe(true)
   })
 
+  it('reads an option that is off as off, although Hermes sends it as text', () => {
+    const exclusive = (value: string) => hostWarnings({ ...healthyHost, isolated_virtual_display_option: value })
+      .some(w => w.id === 'evdi-exclusive-layout')
+    expect(exclusive('disabled')).toBe(false)
+    expect(exclusive('enabled')).toBe(true)
+  })
+
   it('still reports a port that cannot be bound', () => {
     // Hardening the input must not cost the warning itself: the banner is the
     // only place a taken port is visible before a client tries to connect.

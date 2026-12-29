@@ -15,6 +15,7 @@
  * rather than one missing banner.
  */
 
+import { configFlagEnabled } from './configValues'
 import { hermesDocs } from './links'
 
 interface HostWarning {
@@ -134,7 +135,7 @@ export function hostWarnings(config: unknown): HostWarning[] {
     });
   }
 
-  if (c.platform === 'linux' && c.isolated_virtual_display_option && !evdiInfo.exclusiveLayoutSupported) {
+  if (c.platform === 'linux' && configFlagEnabled(c.isolated_virtual_display_option) && !evdiInfo.exclusiveLayoutSupported) {
     warnings.push({
       id: 'evdi-exclusive-layout',
       level: 'warning',

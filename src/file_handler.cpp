@@ -57,8 +57,34 @@ namespace file_handler {
     }
 
     out << contents;
+    out.close();
 
-    return 0;
+    return out ? 0 : -1;
+  }
+
+  bool update_file(const std::string &path, std::string_view contents) {
+    std::error_code ec;
+    // rename() would replace a symbolic link, not the file it leads to.
+    const auto target = std::filesystem::canonical(path, ec);
+    struct stat info {};
+
+    // A new file has nothing to lose, and another user's file would change hands.
+    if (!ec && ::stat(target.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == ::geteuid()) {
+      if (write_file_atomic(target.string(), contents, info.st_mode & 07777)) {
+        return true;
+      }
+      // A file that is a mount of its own (containers), or whose folder can't be
+      // written, can only be written in place.
+      if (errno != EBUSY && errno != EACCES && errno != EPERM && errno != EROFS) {
+        return false;
+      }
+    }
+
+    if (write_file(path.c_str(), contents) != 0) {
+      BOOST_LOG(error) << "Couldn't write " << path;
+      return false;
+    }
+    return true;
   }
 
   bool write_file_atomic(const std::string &path, std::string_view contents, mode_t mode) {
@@ -74,7 +100,9 @@ namespace file_handler {
     std::string temporary = (directory / ("." + destination.filename().string() + ".XXXXXX")).string();
     int fd = ::mkostemp(temporary.data(), O_CLOEXEC);
     if (fd < 0) {
-      BOOST_LOG(error) << "Couldn't create a temporary file for " << path << ": " << std::strerror(errno);
+      const int err = errno;
+      BOOST_LOG(error) << "Couldn't create a temporary file for " << path << ": " << std::strerror(err);
+      errno = err;
       return false;
     }
 
@@ -85,6 +113,7 @@ namespace file_handler {
       }
       ::unlink(temporary.c_str());
       BOOST_LOG(error) << "Couldn't " << step << ' ' << path << ": " << std::strerror(err);
+      errno = err;
       return false;
     };
 

@@ -72,6 +72,13 @@ namespace confighttp {
   nlohmann::json &overlay_config_file(nlohmann::json &response, const std::unordered_map<std::string, std::string> &file_values);
 
   /**
+   * @brief The text of hermes.conf for the settings the Web UI posts.
+   * @details Blanks around a value are dropped, and empty values are left out.
+   * @throws std::runtime_error when a value would not read back as it was given.
+   */
+  std::string config_file_text(const nlohmann::json &settings);
+
+  /**
    * @brief Whether an address may authenticate with the Game Mode local token.
    * @details The token is capped at this machine and private/local networks even
    *          when normal Web UI logins are configured to accept WAN clients.

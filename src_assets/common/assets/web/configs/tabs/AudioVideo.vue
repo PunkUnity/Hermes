@@ -7,6 +7,7 @@ import AdapterNameSelector from './audiovideo/AdapterNameSelector.vue'
 import DisplayOutputSelector from './audiovideo/DisplayOutputSelector.vue'
 import DisplayModesSettings from "./audiovideo/DisplayModesSettings.vue";
 import Checkbox from "../../Checkbox.vue";
+import { configFlagEnabled, isDisplayMode } from '../../configValues'
 
 const $t = useTranslator().t;
 
@@ -39,10 +40,6 @@ const clipboardInstalling = ref(false)
 const clipboardMessage = ref('')
 const clipboardInstallError = ref(false)
 
-const configFlagEnabled = (value: unknown) => {
-  if (value === true || value === 1) return true
-  return ['true', '1', 'enabled', 'enable', 'yes', 'on'].includes(`${value}`.toLowerCase().trim())
-}
 const hermesKmsMultiOutputEnabled = computed(() => configFlagEnabled(props.config.hermes_kms_multi_output))
 const hermesKmsIsolatedSessionsEnabled = computed(() => configFlagEnabled(props.config.hermes_kms_isolated_sessions))
 // Mirrors VDISPLAY::sharedMultiOutputBackendSelected(): Hermes-KMS mints its
@@ -369,7 +366,7 @@ const validateFallbackMode = (event: Event) => {
   const input = event.target;
   if (!(input instanceof HTMLInputElement)) return;
   const value = input.value;
-  if (!value.match(/^\d+x\d+x\d+(\.\d+)?$/)) {
+  if (!isDisplayMode(value)) {
     input.setCustomValidity($t('config.fallback_mode_error'));
   } else {
     input.setCustomValidity('');
@@ -714,7 +711,7 @@ const validateFallbackMode = (event: Event) => {
       <div v-if="clipboardMessage" class="small mt-2" :class="clipboardInstallError ? 'text-danger' : 'text-success'">{{ clipboardMessage }}</div>
     </section>
 
-    <div v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && config.isolated_virtual_display_option && !evdiInfo.exclusiveLayoutSupported" class="alert alert-warning mt-3">
+    <div v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && isolatedVirtualDisplayEnabled && !evdiInfo.exclusiveLayoutSupported" class="alert alert-warning mt-3">
       <i class="fa-solid fa-triangle-exclamation me-2"></i>{{ $t('config.evdi_exclusive_layout_unavailable') }}
     </div>
 
