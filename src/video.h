@@ -354,18 +354,19 @@ namespace video {
     virtual size_t data_size() = 0;
 
     struct replace_t {
-      std::string_view old;
-      std::string_view _new;
+      std::string old;
+      std::string _new;
 
       KITTY_DEFAULT_CONSTR_MOVE(replace_t)
 
-      replace_t(std::string_view old, std::string_view _new) noexcept:
-          old {std::move(old)},
-          _new {std::move(_new)} {
+      replace_t(std::string_view old, std::string_view _new):
+          old {old},
+          _new {_new} {
       }
     };
 
-    std::vector<replace_t> *replacements = nullptr;
+    /// Shared, because a packet can be sent after its encode session is gone.
+    std::shared_ptr<const std::vector<replace_t>> replacements;
     void *channel_data = nullptr;
     bool after_ref_frame_invalidation = false;
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;

@@ -32,12 +32,14 @@ extern "C" {
 #include "adaptive_fec.h"
 #include "client_mic_router.h"
 #include "config.h"
+#include "control_sessions.h"
 #include "crypto.h"
 #include "display_device.h"
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "packet_sessions.h"
 #include "platform/common.h"
 #include "process.h"
 #include "session_activity_counter.h"
@@ -355,7 +357,7 @@ namespace stream {
     std::unordered_map<std::uint16_t, std::function<void(session_t *, const std::string_view &)>> _map_type_cb;
 
     // All active sessions (including those still waiting for a peer to connect)
-    sync_util::sync_t<std::vector<session_t *>> _sessions;
+    sync_util::sync_t<control_sessions_t<session_t>> _sessions;
 
     // ENet peer to session mapping for sessions with a peer connected
     sync_util::sync_t<std::map<net::peer_t, session_t *>> _peer_to_session;
@@ -409,6 +411,9 @@ namespace stream {
     std::chrono::steady_clock::time_point pingTimeout;
 
     safe::shared_t<broadcast_ctx_t>::ptr_t broadcast_ref;
+
+    /// What this session's packets carry; see packet_sessions.
+    void *packet_key {};
 
     boost::asio::ip::address localAddress;
 
@@ -621,6 +626,9 @@ namespace stream {
   void end_broadcast(broadcast_ctx_t &ctx);
 
   static auto broadcast = safe::make_shared<broadcast_ctx_t>(start_broadcast, end_broadcast);
+
+  /// The sessions whose packets the broadcast threads may send.
+  static packet_sessions_t<session_t> packet_sessions;
 
   /**
    * @brief Split a received control packet into its type and payload.
@@ -1588,6 +1596,11 @@ namespace stream {
       }
 
       session->shutdown_event->raise(true);
+    }
+
+    // Raising controlEnd lets a session be freed, and the microphone thread
+    // still reads the list.
+    for (auto *session : server->_sessions->close()) {
       session->controlEnd.raise(true);
     }
 
@@ -1787,7 +1800,11 @@ namespace stream {
 
       frame_network_latency_logger.first_point_now();
 
-      auto session = (session_t *) packet->channel_data;
+      const auto sending = packet_sessions.use(packet->channel_data);
+      if (!sending) {
+        continue;
+      }
+      auto session = sending.get();
       auto lowseq = session->video.lowseq;
 
       std::string_view payload {(char *) packet->data(), packet->data_size()};
@@ -1799,8 +1816,8 @@ namespace stream {
       // part of the payload.
       if (packet->is_idr() && packet->replacements) {
         for (auto &replacement : *packet->replacements) {
-          auto frame_old = replacement.old;
-          auto frame_new = replacement._new;
+          const auto &frame_old = replacement.old;
+          const auto &frame_new = replacement._new;
 
           payload_with_replacements = replace(payload, frame_old, frame_new);
           payload = {(char *) payload_with_replacements.data(), payload_with_replacements.size()};
@@ -2167,7 +2184,11 @@ namespace stream {
         break;
       }
 
-      auto session = static_cast<session_t *>(packet->channel_data);
+      const auto sending = packet_sessions.use(packet->channel_data);
+      if (!sending) {
+        continue;
+      }
+      auto session = sending.get();
       auto *packet_data = &packet->data;
 #ifdef HERMES_BUILD_WEBTRANSPORT
       std::shared_ptr<audio::buffer_t> retained_audio;
@@ -2395,6 +2416,7 @@ namespace stream {
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
 
     broadcast_shutdown_event->raise(true);
+    ctx.control_server._wakeup->signal();
 
     auto video_packets = mail::man->queue<video::packet_t>(mail::video_packets);
     auto audio_packets = mail::man->queue<audio::packet_t>(mail::audio_packets);
@@ -2527,7 +2549,7 @@ namespace stream {
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;
-    video::capture(session->mail, session->config.monitor, session);
+    video::capture(session->mail, session->config.monitor, session->packet_key);
   }
 
   void audioThread(session_t *session) {
@@ -2548,7 +2570,7 @@ namespace stream {
     session->audio.qos = platf::enable_socket_qos(ref->audio_sock.native_handle(), address, session->audio.peer.port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Audio"sv;
-    audio::capture(session->mail, session->config.audio, session);
+    audio::capture(session->mail, session->config.audio, session->packet_key);
   }
 
   namespace session {
@@ -2784,6 +2806,7 @@ namespace stream {
       // used (a crash when it encrypted the next termination message).
       session.control.send_termination.store(true, std::memory_order_release);
       session.shutdown_event->raise(true);
+      session.broadcast_ref->control_server._wakeup->signal();
     }
 
     void join(session_t &session) {
@@ -2805,6 +2828,12 @@ namespace stream {
       session.videoThread.join();
       BOOST_LOG(debug) << "Waiting for audio to end..."sv;
       session.audioThread.join();
+      // Nothing adds packets any more, but some can still be queued.
+      packet_sessions.remove(session.packet_key);
+      // Ending the app can rightly take longer, here in pause() or on the
+      // control thread, and has limits of its own.
+      task_pool.cancel(force_kill);
+      fg.disable();
       BOOST_LOG(debug) << "Waiting for control to end..."sv;
       session.controlEnd.view();
 #ifdef HERMES_BUILD_WEBTRANSPORT
@@ -2937,15 +2966,20 @@ namespace stream {
       session.pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
       session.started_at = std::chrono::steady_clock::now();
       session.connected_at = std::chrono::system_clock::now();
-      session.state.store(state_e::STARTING, std::memory_order_relaxed);
 
       // Publish only after the control deadline and peer addresses are initialized.
       // The control thread may inspect the session as soon as this lock is released.
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
-        session.broadcast_ref->control_server._sessions->push_back(&session);
+        if (!session.broadcast_ref->control_server._sessions->add(session)) {
+          BOOST_LOG(warning) << "The last stream is still ending; the client has to connect again"sv;
+          return -1;
+        }
+        // Not before the check: stop() waits for as long as this is STARTING.
+        session.state.store(state_e::STARTING, std::memory_order_relaxed);
       }
 
+      session.packet_key = packet_sessions.add(session);
       session.audioThread = std::thread {audioThread, &session};
       session.videoThread = std::thread {videoThread, &session};
 

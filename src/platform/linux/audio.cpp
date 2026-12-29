@@ -74,6 +74,10 @@ namespace platf {
     capture_e lost = capture_e::error;
 
     ~mic_attr_t() override {
+      if (fragment_left) {
+        // With shared memory, disconnecting waits until the fragment is given back.
+        pa_stream_drop(stream.get());
+      }
       if (ctx) {
         pa_context_disconnect(ctx.get());
       }

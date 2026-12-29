@@ -603,7 +603,7 @@ namespace video {
     avcodec_ctx_t avcodec_ctx;
     std::unique_ptr<platf::avcodec_encode_device_t> device;
 
-    std::vector<packet_raw_t::replace_t> replacements;
+    std::shared_ptr<std::vector<packet_raw_t::replace_t>> replacements = std::make_shared<std::vector<packet_raw_t::replace_t>>();
     struct dynamic_hdr_metadata_t {
       int64_t pts;
       std::vector<std::uint8_t> hdr10plus;
@@ -1892,7 +1892,7 @@ namespace video {
           sps = std::move(hevc.sps);
           vps = std::move(hevc.vps);
 
-          session.replacements.emplace_back(
+          session.replacements->emplace_back(
             std::string_view((char *) std::begin(vps.old), vps.old.size()),
             std::string_view((char *) std::begin(vps._new), vps._new.size())
           );
@@ -1900,7 +1900,7 @@ namespace video {
 
         session.inject = 0;
 
-        session.replacements.emplace_back(
+        session.replacements->emplace_back(
           std::string_view((char *) std::begin(sps.old), sps.old.size()),
           std::string_view((char *) std::begin(sps._new), sps._new.size())
         );
@@ -1917,7 +1917,7 @@ namespace video {
         session.next_after_invalidation = false;
       }
 
-      packet->replacements = &session.replacements;
+      packet->replacements = session.replacements;
       packet->channel_data = channel_data;
       packets->raise(std::move(packet));
     }
@@ -3500,6 +3500,10 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
+    if (!chosen_encoder && config.videoFormat != PYROWAVE_VIDEO_FORMAT) {
+      BOOST_LOG(error) << "No working video encoder was found, so there is no video to stream."sv;
+      return;
+    }
     if (!config.display_name.empty() && config.videoFormat != PYROWAVE_VIDEO_FORMAT && !(chosen_encoder->flags & PARALLEL_ENCODING)) {
       BOOST_LOG(error) << "Session-scoped multi-output capture requires a parallel encoder pipeline."sv;
       return;
@@ -4341,6 +4345,21 @@ namespace video {
 
     // Restart encoder selection
     auto previous_encoder = chosen_encoder;
+    // A launch may go on after a failed probe. It then uses the encoder found
+    // before, with what that one was found to support.
+    std::function<void()> restore_previous_encoder = []() {};
+    if (previous_encoder) {
+      restore_previous_encoder = [previous_encoder, flags = previous_encoder->flags, h264 = previous_encoder->h264.capabilities, hevc = previous_encoder->hevc.capabilities, av1 = previous_encoder->av1.capabilities, hevc_mode = active_hevc_mode, av1_mode = active_av1_mode, ref_frames_invalidation = last_encoder_probe_supported_ref_frames_invalidation]() {
+        previous_encoder->flags = flags;
+        previous_encoder->h264.capabilities = h264;
+        previous_encoder->hevc.capabilities = hevc;
+        previous_encoder->av1.capabilities = av1;
+        active_hevc_mode = hevc_mode;
+        active_av1_mode = av1_mode;
+        last_encoder_probe_supported_ref_frames_invalidation = ref_frames_invalidation;
+        chosen_encoder = previous_encoder;
+      };
+    }
     chosen_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
     active_av1_mode = config::video.av1_mode;
@@ -4397,6 +4416,7 @@ namespace video {
         if (preferred_encoder == vulkan.name && !prefer_vulkan) {
           // An explicitly selected Vulkan test should report failure rather
           // than continuing with a different encoder.
+          restore_previous_encoder();
           return -1;
         }
       }
@@ -4457,11 +4477,16 @@ namespace video {
       });
     }
 
+    const bool found = chosen_encoder != nullptr;
+    if (!found) {
+      restore_previous_encoder();
+    }
+
 #ifdef HAVE_PYROWAVE
     pyrowave_captures_to_memory = pyrowave_capture_encoder() == &software;
 #endif
 
-    if (chosen_encoder == nullptr) {
+    if (!found) {
       const auto output_name {display_device::map_output_name(config::video.output_name)};
       BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
       if (!config::video.adapter_name.empty() || !output_name.empty()) {

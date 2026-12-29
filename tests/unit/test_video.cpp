@@ -42,6 +42,27 @@ TEST_P(EncoderTest, ValidateEncoder) {
   // todo:: test something besides fixture setup
 }
 
+// With ignore_encoder_probe_failure, or for an input-only session, a stream can
+// start although no encoder was ever found.
+TEST(CaptureWithoutEncoder, EndsTheStreamInsteadOfTheHost) {
+  if (video::get_encoder_status().probed) {
+    GTEST_SKIP() << "An encoder was chosen earlier in this process";
+  }
+  video::capture(std::make_shared<safe::mail_raw_t>(), {}, nullptr);
+}
+
+// A packet can be sent after the encode session it came from is gone.
+TEST(PacketReplacement, OwnsItsBytes) {
+  std::string old = "old parameter set";
+  std::string fixed = "fixed parameter set";
+  const video::packet_raw_t::replace_t replacement {old, fixed};
+  old.assign(old.size(), '-');
+  fixed.assign(fixed.size(), '-');
+
+  EXPECT_EQ(replacement.old, "old parameter set");
+  EXPECT_EQ(replacement._new, "fixed parameter set");
+}
+
 // Verify that probing records a coherent, diagnostics-ready encoder status,
 // including the per-encoder attempt list used to explain a software fallback.
 struct EncoderStatusTest: PlatformTestSuite {};
@@ -99,6 +120,26 @@ TEST(EncoderProbeWithoutDisplay, DecidesTheAdvertisedCodecs) {
   EXPECT_NE(video::active_av1_mode, 0);
   EXPECT_EQ(video::active_hevc_mode >= 2, status.hevc);
   EXPECT_EQ(video::active_av1_mode >= 2, status.av1);
+}
+
+// A launch can go on after a failed probe and then needs the encoder found before.
+TEST(EncoderProbeWithoutDisplay, AFailedProbeKeepsTheEncoderFoundBefore) {
+  ASSERT_EQ(video::probe_encoders_without_display(), 0);
+  const auto hevc_mode = video::active_hevc_mode;
+  const auto av1_mode = video::active_av1_mode;
+
+  const auto configured = std::exchange(config::video.encoder, "vulkan");
+  const auto restore = util::fail_guard([&]() {
+    config::video.encoder = configured;
+  });
+  if (video::probe_encoders_without_display() == 0) {
+    GTEST_SKIP() << "Vulkan Video works here";
+  }
+
+  EXPECT_EQ(video::active_hevc_mode, hevc_mode);
+  EXPECT_EQ(video::active_av1_mode, av1_mode);
+  config::video.encoder = configured;
+  EXPECT_EQ(video::ensure_encoder_for_launch(false), 0);
 }
 
 namespace {
