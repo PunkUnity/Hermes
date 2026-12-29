@@ -2737,7 +2737,8 @@ but at the cost of increasing bandwidth usage.
 Size FEC parity from what the client reports losing instead of using `fec_percentage` for every
 frame. Clients send `SS_FRAME_FEC_STATUS` for each block that needed parity or was dropped; the
 host keeps the worst of the last ten seconds and asks for the smallest redundancy that leaves a
-block unrecoverable less than 0.1% of the time. With `fec_percentage = 0` FEC stays off and this
+block unrecoverable less than 0.1% of the time, but never for less than `fec_percentage` (or
+`adaptive_fec_max_percentage`, if that is lower). With `fec_percentage = 0` FEC stays off and this
 option has no effect.
 
 A lossy second raises parity as soon as it is counted; lowering waits five seconds, so a single

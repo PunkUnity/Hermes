@@ -23,7 +23,8 @@ namespace stream {
    * picture loss is caused by bursts, not by the average.
    *
    * The decision asks for the smallest redundancy whose chance of leaving a block
-   * unrecoverable is at most 0.1% at the observed loss rate. A raise applies as
+   * unrecoverable is at most 0.1% at the observed loss rate, and never for less
+   * than the configured percentage, unless the ceiling is lower. A raise applies as
    * soon as a lossy second is counted, with no hold; lowering waits five seconds,
    * so a single clean second does not start a redundancy sawtooth.
    *
@@ -72,7 +73,8 @@ namespace stream {
      *        Zero means the client has never sent SS_FRAME_FEC_STATUS, which is not
      *        evidence of a clean link: the configured value stands.
      * @param now_ms Monotonic milliseconds.
-     * @param configured The operator's configured percentage, used as is until the window has data.
+     * @param configured The operator's configured percentage: used as is until the window has data,
+     *        and after that the least to send, up to the ceiling.
      * @param ceiling The highest percentage the estimate may ask for.
      * @return 0 when @p configured is 0: the operator turned FEC off, so no estimate applies.
      */
@@ -129,7 +131,9 @@ namespace stream {
         // The buckets and the window only move at a rollover, so the estimate is worked
         // out here once a second instead of on every frame of the video thread.
         if (has_sample(second)) {
-          required = percentage_for(worst_loss(second), ceiling);
+          // Not below the configured value: the video bitrate already leaves room for
+          // that much parity (up to 80%), and the next burst comes without a warning.
+          required = std::max(percentage_for(worst_loss(second), ceiling), std::min(configured, std::clamp(ceiling, min_percentage, max_percentage)));
         } else {
           required.reset();
         }

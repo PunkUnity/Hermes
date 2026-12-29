@@ -129,11 +129,11 @@ TEST(AdaptiveFec, ACleanSecondAfterReportsRelaxesOnlyAfterTheCooldown) {
   EXPECT_EQ(run_seconds(fec, counters, 0.20, 2), 50);
   auto seconds = 0;
   auto value = 50;
-  while (value != adaptive_fec_t::min_percentage && seconds < 12) {
+  while (value != 20 && seconds < 12) {
     value = run_second(fec, counters, 0.0);
     ++seconds;
   }
-  EXPECT_EQ(value, adaptive_fec_t::min_percentage);
+  EXPECT_EQ(value, 20);
   EXPECT_GE(seconds, adaptive_fec_t::lower_cooldown_ms / 1000);
 }
 
@@ -158,8 +158,28 @@ TEST(AdaptiveFec, HoldsTheHigherValueThroughTheWindowThenRelaxes) {
   for (auto second = 0; second < adaptive_fec_t::window_seconds; ++second) {
     run_second(fec, counters, 0.0);
   }
-  // Once the bad second leaves the window, parity falls back to the minimum.
-  EXPECT_EQ(run_second(fec, counters, 0.0), adaptive_fec_t::min_percentage);
+  // Once the bad second leaves the window, parity falls back to the configured value.
+  EXPECT_EQ(run_second(fec, counters, 0.0), 20);
+}
+
+TEST(AdaptiveFec, ARepairedLossNeverLeavesLessThanTheConfiguredValue) {
+  // One repaired packet proves that the client reports. The link is no better for it,
+  // and the next burst must find at least the parity it would have had without a report.
+  adaptive_fec_t fec;
+  counters_t counters;
+  EXPECT_EQ(run_seconds(fec, counters, 0.0, 5), 20);
+  counters.missing += 1;
+  counters.reported += 1;
+  for (auto second = 0; second < 60; ++second) {
+    EXPECT_GE(run_second(fec, counters, 0.0), 20) << "second " << second;
+  }
+}
+
+TEST(AdaptiveFec, ALowerCeilingLimitsTheConfiguredValueToo) {
+  adaptive_fec_t fec;
+  counters_t counters;
+  counters.reported = 1;
+  EXPECT_EQ(run_seconds(fec, counters, 0.0, 20, 30, 10), 10);
 }
 
 TEST(AdaptiveFec, RespectsTheCeiling) {
@@ -195,7 +215,7 @@ TEST(AdaptiveFec, StaleBucketsLeaveTheWindow) {
   // Resume well past the window with a clean second.
   counters.now_ms = 125000;
   counters.sent += 40 * 60;
-  EXPECT_EQ(sample(fec, counters), adaptive_fec_t::min_percentage);
+  EXPECT_EQ(sample(fec, counters), 20);
 }
 
 TEST(AdaptiveFec, TheFirstCleanSampleDoesNotLowerWithALateClockOrigin) {

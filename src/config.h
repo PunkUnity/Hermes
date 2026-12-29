@@ -157,8 +157,8 @@ namespace config {
 
     int fec_percentage;
 
-    // Size FEC parity from the client's own loss reports instead of the fixed
-    // percentage above, never exceeding adaptive_fec_max_percentage.
+    // Raise FEC parity when the client's reported loss needs more than fec_percentage,
+    // never exceeding adaptive_fec_max_percentage.
     bool adaptive_fec;
     int adaptive_fec_max_percentage;
 
