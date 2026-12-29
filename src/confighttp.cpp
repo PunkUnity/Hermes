@@ -1483,9 +1483,10 @@ namespace confighttp {
 
     print_req(request);
 
-    proc::proc.terminate();
+    // Another thread may be closing it already. It counts as closed once that is done.
+    const auto launch = proc::proc.current_launch();
     nlohmann::json output_tree;
-    output_tree["status"] = true;
+    output_tree["status"] = proc::proc.terminate_launch(launch) && proc::proc.wait_until_settled(10s, launch);
     send_response(response, output_tree);
   }
 
@@ -4646,9 +4647,7 @@ fi)CLIP";
 
     print_req(request);
 
-    proc::proc.terminate();
-
-    // We may not return from this call
+    // This also ends the app. We may not return from this call.
     platf::restart();
   }
 
@@ -4700,8 +4699,13 @@ fi)CLIP";
 
     BOOST_LOG(warning) << "Requested quit from config page!"sv;
 
-    proc::proc.terminate();
+    // Quitting ends the app. A service stop signals the app's processes and undo
+    // commands too, so they have to be done before that, also when another
+    // thread is already closing the app.
     if (stop_service) {
+      if (proc::proc.terminate()) {
+        proc::proc.wait_until_settled(2min);
+      }
       platf::request_user_service_stop();
     }
 

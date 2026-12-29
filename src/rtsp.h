@@ -91,6 +91,8 @@ namespace rtsp_stream {
     /// so execute() uses that decision instead of re-deriving it.
     bool virtual_display_decided = false;
     std::string launch_error_message;
+    /// The number execute() gave this launch of the shared app; 0 without one.
+    std::uint64_t app_launch = 0;
     // Experimental Linux Hermes-KMS multi-output state. The display is owned
     // by the streaming session rather than by the process/app lifetime.
     bool session_scoped_virtual_display = false;

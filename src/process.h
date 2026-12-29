@@ -13,6 +13,8 @@
 #endif
 
 // standard includes
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -308,7 +310,23 @@ namespace proc {
 
     void launch_input_only();
 
+    /**
+     * Start an app on the host's desktop, after ending the one that runs there.
+     * While another thread starts or ends an app, this waits up to 10 s for it
+     * and then gives up with 503.
+     */
     int execute(const ctx_t& _app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
+
+    /**
+     * Wait until no thread is starting or ending the shared app, or until a
+     * newer launch than @p launch has begun when one is given.
+     * @return false when that has not happened after @p timeout.
+     */
+    bool wait_until_settled(std::chrono::milliseconds timeout, std::optional<std::uint64_t> launch = std::nullopt);
+
+    /// The number of the shared app's latest launch. Read it when a request to
+    /// close the app comes in, so that the request cannot end a later one.
+    std::uint64_t current_launch() const;
 
     /**
      * Allocate and activate one experimental Hermes-KMS output for a streaming
@@ -417,14 +435,19 @@ namespace proc {
     );
 
     /**
+     * Never waits for another thread that starts or ends the app: 0 while one
+     * starts it, and from when its processes are gone while one ends it. The
+     * thread that finds the app gone cleans up after it.
      * @return `_app_id` if a process is running, otherwise returns `0`
      */
     int running();
 
     ~proc_t();
 
-    const std::vector<ctx_t> &get_apps() const;
-    std::vector<ctx_t> &get_apps();
+    /// A copy, which stays whole when the list is reloaded meanwhile.
+    std::vector<ctx_t> get_apps() const;
+    /// Take over the app list of a newly read apps.json, and its environment when no app uses the current one.
+    void reload(proc_t &&loaded, bool owns_app);
     std::string get_app_image(int app_id);
     std::string get_last_run_app_name();
     std::string get_running_app_uuid();
@@ -446,9 +469,51 @@ namespace proc {
     boost::process::v1::environment get_env();
     void resume();
     void pause();
-    void terminate(bool immediate = false, bool needs_refresh = true);
+    /**
+     * End the shared app that runs or starts now. Returns at once when another
+     * thread is already ending it, and waits up to 10 s for one that is
+     * starting it.
+     * @return false when the app was still starting after that, and stays.
+     */
+    bool terminate(bool immediate = false, bool needs_refresh = true);
+    /// The same for the launch with this number only. True when it is over already.
+    bool terminate_launch(std::uint64_t launch, bool immediate = false, bool needs_refresh = true);
+    /**
+     * End a launch together with its streams, and put the host's display back.
+     * No other app can start meanwhile. Waits up to 10 s for a thread that is
+     * starting or ending the app, and leaves everything alone once a newer
+     * launch has begun.
+     * @return false when the app was still starting after that, and stays.
+     */
+    bool quit_launch(std::uint64_t launch, const std::function<void()> &end_streams = {});
 
   private:
+    /// What a thread is doing to the shared app. Whoever moves it away from
+    /// settled owns the app's process, undo commands and display until it
+    /// moves it back, and other threads leave them alone.
+    enum class app_phase_e {
+      settled,  ///< Nobody starts or ends it: it runs, or there is none.
+      launching,
+      closing,  ///< Being ended; its processes may still run.
+      cleaning,  ///< Being ended; its processes are gone.
+    };
+
+    void set_phase(app_phase_e phase);
+    /// Claim the app for a launch, or release it after one. Both with the lock held.
+    void begin_launch();
+    void finish_launch(bool started);
+    /// End the app and settle. For the thread that moved the phase to closing.
+    void end_app(bool immediate, bool needs_refresh);
+    void tear_down(bool immediate);
+
+  #ifdef HERMES_TESTS
+    friend void seed_shared_app_for_test(const ctx_t &app, const std::string &command, std::optional<bool> previous_started);
+    friend void begin_launch_for_test();
+  #endif
+
+    app_phase_e _phase = app_phase_e::settled;
+    std::uint64_t _launch = 0;  ///< Counts launches. A failed one uses up its number.
+    bool _launch_pending = false;  ///< That launch has not finished yet.
     int _app_id = 0;
     std::string _app_name;
 

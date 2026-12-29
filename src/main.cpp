@@ -219,7 +219,12 @@ int main(int argc, char *argv[]) {
       lifetime::debug_trap();
     };
 
-    proc::proc.terminate();
+    // Another thread may be ending the app. Its cleanup is not part of the 10 s
+    // below, and a slow app or its undo commands can take longer than that.
+    // An app that is still starting had its 10 s in terminate().
+    if (proc::proc.terminate()) {
+      proc::proc.wait_until_settled(2min);
+    }
 
     force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
 
