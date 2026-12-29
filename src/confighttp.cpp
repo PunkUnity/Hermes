@@ -2457,15 +2457,22 @@ namespace confighttp {
       }
 
       const std::string restored_output = proc::proc.initial_display;
+      bool restored = false;
       if (proc::proc.running() > 0) {
         proc::proc.terminate();
+        restored = VDISPLAY::recoverPhysicalDisplays();
       } else {
-        VDISPLAY::restoreExclusiveVirtualDisplay();
+        restored = VDISPLAY::recoverPhysicalDisplays();
         // The monitors are coming back, so whatever sink left with them can be
         // waited for and put back as the default. terminate() does this for the
         // branch above.
         audio::release_host_sink();
         display_device::revert_configuration();
+      }
+      if (!restored) {
+        BOOST_LOG(warning) << "[HestiaAPI] display recovery failed: the physical display layout could not be restored.";
+        send_hestia_error(response, SimpleWeb::StatusCode::server_error_internal_server_error, "display_recovery_failed", "Unable to recover the physical display");
+        return;
       }
 
       const nlohmann::json output {

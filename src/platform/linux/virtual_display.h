@@ -1158,7 +1158,15 @@ namespace VDISPLAY {
   void placeWindowsOnVirtualDisplay(const std::string &displayName, const std::vector<std::string> &windowClasses, const std::vector<std::uint32_t> &gamescopePids = {});
   /** Enable/restore exclusive layout for an EVDI virtual display. */
   bool enableExclusiveVirtualDisplay(const std::string &displayName);
-  void restoreExclusiveVirtualDisplay();
+  /** @return false when the physical outputs could not be turned on again. */
+  bool restoreExclusiveVirtualDisplay();
+
+  /**
+   * Turn the physical outputs on again now, also after an earlier attempt
+   * failed or while the virtual display is still there.
+   * @return false when they could not be restored.
+   */
+  bool recoverPhysicalDisplays();
 
   /**
    * @brief Match displays by a given pattern.

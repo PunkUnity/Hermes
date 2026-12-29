@@ -3744,14 +3744,18 @@ end)())lua";
       return restored;
     }
 
-    static bool retry_pending_restores() {
+    /**
+     * @param held Also retry for displays that are still there, and count a
+     *             layout that waits for the next login as not restored.
+     */
+    static bool retry_pending_restores(bool held = false) {
       std::vector<std::pair<std::string, bool>> pending;
       bool retry_startup = false;
       {
         std::lock_guard<std::mutex> lock(layouts_mutex);
         retry_startup = startup_recovery_pending;
         for (const auto &[name, layout] : layouts) {
-          if (layout.restore_pending && layout.release_requested) {
+          if (layout.restore_pending && (layout.release_requested || held)) {
             pending.emplace_back(name, layout.release_requested);
           }
         }
@@ -3765,7 +3769,7 @@ end)())lua";
         restored = restore(name, release_layout) && restored;
       }
       std::lock_guard<std::mutex> lock(layouts_mutex);
-      return restored && !startup_recovery_pending;
+      return restored && !startup_recovery_pending && !(held && login_recovery_pending && available());
     }
 
     // ------------------------------------------------------------------
@@ -5434,6 +5438,8 @@ end)())lua";
 
     static std::mutex layouts_mutex;
     static std::map<std::string, layout_state_t> layouts;
+    /// A restore was refused, and recoverPhysicalDisplays() has not tried again yet.
+    static std::atomic<bool> restore_failed {false};
 
     /**
      * Every character a config built by build_apply_argument() can contain.
@@ -5505,6 +5511,7 @@ end)())lua";
     }
 
     static void clear_recovery_state() {
+      restore_failed = false;
       const auto path = recovery_state_file();
       if (path.empty()) {
         return;
@@ -5529,50 +5536,52 @@ end)())lua";
       return run_apply(state, argument, apply_method::temporary);
     }
 
-    static void recover_on_startup() {
+    /** @return whether a saved layout was found and applied. */
+    static bool recover_saved_layout() {
       if (!available()) {
-        return;
+        return false;
       }
       const auto path = recovery_state_file();
       if (path.empty()) {
-        return;
+        return false;
       }
       std::string argument;
       {
         std::ifstream file {path};
         if (!file) {
-          return;
+          return false;
         }
         std::getline(file, argument);
       }
       if (argument.empty()) {
         clear_recovery_state();
-        return;
+        return false;
       }
       if (!safe_apply_argument(argument)) {
         BOOST_LOG(warning) << "[VDISPLAY/Mutter] Discarding an unreadable saved layout.";
         clear_recovery_state();
-        return;
+        return false;
       }
 
       state_t state;
       if (!parse_current_state(command_output(get_current_state_command), state)) {
         // Mutter did not answer; this is not evidence the layout is stale.
         BOOST_LOG(warning) << "[VDISPLAY/Mutter] Startup recovery deferred: Mutter did not answer.";
-        return;
+        return false;
       }
 
       BOOST_LOG(info) << "[VDISPLAY/Mutter] Recovering the display layout a previous session left behind.";
       if (run_apply(state, argument, apply_method::verify) &&
           run_apply(state, argument, apply_method::temporary)) {
         clear_recovery_state();
-        return;
+        return true;
       }
       // Mutter answered and refused: the layout no longer describes this
       // desktop, and Mutter has already configured something for it. Keeping
       // the file would retry the same rejection every start.
       BOOST_LOG(warning) << "[VDISPLAY/Mutter] The saved layout no longer applies to this desktop; discarding it.";
       clear_recovery_state();
+      return false;
     }
 
     enum class layout_change {
@@ -6073,8 +6082,31 @@ end)())lua";
         clear_recovery_state();
         return;
       }
+      restore_failed = true;
       BOOST_LOG(warning) << "[VDISPLAY/Mutter] Could not restore the display layout; keeping the recovery state "
                             "so the next start can.";
+    }
+
+    /** Put back every layout a session still holds or could not restore. */
+    static bool restore_all() {
+      std::vector<std::string> names;
+      {
+        std::lock_guard<std::mutex> lock(layouts_mutex);
+        for (const auto &[name, layout] : layouts) {
+          names.push_back(name);
+        }
+      }
+      for (const auto &name : names) {
+        restore(name, false);
+      }
+      if (!restore_failed) {
+        return true;
+      }
+      const bool restored = recover_saved_layout();
+      // With no saved layout left there is nothing to try again.
+      std::error_code ec;
+      restore_failed = !restored && fs::exists(recovery_state_file(), ec);
+      return restored;
     }
 
     // ------------------------------------------------------------------
@@ -7648,6 +7680,11 @@ end)())lua";
     return device;
   }
 
+  // As if a stream had just turned the physical outputs off.
+  void set_exclusive_for_test() {
+    exclusive_virtual_display_active = true;
+  }
+
   // Give the display on this descriptor a layout to put back when it goes.
   void set_layouts_for_test(int fd, const std::map<std::string, int> &kscreen_outputs, const std::string &mutter_layout) {
     const auto name = "evdi-test-" + std::to_string(fd);
@@ -7710,7 +7747,7 @@ end)())lua";
     }
 
     kscreen::recover_on_startup();
-    mutter::recover_on_startup();
+    mutter::recover_saved_layout();
 
     if (backend == VirtualDisplayBackend::HERMES_KMS) {
       evdi_available = false;
@@ -9584,17 +9621,17 @@ end)())lua";
     return true;
   }
 
-  void restoreExclusiveVirtualDisplay() {
+  bool restoreExclusiveVirtualDisplay() {
     std::lock_guard<std::mutex> lifecycle_lock(vdisplay_lifecycle_mutex);
     if (!exclusive_virtual_display_active) {
-      return;
+      return true;
     }
 
+    // The flag stays set after a failure, so that the next stream end or the
+    // display recovery request tries again.
     if (window_system == window_system_e::WAYLAND && kscreen::available()) {
-      if (kscreen::restore_all()) {
-        exclusive_virtual_display_active = false;
-      }
-      return;
+      exclusive_virtual_display_active = !kscreen::restore_all();
+      return !exclusive_virtual_display_active;
     }
 
     // On GNOME the layout is restored per display when it is torn down, where
@@ -9602,28 +9639,37 @@ end)())lua";
     // path, which GNOME does not implement, and warn about it.
     if (window_system == window_system_e::WAYLAND && mutter::available()) {
       exclusive_virtual_display_active = false;
-      return;
+      return true;
     }
 
 #ifdef HERMES_BUILD_WAYLAND
     if (window_system == window_system_e::WAYLAND) {
-      if (!wl::restore_virtual_output_layout()) {
+      exclusive_virtual_display_active = !wl::restore_virtual_output_layout();
+      if (exclusive_virtual_display_active) {
         BOOST_LOG(warning) << "[VDISPLAY] Failed to restore the Wayland display layout.";
       }
-      exclusive_virtual_display_active = false;
-      return;
+      return !exclusive_virtual_display_active;
     }
 #endif
 
     // Restore every connected physical output before EVDI is removed.
     const auto command = "xrandr --query | awk '$2 == \"connected\" { print $1 }'"
-      " | while IFS= read -r output; do xrandr --output \"$output\" --auto; done";
-    if (std::system(command) != 0) {
+      " | { none=1; failed=0; while IFS= read -r output; do none=0; xrandr --output \"$output\" --auto || failed=1; done; exit $((none | failed)); }";
+    exclusive_virtual_display_active = std::system(command) != 0;
+    if (exclusive_virtual_display_active) {
       BOOST_LOG(warning) << "[VDISPLAY] Failed to restore the X11 display layout.";
     } else {
       BOOST_LOG(info) << "[VDISPLAY] Restored X11 physical display layout.";
     }
-    exclusive_virtual_display_active = false;
+    return !exclusive_virtual_display_active;
+  }
+
+  bool recoverPhysicalDisplays() {
+    if (!restoreExclusiveVirtualDisplay()) {
+      return false;
+    }
+    std::lock_guard<std::mutex> lifecycle_lock(vdisplay_lifecycle_mutex);
+    return kscreen::retry_pending_restores(true) && mutter::restore_all();
   }
 
   std::vector<std::string> matchDisplay(const std::string &sMatch) {

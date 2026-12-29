@@ -29,6 +29,7 @@ namespace VDISPLAY {
   void set_evdi_displays_for_test(const std::vector<int> &fds, std::function<bool(std::string_view, int)> on_call);
   bool remove_evdi_display_for_test(int fd);
   void set_layouts_for_test(int fd, const std::map<std::string, int> &kscreen_outputs, const std::string &mutter_layout);
+  void set_exclusive_for_test();
   bool startup_recovery_blocks_for_test();
   bool retry_pending_restores_for_test();
   void open_vdisplay_device_for_test();
@@ -193,10 +194,12 @@ fi
   set_variable("WAYLAND_DISPLAY", socket.c_str());
   window_system = window_system_e::WAYLAND;
   EXPECT_TRUE(VDISPLAY::retry_pending_restores_for_test());
+  EXPECT_FALSE(VDISPLAY::recoverPhysicalDisplays());
   EXPECT_EQ(read(directory / "hermes/saved-primary"), "DP-1 1\n");
 
   std::ofstream {directory / "ready"};
   EXPECT_TRUE(VDISPLAY::retry_pending_restores_for_test());
+  EXPECT_TRUE(VDISPLAY::recoverPhysicalDisplays());
   EXPECT_TRUE(std::filesystem::exists(directory / "lit"));
   EXPECT_FALSE(std::filesystem::exists(directory / "hermes/saved-primary"));
 }
@@ -252,6 +255,66 @@ TEST_F(LayoutRecovery, ALogoutEndsWhatWasOwedToMutter) {
   VDISPLAY::set_layouts_for_test(fd, {}, "[(0, 0, 1.0, uint32 0, true, [('DVI-I-1', 'mode', @a{sv} {})])]");
   EXPECT_TRUE(VDISPLAY::remove_evdi_display_for_test(fd));
   EXPECT_FALSE(std::filesystem::exists(directory / "hermes/saved-mutter-layout"));
+}
+
+TEST_F(LayoutRecovery, OneX11MonitorThatStaysOffIsAFailure) {
+  fake_program("xrandr", R"(
+case "$*" in
+  --query) printf 'Screen 0:\nDP-1 connected 0x0\nDP-2 connected 0x0\nDP-3 disconnected\n' ;;
+  *DP-1*) [ -e ready ] ;;
+esac
+)");
+  window_system = window_system_e::X11;
+  VDISPLAY::set_exclusive_for_test();
+
+  EXPECT_FALSE(VDISPLAY::restoreExclusiveVirtualDisplay());
+  EXPECT_FALSE(VDISPLAY::recoverPhysicalDisplays());
+
+  std::ofstream {directory / "ready"};
+  EXPECT_TRUE(VDISPLAY::recoverPhysicalDisplays());
+}
+
+TEST_F(LayoutRecovery, AnXServerThatDoesNotAnswerIsAFailure) {
+  fake_program("xrandr", "[ -e ready ] && echo 'DP-1 connected 0x0'\n");
+  window_system = window_system_e::X11;
+  VDISPLAY::set_exclusive_for_test();
+
+  EXPECT_FALSE(VDISPLAY::recoverPhysicalDisplays());
+
+  std::ofstream {directory / "ready"};
+  EXPECT_TRUE(VDISPLAY::recoverPhysicalDisplays());
+}
+
+TEST_F(LayoutRecovery, MutterGetsTheSavedLayoutAfterAFailedRestore) {
+  fake_program("gdbus", R"sh(
+[ -e ready ] || exit 1
+case "$*" in
+  *GetCurrentState*) echo "(uint32 2, [(('DP-2', 'V', 'P', 'S'), [('1920x1080@60.000', 1920, 1080, 60.0, 1.0, [1.0], {'is-current': <true>})], {})], [(0, 0, 1.0, uint32 0, true, [('DP-2', 'V', 'P', 'S')], {})], {'layout-mode': <uint32 1>})" ;;
+  *DP-2*) touch applied ;;
+esac
+)sh");
+  set_variable("XDG_CURRENT_DESKTOP", "GNOME");
+  const auto socket = (directory / "wayland").string();
+  listen_on(socket);
+  set_variable("WAYLAND_DISPLAY", socket.c_str());
+  window_system = window_system_e::WAYLAND;
+  const auto saved = directory / "hermes/saved-mutter-layout";
+  const std::string layout = "[(0, 0, 1.0, uint32 0, true, [('DP-2', '1920x1080@60.000', @a{sv} {})])]";
+  std::ofstream {saved} << layout << '\n';
+  VDISPLAY::set_exclusive_for_test();
+  const int fd = event();
+  run({fd});
+  VDISPLAY::set_layouts_for_test(fd, {}, layout);
+
+  EXPECT_FALSE(VDISPLAY::recoverPhysicalDisplays());
+  EXPECT_FALSE(VDISPLAY::recoverPhysicalDisplays());
+  EXPECT_TRUE(std::filesystem::exists(saved));
+
+  std::ofstream {directory / "ready"};
+  EXPECT_TRUE(VDISPLAY::recoverPhysicalDisplays());
+  EXPECT_TRUE(std::filesystem::exists(directory / "applied"));
+  EXPECT_FALSE(std::filesystem::exists(saved));
+  EXPECT_TRUE(VDISPLAY::remove_evdi_display_for_test(fd));
 }
 
 TEST(VirtualDisplayDriver, ClosingItDoesNotWaitForTheNextCheck) {

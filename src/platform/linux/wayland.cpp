@@ -656,6 +656,10 @@ namespace wl {
           if (saved != saved_output_layout.end()) {
             enable = saved->second.enabled;
             mode = matching_mode(*head, saved->second.width, saved->second.height, saved->second.refresh_rate);
+            if (!mode && enable && (mode = preferred_or_current_mode(*head))) {
+              BOOST_LOG(warning) << "Wayland output "sv << head->name << " no longer has its earlier mode; using "sv
+                                 << mode->width << 'x' << mode->height << '.';
+            }
             x = saved->second.x;
             y = saved->second.y;
             transform = saved->second.transform;
@@ -2091,12 +2095,17 @@ namespace wl {
 
       std::map<std::string, saved_output_t> previous_layout;
       if (exclusive) {
+        // After a failed restore the outputs are still off, and what was saved
+        // before that is the layout to go back to.
+        if (saved_output_layout_available) {
+          previous_layout = saved_output_layout;
+        }
         for (const auto &head : control.heads) {
           if (head.get() == virtual_head) {
             continue;
           }
           const auto *mode = preferred_or_current_mode(*head);
-          previous_layout[head->name] = {
+          previous_layout.try_emplace(head->name, saved_output_t {
             .enabled = head->enabled,
             .width = mode ? mode->width : 0,
             .height = mode ? mode->height : 0,
@@ -2105,7 +2114,7 @@ namespace wl {
             .y = head->y,
             .transform = head->transform,
             .scale = head->scale,
-          };
+          });
         }
       }
 
@@ -2129,21 +2138,29 @@ namespace wl {
       return true;
     }
 
-    output_control_t control;
-    if (!control.init() || !control.collect() || control.heads.empty()) {
-      BOOST_LOG(warning) << "Cannot restore the Wayland physical output layout."sv;
-      return false;
-    }
-
-    const bool restored = apply_configuration(control, *control.heads.front(), 0, 0, 0, false, true);
-    if (restored) {
-      saved_output_layout.clear();
-      saved_output_layout_available = false;
-      BOOST_LOG(info) << "Restored Wayland physical output layout."sv;
-    } else {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      if (attempt > 0) {
+        std::this_thread::sleep_for(100ms);
+      }
+      // A new connection each time: the compositor cancels a layout made from
+      // outputs that have changed since they were read.
+      output_control_t control;
+      if (!control.init()) {
+        break;
+      }
+      if (!control.collect() || control.heads.empty()) {
+        continue;
+      }
+      if (apply_configuration(control, *control.heads.front(), 0, 0, 0, false, true)) {
+        saved_output_layout.clear();
+        saved_output_layout_available = false;
+        BOOST_LOG(info) << "Restored Wayland physical output layout."sv;
+        return true;
+      }
       BOOST_LOG(warning) << "Wayland compositor rejected restoration of the physical output layout."sv;
     }
-    return restored;
+    BOOST_LOG(warning) << "Cannot restore the Wayland physical output layout."sv;
+    return false;
   }
 
   bool output_management_supported() {

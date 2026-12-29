@@ -213,8 +213,9 @@ whether the physical outputs were disabled for a stream, and whether a recovery
 state file exists. Requires the `view` permission.
 
 ### POST /api/hestia/v1/display/recover
-Restore the physical display layout after a session left it disabled. Requires
-the `launch` permission.
+Restore the physical display layout after a session left it disabled. Answers
+with the error `display_recovery_failed` when that did not work. Requires the
+`launch` permission.
 
 ### GET /api/hestia/v1/client/permissions
 Report the calling client's own id and the permissions it was granted, plus the
