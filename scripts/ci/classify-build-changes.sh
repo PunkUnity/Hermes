@@ -9,8 +9,13 @@ emit() {
 case "${EVENT:-}" in
     pull_request) base="${BASE:-}" ;;
     push)
-        case "${REF:-}" in refs/tags/*|refs/heads/release/*) emit true false; exit 0 ;; esac
-        base="${BEFORE:-}"
+        case "${REF:-}" in
+            refs/tags/*|refs/heads/release/*) emit true false; exit 0 ;;
+            # A build of main may be replaced while it waits, or leave the nightly
+            # to a later one. Compare with what was published, not with the last push.
+            refs/heads/main) base="$(git rev-parse -q --verify 'refs/tags/nightly^{commit}' || true)" ;;
+            *) base="${BEFORE:-}" ;;
+        esac
         ;;
     *) emit true false; exit 0 ;;
 esac

@@ -9,6 +9,7 @@ git config user.name "CI Test"
 git config user.email "ci@example.invalid"
 git commit --allow-empty -qm initial
 base="$(git rev-parse HEAD)"
+git tag nightly
 mkdir -p docs src_assets/common/assets/web src
 check() {
     local event="$1" ref="$2" before="$3" expected="$4"
@@ -36,12 +37,26 @@ check push refs/heads/main "$base" "$docs"
 check push refs/tags/v1 "$base" "$full"
 check push refs/heads/release/1-rc1 "$base" "$full"
 check workflow_dispatch refs/heads/main "$base" "$full"
-check push refs/heads/main 0000000000000000000000000000000000000000 "$full"
+check push refs/heads/master "$base" "$docs"
+check push refs/heads/master 0000000000000000000000000000000000000000 "$full"
+git tag -d nightly > /dev/null
+check push refs/heads/main "$base" "$full"
+git tag nightly "$base"
 commit_path src_assets/common/assets/web/test.ts
 check pull_request refs/pull/1/merge "$base" "$web"
 check push refs/heads/main "$base" "$full"
 commit_path src/test.cpp
 check pull_request refs/pull/1/merge "$base" "$full"
+# The build of this commit did not publish a nightly, so the next one has to.
+unpublished="$(git rev-parse HEAD)"
+mkdir -p docs
+printf 'change\n' > docs/test.md
+git add docs/test.md
+git commit -qm docs
+check push refs/heads/main "$unpublished" "$full"
+git tag -f nightly "$unpublished" > /dev/null
+check push refs/heads/main "$unpublished" "$docs"
+git reset --hard -q "$unpublished"
 mkdir -p docs
 git mv src/test.cpp docs/test.cpp
 git commit -qm rename

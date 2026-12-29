@@ -61,8 +61,10 @@ jobs:
           HEAD: ${{ github.sha }}
           REF: ${{ github.ref }}
         run: bash scripts/ci/classify-build-changes.sh
-      - name: Test CI path classification
-        run: bash scripts/tests/ci-build-changes.sh
+      - name: Test the CI scripts
+        run: |
+          bash scripts/tests/ci-build-changes.sh
+          bash scripts/tests/ci-nightly-tag.sh
 
   web-test:
     needs: detect-changes
@@ -1534,24 +1536,16 @@ jobs:
           printf '%s\n' "${packages[@]}" | grep -E '^hermes-streaming-[0-9].*[.]pkg[.]tar[.]zst$'
           printf '%s\n' "${packages[@]}" > "$RUNNER_TEMP/hermes-nightly-assets.txt"
 
-      # Moved through the API rather than with `git push`. The push is
-      # authenticated as the github-actions App, and GitHub refuses a ref push
-      # that carries a change to .github/workflows without the `workflows`
-      # permission - which GITHUB_TOKEN cannot be granted, because there is no
-      # such key in the `permissions:` block. So every commit that touches a
-      # workflow file failed to publish a nightly, with the packages built and
-      # the release never updated. Updating a ref to a commit that is already
-      # on the remote adds no file content, and is not subject to that check.
+      # Through the API: a `git push` of a commit that touches a workflow file is
+      # always refused for this token.
       - name: Move nightly tag to current commit
+        id: tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" \
-              -f sha="${GITHUB_SHA}" -F force=true \
-            || gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/nightly" -f sha="${GITHUB_SHA}"
+        run: bash scripts/ci/move-nightly-tag.sh
 
       - name: Publish nightly release
+        if: steps.tag.outputs.moved == 'true'
         uses: softprops/action-gh-release@v3.0.4
         with:
           tag_name: nightly
@@ -1577,6 +1571,7 @@ jobs:
       # Keep the previous packages until all replacements have been uploaded.
       # If the upload fails or the run is cancelled, do not remove stale assets.
       - name: Verify published assets and remove stale nightly packages
+        if: steps.tag.outputs.moved == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
