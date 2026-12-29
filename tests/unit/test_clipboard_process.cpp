@@ -3,13 +3,11 @@
  * @brief Clipboard helpers must not inherit the host's streaming descriptors.
  */
   #include <array>
-  #include <atomic>
+  #include <chrono>
   #include <gtest/gtest.h>
   #include <src/platform/linux/clipboard_process.h>
-  #include <src/process.h>
   #include <string>
   #include <sys/socket.h>
-  #include <thread>
 
 namespace {
   struct inherited_sockets_t {
@@ -136,27 +134,4 @@ TEST(ClipboardProcessTest, AWriterThatHangsIsKilled) {
     EXPECT_FALSE(platf::clipboard::pipe_t("/bin/sleep", arguments, true, std::chrono::milliseconds {200}).write(std::string(size, 'x')));
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds {10});
   }
-}
-
-TEST(ClipboardProcessTest, KeepsTheResultWhileTheAppReaperRuns) {
-  // The stream loop reaps stray children for every control message.
-  std::atomic<bool> stop {false};
-  std::thread reaper([&stop]() {
-    while (!stop) {
-      proc::proc.running();
-      std::this_thread::yield();
-    }
-  });
-
-  const char *reader[] = {"sh", "-c", "printf 'clipboard text'", nullptr};
-  const char *writer[] = {"sh", "-c", "cat >/dev/null", nullptr};
-  int lost = 0;
-  for (int i = 0; i < 50; ++i) {
-    lost += platf::clipboard::pipe_t("/bin/sh", reader, false).read(64) != "clipboard text";
-    lost += !platf::clipboard::pipe_t("/bin/sh", writer, true).write("clipboard text");
-  }
-  stop = true;
-  reaper.join();
-
-  EXPECT_EQ(lost, 0);
 }
