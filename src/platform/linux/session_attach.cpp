@@ -29,12 +29,19 @@ namespace platf::session_attach {
 
   namespace {
 
-    /** What decides which display server and desktop a process belongs to. */
+    /**
+     * What decides which display server and desktop a process belongs to. A
+     * second login to the same desktop often has the same displays and names;
+     * only the X11 cookie file and the compositor's own socket are new.
+     */
     constexpr std::array display_variables {
       "WAYLAND_DISPLAY"sv,
       "DISPLAY"sv,
       "XDG_CURRENT_DESKTOP"sv,
       "XDG_SESSION_TYPE"sv,
+      "XAUTHORITY"sv,
+      "HYPRLAND_INSTANCE_SIGNATURE"sv,
+      "SWAYSOCK"sv,
     };
 
     std::vector<std::string> copy_environment() {

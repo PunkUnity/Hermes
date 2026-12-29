@@ -4262,6 +4262,9 @@ end)())lua";
         // KWin 6 names it /Scripting/Script<id>; older ones /<id>.
         running = call_kwin_scripting(bus, path.c_str(), "org.kde.kwin.Script", "run", nullptr, nullptr) ||
                   call_kwin_scripting(bus, ("/" + std::to_string(id)).c_str(), "org.kde.kwin.Script", "run", nullptr, nullptr);
+        // The id is the number of loaded scripts, so an older script can still
+        // own it, and then that one was run. This runs whichever is not running.
+        running = call_kwin_scripting(bus, "/Scripting", "org.kde.kwin.Scripting", "start", nullptr, nullptr) || running;
       }
       sd_bus_unref(bus);
       if (!running) {
@@ -9248,6 +9251,10 @@ end)())lua";
       if (enabled) {
         exclusive_virtual_display_active = true;
         BOOST_LOG(info) << "[VDISPLAY] Enabled exclusive Wayland layout for virtual output " << connector;
+        if (sessionCompositor() == compositor_e::hyprland) {
+          BOOST_LOG(warning) << "[VDISPLAY] Hyprland turns the physical monitors on again when it reloads its monitor rules, "
+                                "so they may come back during the stream.";
+        }
       } else {
         BOOST_LOG(warning) << "[VDISPLAY] Wayland compositor cannot apply the virtual-display exclusive layout.";
       }

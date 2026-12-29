@@ -902,6 +902,27 @@ namespace wl {
     return gbm_failure_streak.load(std::memory_order_relaxed) >= gbm_failure_limit;
   }
 
+  // Two streams can capture at the same time.
+  static std::mutex capture_failures_mutex;
+
+  std::chrono::milliseconds capture_failures_t::next_pause(std::chrono::steady_clock::time_point now) {
+    const std::lock_guard lock {capture_failures_mutex};
+    if (count > 0 && now - last > 5s) {
+      count = 0;
+    }
+    last = now;
+    ++count;
+    return std::min(100ms * (count - 1), 400ms);
+  }
+
+  void capture_failures_t::clear() {
+    const std::lock_guard lock {capture_failures_mutex};
+    count = 0;
+  }
+
+  // The display is rebuilt after each failure, so this cannot live in it.
+  static capture_failures_t capture_failures;
+
   /**
    * @brief Open a render node, and prove GBM can actually allocate on it.
    *
@@ -1458,6 +1479,7 @@ namespace wl {
 
     // A frame arrived, so whatever went wrong before was transient.
     clear_gbm_failures();
+    capture_failures.clear();
 
     // Frame is ready for use, GBM buffer now contains screen content
     current_frame->destroy();
@@ -1477,7 +1499,12 @@ namespace wl {
 
   // Failed callback
   void dmabuf_t::failed(zwlr_screencopy_frame_v1 *frame) {
-    BOOST_LOG(error) << "Frame capture failed"sv;
+    // An output that is powered off fails every frame at once.
+    if (const auto pause = capture_failures.next_pause(std::chrono::steady_clock::now()); pause > 0ms) {
+      std::this_thread::sleep_for(pause);
+    } else {
+      BOOST_LOG(error) << "Frame capture failed"sv;
+    }
 
     // Clean up resources
     cleanup_gbm();

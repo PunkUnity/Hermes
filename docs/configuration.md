@@ -2110,6 +2110,9 @@ KDE/KWin through KScreen, a Wayland compositor implementing the
 wlr-output-management protocol, or GNOME through Mutter's own
 DisplayConfig interface. On a compositor that offers none of them,
 exclusive mode logs a warning and the physical outputs stay on.
+On Hyprland the physical outputs can come back on during the
+stream, because Hyprland turns them on again whenever it reloads
+its monitor rules.
 
 :::
 

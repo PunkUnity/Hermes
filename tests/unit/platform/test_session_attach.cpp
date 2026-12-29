@@ -77,6 +77,35 @@ TEST(SessionAttach, LoggingInToAnotherDesktopIsADifferentSession) {
   EXPECT_TRUE(attach_needed(plasma, hyprland));
 }
 
+TEST(SessionAttach, ASecondLoginToTheSameDesktopIsADifferentSession) {
+  // KWin makes a new X11 cookie file at every start. The displays stay the same.
+  auto first = plasma;
+  first["XAUTHORITY"] = "/run/user/1000/xauth_first";
+  auto second = plasma;
+  second["XAUTHORITY"] = "/run/user/1000/xauth_second";
+
+  EXPECT_FALSE(attach_needed(first, first));
+  EXPECT_TRUE(attach_needed(first, second));
+
+  const auto merged = parse_environment(merged_environment(first, second));
+  EXPECT_EQ(merged.at("XAUTHORITY"), "/run/user/1000/xauth_second");
+  EXPECT_FALSE(attach_needed(merged, second));
+}
+
+TEST(SessionAttach, ACompositorWithANewControlSocketIsADifferentSession) {
+  for (const char *name : {"HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK"}) {
+    auto first = plasma;
+    first[name] = "first";
+    auto second = plasma;
+    second[name] = "second";
+
+    EXPECT_TRUE(attach_needed(first, second)) << name;
+    EXPECT_FALSE(attach_needed(parse_environment(merged_environment(first, second)), second)) << name;
+    // A session that publishes none is no reason to restart.
+    EXPECT_FALSE(attach_needed(first, plasma)) << name;
+  }
+}
+
 TEST(SessionAttach, VariablesThatSelectNoDisplayServerDoNotCount) {
   auto session = plasma;
   session["KDE_SESSION_VERSION"] = "6";
@@ -292,9 +321,11 @@ TEST_F(FakeRuntimeDir, VariablesOfASessionThatEndedAreForgotten) {
   const ScopedEnv wayland_display {"WAYLAND_DISPLAY", "wayland-0"};
   const ScopedEnv display {"DISPLAY", ":4094"};
   const ScopedEnv desktop {"XDG_CURRENT_DESKTOP", "KDE"};
+  const ScopedEnv cookie {"XAUTHORITY", "/run/user/1000/xauth_gone"};
 
   platf::session_attach::drop_stale_display_environment();
 
+  EXPECT_EQ(std::getenv("XAUTHORITY"), nullptr);
   EXPECT_EQ(std::getenv("WAYLAND_DISPLAY"), nullptr);
   EXPECT_EQ(std::getenv("DISPLAY"), nullptr);
   EXPECT_EQ(std::getenv("XDG_CURRENT_DESKTOP"), nullptr);

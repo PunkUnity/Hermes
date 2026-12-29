@@ -6,6 +6,7 @@
 
 // standard includes
 #include <bitset>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -493,6 +494,24 @@ namespace wl {
    * enough the caller is expected to give up loudly instead of retrying.
    */
   bool dmabuf_capture_exhausted();
+
+  /**
+   * @brief Counts the frames in a row that the compositor refused to capture.
+   *
+   * It does so while the output is powered off. That is no reason to end the
+   * stream, only to try less often until the output is on again.
+   */
+  class capture_failures_t {
+  public:
+    /** Count a failure at @p now. @return how long to wait before the next try; zero for the first one. */
+    std::chrono::milliseconds next_pause(std::chrono::steady_clock::time_point now);
+    /** A frame was captured. */
+    void clear();
+
+  private:
+    int count {0};
+    std::chrono::steady_clock::time_point last;
+  };
 
   int init();
 }  // namespace wl
