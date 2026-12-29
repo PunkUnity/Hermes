@@ -1599,6 +1599,7 @@ std::string get_local_ip_for_gateway() {
 #ifdef HERMES_BUILD_WAYLAND
   std::vector<std::string> wl_display_names();
   std::shared_ptr<display_t> wl_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+  bool wl_has_screencopy();
 
   bool verify_wl() {
     return window_system == window_system_e::WAYLAND && !wl_display_names().empty();
@@ -1741,9 +1742,10 @@ std::string get_local_ip_for_gateway() {
       // Isolated sessions (and detached desktops, which set private KWin
       // endpoints above) run their own compositor on a private seat, so the
       // host's Wayland socket cannot see their outputs. Limit wlr-screencopy
-      // to virtual outputs on the host's own desktop.
+      // to virtual outputs on the host's own desktop. A compositor that has
+      // only ext-image-copy-capture keeps capturing them with KMS.
       if (config::video.capture == "wlr" && sources[source::WAYLAND] &&
-          VDISPLAY::getHermesKmsSeatName(display_name).empty()) {
+          VDISPLAY::getHermesKmsSeatName(display_name).empty() && wl_has_screencopy()) {
         if (config.accepts_hdr()) {
           BOOST_LOG(warning) << "wlr-screencopy capture of Hermes-KMS virtual display is SDR-only; streaming HDR content as SDR"sv;
         }

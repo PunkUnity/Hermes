@@ -136,6 +136,7 @@ namespace platf {
           BOOST_LOG(::error) << "Private KWin capture: " << error;
           return capture_e::error;
         }
+        kwin::frame_t frame;
         for (;;) {
           if (!connection->dispatch(std::chrono::milliseconds(0))) {
             BOOST_LOG(::error) << "Private KWin capture: " << connection->error();
@@ -146,7 +147,6 @@ namespace platf {
           if (*cursor != capture_cursor) {
             return capture_e::reinit;
           }
-          kwin::frame_t frame;
           auto result = receiver->next(frame, std::chrono::milliseconds(100), error);
           if (result == kwin::frame_result_t::failed) {
             BOOST_LOG(::error) << "Private KWin capture: " << error;
@@ -206,7 +206,7 @@ namespace platf {
               frame.height != static_cast<std::uint32_t>(height)) {
             return capture_e::error;
           }
-          mapped->pixels = std::move(frame.bgrx);
+          std::swap(mapped->pixels, frame.bgrx);
           mapped->data = mapped->pixels.data();
           mapped->frame_timestamp = frame.timestamp;
           if (!push(std::move(image), true)) {

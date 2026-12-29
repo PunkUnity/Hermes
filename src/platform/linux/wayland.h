@@ -252,6 +252,11 @@ namespace wl {
       return interface[bit];
     }
 
+    /** Whether the compositor offers everything capture through ext-image-copy-capture needs. */
+    bool has_image_copy_capture() const {
+      return interface[IMAGE_COPY_CAPTURE] && interface[IMAGE_CAPTURE_SOURCE] && interface[LINUX_DMABUF];
+    }
+
     std::vector<std::unique_ptr<monitor_t>> monitors;
     zwlr_screencopy_manager_v1 *screencopy_manager {nullptr};
     zwp_linux_dmabuf_v1 *dmabuf_interface {nullptr};

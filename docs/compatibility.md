@@ -530,14 +530,15 @@ An EVDI connector also reports *disconnected* until a userspace client calls
 | --- | --- | --- |
 | Hermes-KMS | `ACQUIRE_FRAME` ioctl on the render node | Any compositor — no Wayland protocol involved. *Capturing* is universal; getting a compositor to draw on the device is not — see [Hyprland](#why-the-drm-backends-do-not-work-here) |
 | EVDI | `libevdi` CPU buffer | Any compositor, with the same caveat |
-| `wlgrab` | `wlr-screencopy-unstable-v1` | wlroots, KWin, Hyprland — **not COSMIC**. This is the capture path for a Hyprland headless output |
+| `wlgrab` | `wlr-screencopy-unstable-v1`, or `ext-image-copy-capture-v1` with `capture = wlr` | wlroots, KWin, Hyprland; untested on COSMIC. This is the capture path for a Hyprland headless output |
 | `kmsgrab` | DRM/KMS | needs DRM master or suitable permissions |
 | `x11grab` | X11 | X11 sessions |
 
 `cosmic-comp` does not implement `wlr-screencopy`; it implements
-`ext-image-copy-capture-v1` instead, which Hermes does not currently support. On
-COSMIC, use the Hermes-KMS backend, whose capture involves no Wayland protocol
-at all and is therefore unaffected.
+`ext-image-copy-capture-v1` instead. Hermes uses that only when `capture = wlr`
+is set and `wlr-screencopy` is missing; automatic selection does not. This is
+untested on COSMIC. There, use the Hermes-KMS backend, whose capture involves no
+Wayland protocol at all and is therefore unaffected.
 
 ## Known limitations
 

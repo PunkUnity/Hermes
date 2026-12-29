@@ -1522,6 +1522,7 @@ namespace video {
     }
 
     display_wp = disp;
+    int opened_framerate = capture_ctxs.front().config.framerate;
 
     constexpr auto capture_buffer_size = 12;
     std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
@@ -1654,6 +1655,14 @@ namespace video {
           return false;
         }
 
+        // A client that joined can want more pictures than the display is read for.
+        // It isn't reopened for a lower rate when that client leaves, because that
+        // would interrupt the others.
+        if (disp->paced_by_framerate() && highest_framerate(capture_ctxs) > opened_framerate) {
+          artificial_reinit = true;
+          return false;
+        }
+
         return true;
       };
 
@@ -1725,11 +1734,14 @@ namespace video {
                 break;
               }
 
+              auto display_config = capture_ctxs.front().config;
+              display_config.framerate = opened_framerate = highest_framerate(capture_ctxs);
+
               // reset_display() will sleep between retries, but not once every stream here is over,
               // the client it opens the display for has left or the user has picked another display.
               // Nothing above takes that pick for a session's own display, so there it must not end
               // the sleep.
-              reset_display(disp, encoder.platform_formats->dev_type, capture_display_name, capture_ctxs.front().config, &refusal, [&]() {
+              reset_display(disp, encoder.platform_formats->dev_type, capture_display_name, display_config, &refusal, [&]() {
                 return capture_ctx_queue->running() && capture_ctxs.front().images->running() &&
                        (session_scoped_display || !switch_display_event->peek());
               });
@@ -3395,11 +3407,11 @@ namespace video {
       std::shared_ptr<platf::display_t> display;
       {
         auto lg = capture_context.display_wp.lock();
-        if (capture_context.display_wp->expired()) {
-          continue;
-        }
-
         display = capture_context.display_wp->lock();
+      }
+      if (!display) {
+        std::this_thread::sleep_for(1ms);
+        continue;
       }
 
       // Failures while a display was going away don't count against the next.

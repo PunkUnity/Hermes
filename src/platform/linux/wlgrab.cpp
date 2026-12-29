@@ -13,6 +13,7 @@
 // local includes
 #include "cuda.h"
 #include "pyrowave.h"
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -64,9 +65,7 @@ namespace wl {
       // HERMES_WAYLAND_CAPTURE forces one for testing the other on a session
       // that offers both.
       const bool have_screencopy = interface[wl::interface_t::WLR_EXPORT_DMABUF];
-      const bool have_icc = interface[wl::interface_t::IMAGE_COPY_CAPTURE] &&
-                            interface[wl::interface_t::IMAGE_CAPTURE_SOURCE] &&
-                            interface[wl::interface_t::LINUX_DMABUF];
+      const bool have_icc = interface.has_image_copy_capture();
 
       const char *forced = std::getenv("HERMES_WAYLAND_CAPTURE");
       if (forced && !std::strcmp(forced, "icc")) {
@@ -622,7 +621,9 @@ namespace platf {
       return {};
     }
 
-    if (!interface[wl::interface_t::WLR_EXPORT_DMABUF]) {
+    // Without wlr-screencopy only an explicit capture=wlr selects Wayland, so
+    // that auto keeps the capture it uses on such a compositor today.
+    if (!interface[wl::interface_t::WLR_EXPORT_DMABUF] && !(config::video.capture == "wlr" && interface.has_image_copy_capture())) {
       BOOST_LOG(warning) << "Missing Wayland wire for wlr-export-dmabuf"sv;
       return {};
     }
@@ -654,6 +655,20 @@ namespace platf {
     BOOST_LOG(info) << "--------- End of Wayland monitor list ---------"sv;
 
     return display_names;
+  }
+
+  bool wl_has_screencopy() {
+    wl::display_t display;
+    if (display.init()) {
+      return false;
+    }
+
+    wl::interface_t interface;
+    interface.listen(display.registry());
+
+    display.roundtrip();
+
+    return interface[wl::interface_t::WLR_EXPORT_DMABUF];
   }
 
 }  // namespace platf

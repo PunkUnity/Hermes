@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -12,7 +13,8 @@ namespace video {
   /**
    * @brief Bring the list of clients up to date before the display is opened for them.
    *
-   * The display is opened with the settings of the first client in the list.
+   * The display is opened with the settings of the first client in the list,
+   * except for the frame rate; see highest_framerate().
    * Clients come and go while capture waits for a display, so this drops the ones
    * that left and takes in the ones that wait. With nobody left it waits for the
    * next client.
@@ -40,5 +42,22 @@ namespace video {
       }
     }
     return false;
+  }
+
+  /**
+   * @brief The frame rate the display is opened with: the highest any client asked for.
+   *
+   * Each client's own encoder keeps a slower client at its rate. Clients that only
+   * send input get no captured pictures and count only when there are no others.
+   */
+  template<class Client>
+  int highest_framerate(const std::vector<Client> &clients) {
+    int framerate = 0;
+    for (const auto &client : clients) {
+      if (!client.config.input_only) {
+        framerate = std::max(framerate, client.config.framerate);
+      }
+    }
+    return framerate == 0 && !clients.empty() ? clients.front().config.framerate : framerate;
   }
 }  // namespace video

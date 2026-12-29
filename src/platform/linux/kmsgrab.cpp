@@ -2051,6 +2051,11 @@ namespace platf {
     public:
       explicit display_evdi_t(mem_type_e mem_type): mem_type {mem_type} {}
 
+      // Capture waits for the compositor's next picture instead.
+      bool paced_by_framerate() const override {
+        return false;
+      }
+
       int init(const std::string &display_name, const ::video::config_t &config) {
         buffer = VDISPLAY::getEvdiBuffer(display_name);
         if (!buffer) {
@@ -2259,6 +2264,8 @@ namespace platf {
 
         auto status = refresh(fb_fd, &img->sd, img->frame_timestamp);
         if (status != capture_e::ok) {
+          // fb_fd still owns these and closes them here.
+          std::fill_n(img->sd.fds, 4, -1);
           return status;
         }
 
@@ -2570,6 +2577,11 @@ namespace platf {
     public:
       display_hermes_vram_t(mem_type_e mem_type):
           display_vram_t(mem_type) {
+      }
+
+      // Capture waits for the compositor's next picture instead.
+      bool paced_by_framerate() const override {
+        return false;
       }
 
       bool is_hdr() override {
@@ -2919,6 +2931,11 @@ namespace platf {
     public:
       display_hermes_ram_t(mem_type_e mem_type):
           display_t(mem_type) {
+      }
+
+      // Capture waits for the compositor's next picture instead.
+      bool paced_by_framerate() const override {
+        return false;
       }
 
       bool is_hdr() override {

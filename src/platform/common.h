@@ -577,6 +577,13 @@ namespace platf {
       return true;
     }
 
+    /**
+     * @brief Whether capture() takes pictures at the frame rate the display was opened with.
+     */
+    virtual bool paced_by_framerate() const {
+      return true;
+    }
+
     virtual ~display_t() = default;
 
     // Offsets for when streaming a specific monitor. By default, they are 0.

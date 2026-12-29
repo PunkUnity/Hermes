@@ -486,7 +486,8 @@ namespace platf::kwin {
     } else if (impl->pending) {
       // Mapped pixels already belong to Hermes. A DMA-BUF lease instead
       // keeps the producer from reusing the buffer until its release point.
-      frame = std::move(impl->latest);
+      // Swapped, so that the next picture is copied into the caller's old buffer.
+      std::swap(frame, impl->latest);
       impl->pending = false;
       result = frame_result_t::ready;
     }

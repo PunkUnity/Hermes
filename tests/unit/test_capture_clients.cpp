@@ -90,3 +90,18 @@ TEST(CaptureClients, TheEndOfTheLastStreamEndsTheWait) {
   EXPECT_FALSE(video::update_capture_clients(clients, waiting));
   EXPECT_TRUE(clients.empty());
 }
+
+TEST(CaptureClients, TheFastestClientSetsTheFrameRate) {
+  struct streaming_t {
+    struct {
+      int framerate;
+      bool input_only = false;
+    } config;
+  };
+
+  EXPECT_EQ(video::highest_framerate(std::vector<streaming_t> {{60}, {120}, {90}}), 120);
+  EXPECT_EQ(video::highest_framerate(std::vector<streaming_t> {{60}}), 60);
+  // A client that only sends input never gets a captured picture.
+  EXPECT_EQ(video::highest_framerate(std::vector<streaming_t> {{{120, true}}, {{60}}}), 60);
+  EXPECT_EQ(video::highest_framerate(std::vector<streaming_t> {{{120, true}}, {{144, true}}}), 120);
+}

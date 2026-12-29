@@ -1240,6 +1240,12 @@ namespace wl {
     wl_output *output,
     bool blend_cursor
   ) {
+    // The compositor has not answered the last request yet, for example because
+    // the output is off. A second request would lose the buffer of the first.
+    if (status == WAITING) {
+      return;
+    }
+
     this->dmabuf_interface = dmabuf_interface;
     // Reset state
     shm_info.supported = false;
@@ -1421,6 +1427,8 @@ namespace wl {
     auto frame = static_cast<zwlr_screencopy_frame_v1 *>(data);
     auto self = static_cast<dmabuf_t *>(zwlr_screencopy_frame_v1_get_user_data(frame));
 
+    zwp_linux_buffer_params_v1_destroy(params);
+
     // Store for cleanup
     self->current_wl_buffer = buffer;
 
@@ -1435,6 +1443,8 @@ namespace wl {
   ) {
     auto frame = static_cast<zwlr_screencopy_frame_v1 *>(data);
     auto self = static_cast<dmabuf_t *>(zwlr_screencopy_frame_v1_get_user_data(frame));
+
+    zwp_linux_buffer_params_v1_destroy(params);
 
     note_gbm_failure();
     if (should_log_gbm_failure()) {
