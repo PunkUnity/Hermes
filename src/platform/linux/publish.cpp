@@ -298,6 +298,7 @@ namespace platf::publish {
   ptr_t<char> name;
 
   void create_services(avahi::Client *c);
+  bool connect_client();
 
   void entry_group_callback(avahi::EntryGroup *g, avahi::EntryGroupState state, void *) {
     group = g;
@@ -386,6 +387,16 @@ namespace platf::publish {
         create_services(c);
         break;
       case avahi::CLIENT_FAILURE:
+        if (avahi::client_errno(c) == avahi::ERR_DISCONNECTED) {
+          BOOST_LOG(info) << "The avahi daemon went away. Publishing again once it is back."sv;
+          // A client never connects again, and its entry group goes with it.
+          group = nullptr;
+          client.reset();
+          if (!connect_client()) {
+            avahi::simple_poll_quit(poll.get());
+          }
+          break;
+        }
         BOOST_LOG(error) << "Client failure: "sv << avahi::strerror(avahi::client_errno(c));
         avahi::simple_poll_quit(poll.get());
         break;
@@ -395,8 +406,26 @@ namespace platf::publish {
           avahi::entry_group_reset(group);
         }
         break;
-      case avahi::CLIENT_CONNECTING:;
+      case avahi::CLIENT_CONNECTING:
+        BOOST_LOG(info) << "Waiting for the avahi daemon."sv;
+        break;
     }
+  }
+
+  /** Create the client. Without a daemon it waits for one. */
+  bool connect_client() {
+    int avhi_error;
+
+    client.reset(
+      avahi::client_new(avahi::simple_poll_get(poll.get()), avahi::CLIENT_NO_FAIL, client_callback, nullptr, &avhi_error)
+    );
+
+    if (!client) {
+      BOOST_LOG(error) << "Failed to create client: "sv << avahi::strerror(avhi_error);
+      return false;
+    }
+
+    return true;
   }
 
   class deinit_t: public ::platf::deinit_t {
@@ -423,8 +452,6 @@ namespace platf::publish {
       return nullptr;
     }
 
-    int avhi_error;
-
     poll.reset(avahi::simple_poll_new());
     if (!poll) {
       BOOST_LOG(error) << "Failed to create simple poll object."sv;
@@ -434,15 +461,72 @@ namespace platf::publish {
     auto instance_name = net::mdns_instance_name(platf::get_host_name());
     name.reset(avahi::strdup(instance_name.c_str()));
 
-    client.reset(
-      avahi::client_new(avahi::simple_poll_get(poll.get()), avahi::ClientFlags(0), client_callback, nullptr, &avhi_error)
-    );
-
-    if (!client) {
-      BOOST_LOG(error) << "Failed to create client: "sv << avahi::strerror(avhi_error);
+    if (!connect_client()) {
       return nullptr;
     }
 
     return std::make_unique<deinit_t>(std::thread {avahi::simple_poll_loop, poll.get()});
   }
+
+#ifdef HERMES_TESTS
+  static int add_service_for_test(avahi::EntryGroup *, avahi::IfIndex, avahi::Protocol, avahi::PublishFlags, const char *, const char *, const char *, const char *, uint16_t, ...) {
+    return 0;
+  }
+
+  // Publish through a made-up libavahi that waits for its daemon, finds it,
+  // loses it and finds it again. Returns the library calls.
+  std::vector<std::string> publish_across_restart_for_test() {
+    static std::vector<std::string> calls;
+    static int made;
+    calls.clear();
+    made = 0;
+    avahi::free = ::free;
+    avahi::strdup = ::strdup;
+    avahi::strerror = [](int) {
+      return (char *) "";
+    };
+    avahi::client_errno = [](avahi::Client *) -> int {
+      return avahi::ERR_DISCONNECTED;
+    };
+    avahi::simple_poll_get = [](avahi::SimplePoll *) -> avahi::Poll * {
+      return nullptr;
+    };
+    avahi::simple_poll_quit = [](avahi::SimplePoll *) {
+      calls.emplace_back("quit");
+    };
+    avahi::simple_poll_free = [](avahi::SimplePoll *) {};
+    avahi::client_new = [](const avahi::Poll *, avahi::ClientFlags flags, avahi::ClientCallback, void *, int *) {
+      calls.emplace_back(flags & avahi::CLIENT_NO_FAIL ? "waiting client" : "client");
+      return reinterpret_cast<avahi::Client *>(static_cast<std::intptr_t>(++made));
+    };
+    avahi::client_free = [](avahi::Client *) {
+      calls.emplace_back("free client");
+    };
+    avahi::entry_group_new = [](avahi::Client *, avahi::EntryGroupCallback, void *) {
+      calls.emplace_back("group");
+      return reinterpret_cast<avahi::EntryGroup *>(static_cast<std::intptr_t>(made));
+    };
+    avahi::entry_group_is_empty = [](avahi::EntryGroup *) {
+      return 1;
+    };
+    avahi::entry_group_add_service = add_service_for_test;
+    avahi::entry_group_commit = [](avahi::EntryGroup *) {
+      calls.emplace_back("commit");
+      return 0;
+    };
+
+    poll.reset(reinterpret_cast<avahi::SimplePoll *>(static_cast<std::intptr_t>(1)));
+    name.reset(avahi::strdup("test"));
+    connect_client();
+    for (const auto state : {avahi::CLIENT_S_RUNNING, avahi::CLIENT_FAILURE, avahi::CLIENT_S_RUNNING}) {
+      client_callback(client.get(), state, nullptr);
+    }
+    auto result = calls;
+    group = nullptr;
+    client.reset();
+    poll.reset();
+    name.reset();
+    return result;
+  }
+#endif
 }  // namespace platf::publish
