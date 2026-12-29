@@ -2043,6 +2043,17 @@ exec "$@"
 #endif
   }
 
+  bool encoder_works_on_display(const std::string &display_name, bool prefer_vulkan) {
+    std::lock_guard<std::mutex> probe_lock(encoder_probe_mutex);
+    const auto previous_output = config::video.output_name;
+    config::video.output_name = display_name;
+    auto restore_output = util::fail_guard([&]() {
+      config::video.output_name = previous_output;
+    });
+    return rtsp_stream::session_count() > 0 || !video::probe_encoders(prefer_vulkan) ||
+           config::video.ignore_encoder_probe_failure;
+  }
+
   int proc_t::prepare_session_virtual_display(
     std::shared_ptr<rtsp_stream::launch_session_t> launch_session,
     bool apply_scale,
@@ -3454,18 +3465,8 @@ exec "$@"
       }
     }
 
-    {
-      std::lock_guard<std::mutex> probe_lock(encoder_probe_mutex);
-      const auto previous_output = config::video.output_name;
-      auto mapped_name = display_device::map_display_name(runtime->display_name);
-      config::video.output_name = mapped_name.empty() ? runtime->display_name : std::move(mapped_name);
-      auto restore_output = util::fail_guard([&]() {
-        config::video.output_name = previous_output;
-      });
-      if (rtsp_stream::session_count() == 0 && video::probe_encoders(launch_session->prefer_vulkan_video) &&
-          !config::video.ignore_encoder_probe_failure) {
-        return 503;
-      }
+    if (!encoder_works_on_display(runtime->display_name, launch_session->prefer_vulkan_video)) {
+      return 503;
     }
     if (launch_was_cancelled()) {
       return 503;
@@ -4014,7 +4015,7 @@ exec "$@"
       session_scoped_display_prepared = true;
       this->virtual_display = true;
       this->display_name = launch_session->display_name;
-      config::video.output_name = display_device::map_display_name(this->display_name);
+      config::video.output_name = this->display_name;
     }
 
     if (needs_virtual_display && !session_scoped_display_prepared) {
@@ -4024,11 +4025,6 @@ exec "$@"
       }
 
       if (vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK) {
-        // Try set the render adapter matching the capture adapter if user has specified one
-        if (!config::video.adapter_name.empty()) {
-          VDISPLAY::setRenderAdapterByName(config::video.adapter_name);
-        }
-
         std::string device_name;
         std::string device_uuid_str;
         uuid_util::uuid_t device_uuid;
@@ -4209,6 +4205,12 @@ exec "$@"
       } else {
         return 503;
       }
+    }
+
+    if (session_scoped_display_prepared) {
+      // This display goes when its client disconnects, but the app stays. A
+      // later check must not look for it.
+      config::video.output_name.clear();
     }
 
     std::string fps_str;
@@ -4754,15 +4756,6 @@ exec "$@"
 
     bool has_run = _app_id > 0;
 
-    // Revert HDR state
-    if (has_run && !mode_changed_display.empty()) {
-      if (VDISPLAY::setDisplayHDRByName(mode_changed_display.c_str(), initial_hdr)) {
-        BOOST_LOG(info) << "HDR reverted for display " << mode_changed_display;
-      } else {
-        BOOST_LOG(info) << "HDR revert failed for display " << mode_changed_display;
-      }
-    }
-
     bool used_virtual_display = vDisplayDriverStatus == VDISPLAY::DRIVER_STATUS::OK && _launch_session && _launch_session->virtual_display;
     const bool session_scoped_virtual_display =
       used_virtual_display && _launch_session->session_scoped_virtual_display;
@@ -4816,7 +4809,6 @@ exec "$@"
     _app = {};
     display_name.clear();
     initial_display.clear();
-    mode_changed_display.clear();
     _env.erase("HERMES_INPUT_STATE_FILE");
     _launch_session.reset();
     virtual_display = false;

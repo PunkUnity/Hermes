@@ -295,8 +295,6 @@ namespace proc {
 
     std::string display_name;
     std::string initial_display;
-    std::string mode_changed_display;
-    bool initial_hdr = false;
     bool virtual_display = false;
     bool allow_client_commands = false;
 
@@ -519,6 +517,12 @@ namespace proc {
    * This should be called early in startup to enable virtual display support.
    */
   void initVDisplayDriver();
+
+  /**
+   * @brief Find an encoder with a check on one display.
+   * @return false when none works there and the user has not chosen to ignore that. While a stream runs, nothing is checked.
+   */
+  bool encoder_works_on_display(const std::string &display_name, bool prefer_vulkan);
 
   /**
    * @brief Terminates all child processes in a process group.

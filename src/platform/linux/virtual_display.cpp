@@ -441,46 +441,6 @@ namespace VDISPLAY {
             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, false};
 
   // ============================================================================
-  // Standard 1920x1080 EDID (used for virtual display)
-  // ============================================================================
-
-  // EDID for a generic 1920x1080@60Hz monitor
-  static const unsigned char default_edid[] = {
-    0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,  // Header
-    0x1E, 0x6D,  // Manufacturer ID (LG Display)
-    0x00, 0x00,  // Product code
-    0x01, 0x01, 0x01, 0x01,  // Serial number
-    0x00, 0x1D,  // Week/Year of manufacture
-    0x01, 0x04,  // EDID version 1.4
-    0xB5,        // Video input (digital, 8-bit color depth, DisplayPort)
-    0x3C, 0x22,  // Width/height in cm (60x34 = approx 27")
-    0x78,        // Gamma 2.2
-    0x3A,        // Features (RGB, preferred timing)
-    // Chromaticity
-    0xFC, 0x81, 0xA4, 0x55, 0x4D, 0x9D, 0x25, 0x12, 0x50, 0x54,
-    // Established timings
-    0x21, 0x08, 0x00,
-    // Standard timings
-    0xD1, 0xC0,  // 1920x1080@60Hz
-    0x81, 0x80,  // 1280x1024@60Hz
-    0x81, 0xC0,  // 1280x720@60Hz
-    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
-    // Detailed timing descriptor: 1920x1080@60Hz
-    0x02, 0x3A,  // Pixel clock: 148.5 MHz
-    0x80, 0x18, 0x71, 0x38, 0x2D, 0x40,
-    0x58, 0x2C, 0x45, 0x00,
-    0x56, 0x50, 0x21, 0x00, 0x00, 0x1E,
-    // Display name descriptor
-    0x00, 0x00, 0x00, 0xFC, 0x00,
-    'A', 'P', 'O', 'L', 'L', 'O', ' ', 'V', 'D', 'I', 'S', 'P', '\n',
-    // Display range limits
-    0x00, 0x00, 0x00, 0xFD, 0x00,
-    0x32, 0x4B, 0x1E, 0x51, 0x11, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
-    // Extension flag and checksum (calculated)
-    0x00, 0x00
-  };
-
-  // ============================================================================
   // Global State
   // ============================================================================
 
@@ -7656,19 +7616,6 @@ end)())lua";
     return true;
   }
 
-  bool setRenderAdapterByName(const std::string &adapterName) {
-    std::lock_guard<std::mutex> lock(vdisplay_mutex);
-
-    if (adapterName.empty()) {
-      BOOST_LOG(debug) << "[VDISPLAY] No specific adapter requested.";
-      return true;
-    }
-
-    BOOST_LOG(info) << "[VDISPLAY] Adapter hint: " << adapterName;
-    // On Linux, we don't need to select specific adapters for EVDI
-    return true;
-  }
-
   std::string createVirtualDisplay(
     const char *s_client_uid,
     const char *s_client_name,
@@ -8812,9 +8759,11 @@ end)())lua";
      *
      * A monitor that answers the read is not in deep sleep, and nothing waits
      * for it. Nothing more is sent while a monitor wakes.
+     * @param enabled The only outputs to wake: the compositor never lights one
+     * that is switched off in its settings.
      * @return Whether a monitor was woken and has come up.
      */
-    bool wake_displayport_monitors_from_deep_sleep() {
+    bool wake_displayport_monitors_from_deep_sleep(const std::set<std::string> &enabled) {
       std::vector<std::string> waking;
       std::error_code ec;
       for (const auto &entry : std::filesystem::directory_iterator {"/sys/class/drm", ec}) {
@@ -8825,7 +8774,7 @@ end)())lua";
         }
         const auto connector = name.substr(dash + 1);
         // Read the state first: a waking monitor drops it at once.
-        if (!connector.starts_with("DP-") || connector_status(entry.path()) != "connected" || output_scanning_out(connector)) {
+        if (!connector.starts_with("DP-") || !enabled.contains(connector) || connector_status(entry.path()) != "connected" || output_scanning_out(connector)) {
           continue;
         }
         const auto device = aux_i2c_device(entry.path());
@@ -8868,8 +8817,10 @@ end)())lua";
     /** The primary physical output, or failing that any enabled physical output. */
     physical_output_t enabled_physical_output() {
       physical_output_t result;
-      for (const auto &output : kscreen::outputs()) {
-        if (!output.connected || !output.enabled || output.name.starts_with("Virtual")) {
+      const auto outputs = kscreen::outputs();
+      const auto enabled = enabledPhysicalOutputs(outputs);
+      for (const auto &output : outputs) {
+        if (!enabled.contains(output.name)) {
           continue;
         }
         if (result.name.empty() || output.priority == 1) {
@@ -8880,12 +8831,26 @@ end)())lua";
     }
   }  // namespace
 
+  std::set<std::string> enabledPhysicalOutputs(const std::vector<kscreen_output_t> &outputs) {
+    std::set<std::string> result;
+    for (const auto &output : outputs) {
+      if (output.connected && output.enabled && !output.name.starts_with("Virtual")) {
+        result.insert(output.name);
+      }
+    }
+    return result;
+  }
+
+  bool canWakeMonitor() {
+    return window_system == window_system_e::WAYLAND && kscreen::available() && !enabledPhysicalOutputs(kscreen::outputs()).empty();
+  }
+
   bool wakeSleepingMonitor() {
     if (window_system != window_system_e::WAYLAND || !kscreen::available()) {
       return false;
     }
 
-    const bool woken = wake_displayport_monitors_from_deep_sleep();
+    const bool woken = wake_displayport_monitors_from_deep_sleep(enabledPhysicalOutputs(kscreen::outputs()));
 
     const auto monitor = enabled_physical_output();
     if (monitor.name.empty()) {
@@ -9319,54 +9284,6 @@ end)())lua";
       BOOST_LOG(info) << "[VDISPLAY] Restored X11 physical display layout.";
     }
     exclusive_virtual_display_active = false;
-  }
-
-  std::string getPrimaryDisplay() {
-    // Return first connected physical display
-    try {
-      for (const auto &entry : fs::directory_iterator("/dev/dri")) {
-        const auto &path = entry.path();
-        std::string filename = path.filename().string();
-        if (filename.find("card") == 0 && filename.find("render") == std::string::npos) {
-          int fd = ::open(path.c_str(), O_RDWR);
-          if (fd >= 0) {
-            drmModeRes *res = drmModeGetResources(fd);
-            if (res) {
-              for (int i = 0; i < res->count_connectors; i++) {
-                drmModeConnector *conn = drmModeGetConnector(fd, res->connectors[i]);
-                if (conn && conn->connection == DRM_MODE_CONNECTED) {
-                  std::string name = "HDMI-A-" + std::to_string(conn->connector_type_id);
-                  drmModeFreeConnector(conn);
-                  drmModeFreeResources(res);
-                  ::close(fd);
-                  return name;
-                }
-                if (conn) drmModeFreeConnector(conn);
-              }
-              drmModeFreeResources(res);
-            }
-            ::close(fd);
-          }
-        }
-      }
-    } catch (...) {}
-    return "";
-  }
-
-  bool setPrimaryDisplay(const char *primaryDeviceName) {
-    BOOST_LOG(debug) << "[VDISPLAY] setPrimaryDisplay is a no-op on Linux.";
-    return true;
-  }
-
-  bool getDisplayHDRByName(const char *displayName) {
-    BOOST_LOG(debug) << "[VDISPLAY] HDR check for: " << displayName;
-    // EVDI doesn't support HDR currently
-    return false;
-  }
-
-  bool setDisplayHDRByName(const char *displayName, bool enableAdvancedColor) {
-    BOOST_LOG(debug) << "[VDISPLAY] HDR setting not supported on Linux/EVDI.";
-    return false;
   }
 
   std::vector<std::string> matchDisplay(const std::string &sMatch) {

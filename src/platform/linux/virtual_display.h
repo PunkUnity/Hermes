@@ -227,13 +227,6 @@ namespace VDISPLAY {
   bool startPingThread(std::function<void()> failCb);
 
   /**
-   * @brief Set the render adapter by name.
-   * @param adapterName The name of the adapter to use for rendering.
-   * @return true if the adapter was set successfully, false otherwise.
-   */
-  bool setRenderAdapterByName(const std::string &adapterName);
-
-  /**
    * @brief Where the host compositor places a newly created virtual output.
    *
    * The KScreen path either appends the output beside the physical monitors
@@ -1124,6 +1117,12 @@ namespace VDISPLAY {
    */
   bool wakeSleepingMonitor();
 
+  /** With no monitor lit, whether there is one for wakeSleepingMonitor() to wake. */
+  bool canWakeMonitor();
+
+  /** The connected physical outputs that are switched on in the display settings, lit or asleep. */
+  std::set<std::string> enabledPhysicalOutputs(const std::vector<kscreen_output_t> &outputs);
+
   /**
    * Put windows of these classes on the session's virtual output, now and as
    * they appear, until the display is removed. KWin only; elsewhere nothing
@@ -1135,34 +1134,6 @@ namespace VDISPLAY {
   /** Enable/restore exclusive layout for an EVDI virtual display. */
   bool enableExclusiveVirtualDisplay(const std::string &displayName);
   void restoreExclusiveVirtualDisplay();
-
-  /**
-   * @brief Get the primary display name.
-   * @return The name of the primary display.
-   */
-  std::string getPrimaryDisplay();
-
-  /**
-   * @brief Set the primary display by name.
-   * @param primaryDeviceName The name of the display to set as primary.
-   * @return true if the primary display was set successfully, false otherwise.
-   */
-  bool setPrimaryDisplay(const char *primaryDeviceName);
-
-  /**
-   * @brief Get the HDR status of a display by name.
-   * @param displayName The name of the display.
-   * @return true if HDR is enabled, false otherwise.
-   */
-  bool getDisplayHDRByName(const char *displayName);
-
-  /**
-   * @brief Set the HDR status of a display by name.
-   * @param displayName The name of the display.
-   * @param enableAdvancedColor Whether to enable HDR.
-   * @return true if the HDR status was set successfully, false otherwise.
-   */
-  bool setDisplayHDRByName(const char *displayName, bool enableAdvancedColor);
 
   /**
    * @brief Match displays by a given pattern.

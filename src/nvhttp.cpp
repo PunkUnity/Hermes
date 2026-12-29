@@ -2472,7 +2472,14 @@ namespace nvhttp {
       launch_session->input_only = true;
     }
 
-    if (!isolated_resume && no_active_shared_sessions && !proc::proc.virtual_display) {
+    // A client that gets a display of its own is checked on that one, below.
+    // Before it exists, there may be no lit display to check.
+    const bool own_display = !isolated_resume &&
+                             VDISPLAY::sharedMultiOutputBackendSelected() &&
+                             config::video.hermes_kms_multi_output &&
+                             (proc::proc.virtual_display || launch_session->virtual_display || config::video.headless_mode);
+
+    if (!own_display && !isolated_resume && no_active_shared_sessions && !proc::proc.virtual_display) {
       // We want to prepare display only if there are no active sessions
       // and the current session isn't virtual display at the moment.
       // This should be done before probing encoders as it could change the active displays.
@@ -2490,7 +2497,7 @@ namespace nvhttp {
         return;
       }
     }
-    else if (!isolated_resume && no_active_shared_sessions && proc::proc.virtual_display && !proc::proc.display_name.empty()) {
+    else if (!own_display && !isolated_resume && no_active_shared_sessions && proc::proc.virtual_display && !proc::proc.display_name.empty()) {
       // A resumed app keeps its virtual display, but every client brings its
       // own mode. Without this, the first client's geometry outlives it: A
       // streams at 1440p and disconnects, B resumes the same app at 1080p and
@@ -2550,14 +2557,19 @@ namespace nvhttp {
       return;
     }
 
-    if (VDISPLAY::sharedMultiOutputBackendSelected() &&
-        !isolated_resume &&
-        config::video.hermes_kms_multi_output &&
-        (proc::proc.virtual_display || launch_session->virtual_display || config::video.headless_mode)) {
+    if (own_display) {
       if (const int result = proc::proc.prepare_session_virtual_display(launch_session); result != 0) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", result);
         tree.put("root.<xmlattr>.status_message", "No separate virtual display is available for this client.");
+        return;
+      }
+      if (rtsp_stream::session_count() == 0 &&
+          !proc::encoder_works_on_display(launch_session->display_name, launch_session->prefer_vulkan_video)) {
+        VDISPLAY::removeVirtualDisplay(launch_session->display_guid);
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", "Failed to initialize video capture/encoding on this client's virtual display.");
         return;
       }
     }

@@ -2313,6 +2313,10 @@ namespace confighttp {
         BOOST_LOG(info) << "[HestiaAPI] HDR prepare without a virtual display: a monitor is "sv
                         << (monitor_lit ? "lit, so the stream is that monitor."sv : "not lit, so the launch makes a virtual display."sv);
         desktop_virtual_display = !monitor_lit;
+        if (!monitor_lit && VDISPLAY::canWakeMonitor()) {
+          BOOST_LOG(info) << "[HestiaAPI] A monitor is only asleep. The launch wakes it, so the stream is that monitor."sv;
+          desktop_virtual_display = false;
+        }
       }
       const bool wlr_sdr_capture = config::video.capture == "wlr" && config::video.encoder != "vulkan" && !isolated;
       auto notices = plasma_hdr_notices(
