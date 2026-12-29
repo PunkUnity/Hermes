@@ -159,6 +159,11 @@ namespace cuda::pixel {
     return static_cast<std::uint16_t>(code << 6);
   }
 
+  /// The luma byte the original 8-bit BGRA to NV12 kernel writes, from the unorm Y of a pixel.
+  CUDA_PIXEL_FN std::uint8_t nv12_luma_sample(float y) {
+    return static_cast<std::uint8_t>(quantize(y * 255.0f + 0.5f, 255));
+  }
+
   /**
    * The chroma byte the original 8-bit BGRA to NV12 kernel writes for a 2x2
    * block, from the unorm U or V of its four pixels.

@@ -218,6 +218,25 @@ TEST(CudaPixel, NV12ChromaSampleKeepsInRangeValues) {
   EXPECT_EQ(unsigned {nv12_chroma_sample(std::numeric_limits<float>::quiet_NaN(), 0, 0, 0)}, 0u);
 }
 
+TEST(CudaPixel, NV12LumaReachesBlackAndWhite) {
+  // As calcY() in the kernel.
+  const auto luma = [](const matrix_t &matrix, rgb_t pixel) {
+    return unsigned {nv12_luma_sample(encode(matrix.y, pixel) * matrix.range_y[0] + matrix.range_y[1])};
+  };
+
+  for (const auto space : {video::colorspace_e::rec601, video::colorspace_e::rec709}) {
+    const auto limited = legacy_matrix(space, false);
+    EXPECT_EQ(luma(limited, {0, 0, 0}), 16u);
+    EXPECT_EQ(luma(limited, {1, 1, 1}), 235u);
+
+    const auto full = legacy_matrix(space, true);
+    EXPECT_EQ(luma(full, {0, 0, 0}), 0u);
+    EXPECT_EQ(luma(full, {1, 1, 1}), 255u);
+  }
+  EXPECT_EQ(unsigned {nv12_luma_sample(1.01f)}, 255u);
+  EXPECT_EQ(unsigned {nv12_luma_sample(-0.01f)}, 0u);
+}
+
 TEST(CudaPixel, LetterboxOffsetsAreEven) {
   struct case_t {
     int in_width, in_height, out_width, out_height;

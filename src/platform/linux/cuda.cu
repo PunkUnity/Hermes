@@ -198,10 +198,10 @@ namespace cuda {
 
     dstUV[0] = pixel::nv12_chroma_sample(uv_lt.x, uv_rt.x, uv_lb.x, uv_rb.x);
     dstUV[1] = pixel::nv12_chroma_sample(uv_lt.y, uv_rt.y, uv_lb.y, uv_rb.y);
-    dstY0[0] = calcY(rgb_lt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY0[1] = calcY(rgb_rt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY1[0] = calcY(rgb_lb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
-    dstY1[1] = calcY(rgb_rb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
+    dstY0[0] = pixel::nv12_luma_sample(calcY(rgb_lt, color_matrix));
+    dstY0[1] = pixel::nv12_luma_sample(calcY(rgb_rt, color_matrix));
+    dstY1[0] = pixel::nv12_luma_sample(calcY(rgb_lb, color_matrix));
+    dstY1[1] = pixel::nv12_luma_sample(calcY(rgb_rb, color_matrix));
   }
 
   /**
@@ -242,7 +242,7 @@ namespace cuda {
    *
    * Uses the matrices of video::new_color_vectors_from_colorspace(), which
    * produce code values for the target bit depth and range directly. The
-   * original 8-bit BGRA to NV12 path keeps RGBA_to_NV12 and its constants.
+   * original 8-bit BGRA to NV12 path keeps RGBA_to_NV12 and its matrices.
    */
   template<class sample_t>
   __global__ void RGB_to_YUV420(

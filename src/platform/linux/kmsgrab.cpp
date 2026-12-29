@@ -2270,6 +2270,8 @@ namespace platf {
             img->buffer = captured_cursor.pixels;
             img->serial = captured_cursor.serial;
           }
+          // Cursor planes hold premultiplied alpha, as blend_cursor() expects too.
+          img->cursor_premultiplied = true;
 
           img->x = captured_cursor.x;
           img->y = captured_cursor.y;
