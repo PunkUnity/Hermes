@@ -35,7 +35,7 @@ CONFIGFS="$ROOT/configfs"
 PLATFORM="$ROOT/platform"
 SOCKET="$ROOT/broker.sock"
 ALLOW="$ROOT/allow"
-mkdir -p "$CONFIGFS" "$PLATFORM"
+mkdir -p "$PLATFORM"
 : >"$ALLOW"
 
 # A statically configured pool card, so allocation has something to avoid.
@@ -76,6 +76,10 @@ start_broker
 expect 'an unlisted uid is refused' 'LIST' 'ERR denied*'
 
 printf '# comment\n%s\n' "$(id -u)" >"$ALLOW"
+
+# The driver can be loaded after the broker has started.
+expect 'a missing driver is reported' 'CREATE' 'ERR unavailable*'
+mkdir "$CONFIGFS"
 
 expect 'a listed uid is served' 'LIST' 'OK'
 expect 'sweeping nothing removes nothing' 'SWEEP' 'OK 0'

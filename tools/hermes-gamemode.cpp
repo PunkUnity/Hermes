@@ -437,8 +437,14 @@ namespace {
 
     // -- actions --------------------------------------------------------------
 
+    /** A message that a later good status answer clears. */
+    void show_passing_message(const QString &text) {
+      passing_message_ = text;
+      message_label_->setText(text);
+    }
+
     void restart_service() {
-      message_label_->setText("Restarting...");
+      show_passing_message("Restarting...");
       // The service is the user manager's, and so is this console: no
       // privilege is involved and nothing has to be asked of polkit. The unit
       // is named as installed - hermes on Arch, sunshine everywhere else -
@@ -510,7 +516,7 @@ namespace {
           QStringLiteral("<span style=\"color:#e05252\">\u25cf</span> Not reachable")
         );
         host_label_->setText("Hermes is not answering on port " + QString::number(port_));
-        message_label_->setText(QString::fromStdString(result.error));
+        show_passing_message(QString::fromStdString(result.error));
         pending_ = false;
         pair_button_->setObjectName({});
         restyle(pair_button_);
@@ -544,11 +550,11 @@ namespace {
           "”  ← waiting"
         );
         pair_button_->setObjectName("attention");
-        message_label_->setText("A device is waiting for its PIN.");
+        show_passing_message("A device is waiting for its PIN.");
       } else {
         pair_button_->setText("Pair a device");
         pair_button_->setObjectName({});
-        if (message_label_->text() == "A device is waiting for its PIN.") {
+        if (message_label_->text() == passing_message_) {
           message_label_->clear();
         }
       }
@@ -617,6 +623,7 @@ namespace {
     QLabel *host_label_ {};
     QLabel *status_label_ {};
     QLabel *message_label_ {};
+    QString passing_message_;
     QPushButton *pair_button_ {};
 
     QLabel *pair_title_ {};

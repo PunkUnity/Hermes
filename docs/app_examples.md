@@ -196,11 +196,11 @@ a hint and start normally when it is unavailable or a controller stays pending.
 
 | Prep Step | Command                                                                                                                                  |
 |-----------|------------------------------------------------------------------------------------------------------------------------------------------|
-| Do        | `sh -c "wlr-xrandr --output HDMI-1 --mode \"${HERMES_CLIENT_WIDTH}x${HERMES_CLIENT_HEIGHT}@${HERMES_CLIENT_FPS}Hz\""` |
-| Undo      | `wlr-xrandr --output HDMI-1 --mode 3840x2160@120Hz`                                                                         |
+| Do        | `sh -c "wlr-randr --output HDMI-1 --mode \"${HERMES_CLIENT_WIDTH}x${HERMES_CLIENT_HEIGHT}@${HERMES_CLIENT_FPS}Hz\""` |
+| Undo      | `wlr-randr --output HDMI-1 --mode 3840x2160@120Hz`                                                                         |
 
 > [!TIP]
-> `wlr-xrandr` only works with wlroots-based compositors.
+> `wlr-randr` only works with wlroots-based compositors.
 
 ###### Gnome (X11)
 
@@ -371,8 +371,8 @@ With `hermes_kms_session_compositor = plasma`, the default, the `kwin_virtual`
 method is the user's own Plasma desktop on KWin's virtual backend: it runs as the
 same user with the same home, files and settings, on a virtual KWin output that
 no physical monitor or local keyboard and mouse can reach. It needs no
-Hermes-KMS card or seatd, and it does not run `cmd`, `detached` or prep
-commands.
+Hermes-KMS card or seatd. `cmd` and `detached` commands run inside that desktop;
+prep commands are not run, because they act on the host desktop.
 
 With a compositor profile such as `weston` instead, the `kwin_virtual` method is a
 reference Weston desktop, not a complete Plasma session. Before such a launch,

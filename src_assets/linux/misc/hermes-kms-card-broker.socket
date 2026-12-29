@@ -2,8 +2,8 @@
 Description=Hermes-KMS card broker socket
 Documentation=https://github.com/MrOz59/Hermes
 # The broker manages cards through the driver's configfs group, which only
-# exists once the module is loaded. Starting earlier is harmless - the service
-# refuses and exits, and the socket stays ready for the next connection.
+# exists once the module is loaded. Starting earlier is harmless - until the
+# group is there, the broker answers every request with an error.
 After=systemd-udevd.service
 
 [Socket]

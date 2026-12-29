@@ -27,7 +27,7 @@ ProtectKernelLogs=yes
 ProtectKernelModules=yes
 # configfs is a kernel tunable filesystem, so it has to be writable here.
 ProtectKernelTunables=no
-ReadWritePaths=/sys/kernel/config/hermes-kms /run/hermes
+ReadWritePaths=-/sys/kernel/config/hermes-kms /run/hermes
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

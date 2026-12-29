@@ -328,6 +328,15 @@ namespace {
   }
 
   std::string handle_request(const options_t &options, uid_t uid, const std::string &request) {
+    // Checked for every request, because the driver can be loaded later. An
+    // exit instead would be repeated until systemd gave up on the socket too.
+    std::error_code error;
+    if (!fs::exists(options.configfs_root, error)) {
+      return "ERR unavailable " + options.configfs_root +
+             " does not exist: load the hermes_kms module and mount configfs "
+             "(a driver older than UAPI 12 has no configfs group at all)";
+    }
+
     if (request == "LIST") {
       std::string reply = "OK";
       for (const auto &name : cards_of(options, uid)) {
@@ -578,14 +587,6 @@ int main(int argc, char *argv[]) {
       std::fprintf(stderr, "unknown argument: %s\n", argv[index]);
       return 2;
     }
-  }
-
-  if (!fs::exists(options.configfs_root)) {
-    std::fprintf(stderr,
-                 "%s does not exist: load the hermes_kms module and mount configfs "
-                 "(a driver older than UAPI 12 has no configfs group at all)\n",
-                 options.configfs_root.c_str());
-    return 1;
   }
 
   struct sigaction action {};

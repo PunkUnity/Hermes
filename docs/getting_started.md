@@ -621,7 +621,7 @@ executing Hermes. You may need to add `sleep` between `startx` and `hermes` to a
 be ready.
 
 ```bash
-ssh <user>@<ip_address> 'startx &; export DISPLAY=:0; hermes'
+ssh <user>@<ip_address> 'startx & sleep 5; export DISPLAY=:0; hermes'
 ```
 
 > [!TIP]

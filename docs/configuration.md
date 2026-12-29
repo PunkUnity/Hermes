@@ -50,7 +50,7 @@ Use the configuration UI or edit the `conf` file in a text editor. Use the examp
         <td colSpan={2}>`locale = en`</td>
     </tr>
     <tr>
-        <td rowSpan={20}>Choices</td>
+        <td rowSpan={22}>Choices</td>
         <td>bg</td>
         <td>Bulgarian</td>
     </tr>
@@ -81,6 +81,10 @@ Use the configuration UI or edit the `conf` file in a text editor. Use the examp
     <tr>
         <td>fr</td>
         <td>French</td>
+    </tr>
+    <tr>
+        <td>hu</td>
+        <td>Hungarian</td>
     </tr>
     <tr>
         <td>it</td>
@@ -121,6 +125,10 @@ Use the configuration UI or edit the `conf` file in a text editor. Use the examp
     <tr>
         <td>uk</td>
         <td>Ukranian</td>
+    </tr>
+    <tr>
+        <td>vi</td>
+        <td>Vietnamese</td>
     </tr>
     <tr>
         <td>zh</td>
@@ -1917,15 +1925,15 @@ An app on the <code>default</code> method with an explicit
   <tbody>
     <tr>
         <td>Description</td>
-        <td colSpan={2}>Resolution/mode to fall back to when the requested virtual-display mode cannot be applied. Empty leaves the fallback unset.</td>
+        <td colSpan={2}>The mode used when the client does not send one, or when an app is launched through the web UI.</td>
     </tr>
     <tr>
         <td>Default</td>
-        <td colSpan={2}></td>
+        <td colSpan={2}>`1920x1080x60`</td>
     </tr>
     <tr>
         <td>Example</td>
-        <td colSpan={2}>`fallback_mode = 1920x1080x60`</td>
+        <td colSpan={2}>`fallback_mode = 2560x1440x60`</td>
     </tr>
   </tbody>
 </table>
