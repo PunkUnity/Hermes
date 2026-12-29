@@ -1894,30 +1894,13 @@ std::string get_local_ip_for_gateway() {
     const char *wayland_arguments[] = {"wl-paste", "--no-newline", "--type", "text/plain", nullptr};
     const char *x11_arguments[] = {"xclip", "-selection", "clipboard", "-out", nullptr};
     clipboard::pipe_t helper(executable.c_str(), wayland ? wayland_arguments : x11_arguments, false);
-    FILE *pipe = helper.get();
-    if (pipe == nullptr) {
-      BOOST_LOG(warning) << "Unable to read the clipboard";
+    auto content = helper.read(64 * 1024);
+    if (!content) {
+      BOOST_LOG(warning) << "Unable to read the clipboard: it failed, took too long or holds more than the 64 KiB Hestia limit";
       return "";
     }
 
-    constexpr size_t max_clipboard_bytes = 64 * 1024;
-    std::string content;
-    char buffer[4096];
-    while (const size_t bytes_read = fread(buffer, 1, sizeof(buffer), pipe)) {
-      if (content.size() + bytes_read > max_clipboard_bytes) {
-        BOOST_LOG(warning) << "Clipboard exceeds the 64 KiB Hestia limit";
-        return "";
-      }
-      content.append(buffer, bytes_read);
-    }
-
-    const bool read_failed = ferror(pipe) != 0;
-    if (!helper.finish() || read_failed) {
-      BOOST_LOG(warning) << "Unable to read the clipboard";
-      return "";
-    }
-
-    return content;
+    return *std::move(content);
   }
 
   bool

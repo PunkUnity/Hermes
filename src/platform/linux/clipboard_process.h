@@ -5,21 +5,34 @@
 #pragma once
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <fcntl.h>
+#include <optional>
+#include <poll.h>
 #include <pthread.h>
+#include <shared_mutex>
+#include <string>
 #include <string_view>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
+
+#include "bounded_command.h"
 
 namespace platf::clipboard {
   class pipe_t {
   public:
     // Resolve the executable in the parent. After fork, the child uses only
     // async-signal-safe operations before execv, even in a multithreaded host.
-    pipe_t(const char *executable, const char *const arguments[], bool writing) {
+    //
+    // The program that owns the clipboard writes the data itself. One that hangs
+    // must not hold up the server that asks, so everything here ends within
+    // `timeout`, and a helper that takes longer is killed.
+    pipe_t(const char *executable, const char *const arguments[], bool writing, std::chrono::milliseconds timeout = std::chrono::seconds {2}):
+        deadline {std::chrono::steady_clock::now() + timeout} {
       const long max_fd = sysconf(_SC_OPEN_MAX);
       if (max_fd < 0) {
         return;
@@ -43,6 +56,8 @@ namespace platf::clipboard {
         }
       }
 
+      // The app reaper would otherwise take the helper's exit status first.
+      reap_lock = std::shared_lock {bounded_command::reap_mutex()};
       child = fork();
       if (child == 0) {
         const int source = descriptors[writing ? 0 : 1];
@@ -97,12 +112,36 @@ namespace platf::clipboard {
         return false;
       }
       int status = 0;
-      pid_t result;
-      do {
-        result = waitpid(child, &status, 0);
-      } while (result < 0 && errno == EINTR);
+      pid_t result = reap(status, deadline);
+      if (result == 0) {
+        kill(child, SIGKILL);
+        // Not without a limit either: SIGKILL waits for a task that is stuck in
+        // the kernel. The ordinary child reaper collects a late exit.
+        reap(status, std::chrono::steady_clock::now() + std::chrono::milliseconds {100});
+      }
       child = -1;
+      reap_lock.unlock();
       return close_status == 0 && result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    }
+
+    /** @return Everything the helper wrote, or nothing when it failed, took too long or wrote more than `limit` bytes. */
+    std::optional<std::string> read(std::size_t limit) {
+      std::string content;
+      char buffer[4096];
+      while (stream && ready(POLLIN)) {
+        const ssize_t got = ::read(fileno(stream), buffer, sizeof(buffer));
+        if (got == 0) {
+          return finish() ? std::optional {std::move(content)} : std::nullopt;
+        }
+        if (got < 0 && errno == EINTR) {
+          continue;
+        }
+        if (got < 0 || content.size() + static_cast<std::size_t>(got) > limit) {
+          break;
+        }
+        content.append(buffer, static_cast<std::size_t>(got));
+      }
+      return std::nullopt;
     }
 
     bool write(std::string_view content) {
@@ -110,7 +149,6 @@ namespace platf::clipboard {
         return false;
       }
       // A missing/crashing helper must not terminate Hermes with SIGPIPE.
-      // Keep the mask through fclose(), which can flush buffered bytes.
       sigset_t mask;
       sigemptyset(&mask);
       sigaddset(&mask, SIGPIPE);
@@ -120,7 +158,17 @@ namespace platf::clipboard {
       }
       sigset_t pending;
       const bool had_pending_sigpipe = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
-      const bool wrote_all = fwrite(content.data(), 1, content.size(), stream) == content.size();
+      const int fd = fileno(stream);
+      fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+      while (!content.empty() && ready(POLLOUT)) {
+        const ssize_t put = ::write(fd, content.data(), content.size());
+        if (put >= 0) {
+          content.remove_prefix(static_cast<std::size_t>(put));
+        } else if (errno != EINTR && errno != EAGAIN) {
+          break;
+        }
+      }
+      const bool wrote_all = content.empty();
       const bool closed = finish();
       if (!had_pending_sigpipe) {
         const timespec no_wait {};
@@ -131,7 +179,37 @@ namespace platf::clipboard {
     }
 
   private:
+    /** @return false once the deadline has passed. */
+    bool ready(short events) const {
+      pollfd descriptor {fileno(stream), events, 0};
+      int result;
+      do {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (left <= 0) {
+          return false;
+        }
+        result = poll(&descriptor, 1, static_cast<int>(left));
+      } while (result == 0 || (result < 0 && errno == EINTR));
+      return result > 0;
+    }
+
+    /** @return What waitpid() returned, or 0 when the child still ran at `until`. */
+    pid_t reap(int &status, std::chrono::steady_clock::time_point until) const {
+      while (true) {
+        const pid_t result = waitpid(child, &status, WNOHANG);
+        if (result > 0 || (result < 0 && errno != EINTR)) {
+          return result;
+        }
+        if (std::chrono::steady_clock::now() >= until) {
+          return 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds {1});
+      }
+    }
+
+    std::chrono::steady_clock::time_point deadline;
     FILE *stream = nullptr;
     pid_t child = -1;
+    std::shared_lock<std::shared_mutex> reap_lock;
   };
 }  // namespace platf::clipboard

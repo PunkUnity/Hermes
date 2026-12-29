@@ -199,7 +199,7 @@ namespace http {
     return 0;
   }
 
-  bool download_file(const std::string &url, const std::string &file, long ssl_version) {
+  bool download_file(const std::string &url, const std::string &file, long ssl_version, std::chrono::milliseconds timeout) {
     // sonar complains about weak ssl and tls versions; however sonar cannot detect the fix
     util::safe_ptr<CURL, curl_easy_cleanup> curl {curl_easy_init()};  // NOSONAR
     if (!curl) {
@@ -242,6 +242,10 @@ namespace http {
     curl_easy_setopt(curl.get(), CURLOPT_FAILONERROR, 1L);
     // The cover endpoint checks the requested host before calling this helper.
     curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L);
+    // The Web UI and the Hestia API answer nobody while this runs.
+    curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 5L);
+    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(timeout.count()));
 
     const auto result = curl_easy_perform(curl.get());
     long status = 0;

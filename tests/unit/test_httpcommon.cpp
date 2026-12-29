@@ -9,11 +9,13 @@
 // standard imports
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <string_view>
 #include <thread>
 
 // lib imports
+#include <boost/asio.hpp>
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 #include <Simple-Web-Server/server_http.hpp>
@@ -111,6 +113,23 @@ INSTANTIATE_TEST_SUITE_P(
     std::make_tuple("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false)
   )
 );
+
+TEST(DownloadFileTests, AServerThatStopsAnsweringIsGivenUp) {
+  fixture::temporary_directory directory {"hermes-download-test"};
+  // Connections are accepted by the kernel; nobody ever answers them.
+  boost::asio::io_context context;
+  boost::asio::ip::tcp::acceptor silent {context, {boost::asio::ip::make_address("127.0.0.1"), 0}};
+  const auto url = "http://127.0.0.1:" + std::to_string(silent.local_endpoint().port()) + "/cover";
+
+  auto download = std::async(std::launch::async, [&]() {
+    return http::download_file(url, (directory.path / "cover.png").string(), CURL_SSLVERSION_TLSv1_2, std::chrono::milliseconds {300});
+  });
+  const auto answered = download.wait_for(std::chrono::seconds {10});
+  silent.close();
+  EXPECT_EQ(answered, std::future_status::ready);
+  EXPECT_FALSE(download.get());
+  EXPECT_TRUE(std::filesystem::is_empty(directory.path));
+}
 
 // --- credentials ------------------------------------------------------------
 // Setting credentials is the documented way out of a lost or broken Web UI
