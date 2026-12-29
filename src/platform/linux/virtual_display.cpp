@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cctype>
 #include <cerrno>
+#include <climits>
 #include <cstdarg>
 #include <cstddef>
 #include <cmath>
@@ -4378,6 +4379,7 @@ end)())lua";
       int width {0};
       int height {0};
       double refresh {0.0};
+      std::vector<double> scales;  ///< The scales Mutter accepts for this mode.
       bool current {false};
     };
 
@@ -4694,6 +4696,11 @@ end)())lua";
           parsed_mode.width = std::atoi(numeric_variant(mode_fields[1]).c_str());
           parsed_mode.height = std::atoi(numeric_variant(mode_fields[2]).c_str());
           parsed_mode.refresh = std::atof(numeric_variant(mode_fields[3]).c_str());
+          if (std::string scales = mode_fields[5]; strip_variant(scales, '[', ']')) {
+            for (const auto &scale : split_variant(scales)) {
+              parsed_mode.scales.push_back(std::atof(numeric_variant(scale).c_str()));
+            }
+          }
           parsed_mode.current = mode_fields.back().find("'is-current': <true>") != std::string::npos;
           if (parsed_mode.current) {
             out.current_mode[connector] = parsed_mode.id;
@@ -4848,11 +4855,26 @@ end)())lua";
       ready,        ///< `argument` holds the config to submit.
     };
 
+    /** Mutter refuses a layout whose top left corner is not at 0,0. */
+    static void move_to_origin(std::vector<logical_monitor_t> &layout) {
+      int left = INT_MAX;
+      int top = INT_MAX;
+      for (const auto &lm : layout) {
+        left = std::min(left, std::atoi(lm.x.c_str()));
+        top = std::min(top, std::atoi(lm.y.c_str()));
+      }
+      for (auto &lm : layout) {
+        lm.x = std::to_string(std::atoi(lm.x.c_str()) - left);
+        lm.y = std::to_string(std::atoi(lm.y.c_str()) - top);
+      }
+    }
+
     /**
      * Build the ApplyMonitorsConfig argument that keeps every logical monitor in
      * @p reply except @p virtual_connector. A mirrored logical monitor keeps its
      * physical members; a virtual-only one disappears with the connector, and
      * the primary flag moves to the first survivor when the dropped one held it.
+     * What is left moves back to the origin.
      */
     static layout_repair build_layout_without(const std::string &reply,
                                               const std::string &virtual_connector,
@@ -4894,6 +4916,7 @@ end)())lua";
       if (dropped_primary) {
         kept.front().primary = "true";
       }
+      move_to_origin(kept);
       return build_apply_argument(state, kept, argument) ? layout_repair::ready : layout_repair::unsafe;
     }
 
@@ -4948,9 +4971,77 @@ end)())lua";
       ready,        ///< `argument` holds the config to submit.
     };
 
+    /** Where the output goes when it changes size. */
+    enum class mode_placement {
+      unchanged,  ///< Every logical monitor stays where Mutter has it.
+      neighbours_moved,  ///< The monitors right of or below the output follow its edge.
+      right_edge,  ///< The output moves to the right of all others, at Mutter's default scale.
+    };
+
+    /**
+     * Move the monitors that lie right of or below @p owner, so that they still
+     * touch it at the size of @p mode. A scale this mode does not support
+     * becomes 1.
+     */
+    static bool move_neighbours(const state_t &state,
+                                std::vector<logical_monitor_t> &layout,
+                                logical_monitor_t &owner,
+                                const std::string &connector,
+                                const mode_t &mode) {
+      // A mirrored output has the size of the monitor it shares.
+      if (owner.connectors.size() != 1) {
+        return false;
+      }
+      int old_width = 0;
+      int old_height = 0;
+      if (!state.logical_size(owner, old_width, old_height)) {
+        return false;
+      }
+      const double scale = state_t::scale_of(owner);
+      if (!state.global_scale_required && std::ranges::none_of(mode.scales, [scale](double supported) {
+            return std::abs(supported - scale) < 0.001;
+          })) {
+        owner.scale = "1.0";
+      }
+      state_t resized = state;
+      resized.current_mode[connector] = mode.id;
+      int new_width = 0;
+      int new_height = 0;
+      if (!resized.logical_size(owner, new_width, new_height)) {
+        return false;
+      }
+
+      const int right = std::atoi(owner.x.c_str()) + old_width;
+      const int bottom = std::atoi(owner.y.c_str()) + old_height;
+      for (auto &lm : layout) {
+        const int x = std::atoi(lm.x.c_str());
+        const int y = std::atoi(lm.y.c_str());
+        // One direction only: a monitor below one that moves sideways has to
+        // stay below it.
+        if (x >= right) {
+          lm.x = std::to_string(x + new_width - old_width);
+        } else if (y >= bottom) {
+          lm.y = std::to_string(y + new_height - old_height);
+        }
+      }
+      return true;
+    }
+
+    /** Take @p connector out of @p layout. */
+    static void take_out(std::vector<logical_monitor_t> &layout, const std::string &connector) {
+      for (auto &lm : layout) {
+        std::erase(lm.connectors, connector);
+      }
+      std::erase_if(layout, [](const logical_monitor_t &lm) {
+        return lm.connectors.empty();
+      });
+      move_to_origin(layout);
+    }
+
     /**
      * Build the ApplyMonitorsConfig argument that drives @p connector at the
-     * requested geometry, keeping every other logical monitor as Mutter has it.
+     * requested geometry, keeping every other logical monitor as Mutter has it
+     * unless @p placement says otherwise.
      *
      * When Mutter has adopted the connector without placing it in the layout,
      * a logical monitor is appended immediately right of the existing ones.
@@ -4963,7 +5054,8 @@ end)())lua";
                                             uint32_t height,
                                             uint32_t refresh_mhz,
                                             state_t &state,
-                                            std::string &argument) {
+                                            std::string &argument,
+                                            mode_placement placement = mode_placement::unchanged) {
       state = {};
       argument.clear();
       if (reply.empty() || connector.empty() || !width || !height || !parse_current_state(reply, state)) {
@@ -5000,11 +5092,19 @@ end)())lua";
       state.drop_properties(connector);
 
       std::vector<logical_monitor_t> layout = state.logical_monitors;
+      if (placement == mode_placement::right_edge) {
+        take_out(layout, connector);
+      }
       const auto owner = std::find_if(layout.begin(), layout.end(), [&connector](const logical_monitor_t &lm) {
         return std::find(lm.connectors.begin(), lm.connectors.end(), connector) != lm.connectors.end();
       });
+      if (placement == mode_placement::neighbours_moved &&
+          (owner == layout.end() || !move_neighbours(state, layout, *owner, connector, *chosen))) {
+        return mode_push::unavailable;
+      }
       if (owner == layout.end()) {
         int right_edge = 0;
+        std::string right_edge_y = "0";
         // A layout is measured in logical pixels, so the right edge has to come
         // from mode / scale. Using the mode size on a scaled desktop places the
         // new monitor past the edge, which leaves a gap, and Mutter rejects a
@@ -5018,11 +5118,15 @@ end)())lua";
             // would reject the whole config.
             return mode_push::unavailable;
           }
-          right_edge = std::max(right_edge, std::atoi(lm.x.c_str()) + lm_width);
+          if (const int edge = std::atoi(lm.x.c_str()) + lm_width; edge > right_edge) {
+            right_edge = edge;
+            right_edge_y = lm.y;
+          }
         }
         logical_monitor_t added;
         added.x = std::to_string(right_edge);
-        added.y = "0";
+        // The rightmost monitor need not reach the top of the desktop.
+        added.y = placement == mode_placement::right_edge ? right_edge_y : "0";
         // Where the backend demands one scale for the whole desktop, a scale of
         // our own is refused ("Logical monitor scales must be identical"), so
         // adopt whatever the existing monitors carry.
@@ -5031,13 +5135,51 @@ end)())lua";
           added.scale = layout.front().scale;
         }
         added.transform = "0";
-        added.primary = layout.empty() ? "true" : "false";
+        added.primary = std::ranges::none_of(layout, [](const logical_monitor_t &lm) {
+          return lm.primary == "true";
+        }) ? "true" : "false";
         added.connectors.emplace_back(connector);
         layout.emplace_back(std::move(added));
       }
 
       return build_apply_argument(state, layout, argument, {{connector, chosen->id}}) ? mode_push::ready :
                                                                                         mode_push::unavailable;
+    }
+
+    /**
+     * The layouts to try, in this order, once Mutter has refused @p refused.
+     *
+     * GNOME brings back a saved arrangement at the size of the last client. With
+     * the output left of or above a monitor, another size leaves a gap or an
+     * overlap, and Mutter takes neither.
+     *
+     * @param keep_mirror Offer nothing while the output shares a monitor: a
+     *        client of another size sees the mirrored desktop at its old size,
+     *        and an output of its own would only show an empty desktop.
+     */
+    static std::vector<std::string> layouts_after_refusal(const std::string &reply,
+                                                          const std::string &connector,
+                                                          uint32_t width,
+                                                          uint32_t height,
+                                                          uint32_t refresh_mhz,
+                                                          const std::string &refused,
+                                                          bool keep_mirror) {
+      std::vector<std::string> arguments;
+      if (state_t current; keep_mirror && parse_current_state(reply, current)) {
+        const auto *owner = current.find_logical_monitor(connector);
+        if (owner && owner->connectors.size() > 1) {
+          return arguments;
+        }
+      }
+      for (const auto placement : {mode_placement::neighbours_moved, mode_placement::right_edge}) {
+        state_t state;
+        std::string argument;
+        if (build_layout_with_mode(reply, connector, width, height, refresh_mhz, state, argument, placement) == mode_push::ready &&
+            argument != refused && std::ranges::find(arguments, argument) == arguments.end()) {
+          arguments.emplace_back(std::move(argument));
+        }
+      }
+      return arguments;
     }
 
     /**
@@ -5097,7 +5239,8 @@ end)())lua";
                                   uint32_t width,
                                   uint32_t height,
                                   uint32_t refresh_mhz,
-                                  int deadline_ms) {
+                                  int deadline_ms,
+                                  bool keep_mirror) {
       if (!available() || connector.empty() || !width || !height) {
         return false;
       }
@@ -5113,10 +5256,10 @@ end)())lua";
       const auto confirm_budget = std::chrono::milliseconds {deadline_ms / 3};
 
       while (std::chrono::steady_clock::now() < appear_deadline) {
+        const auto reply = command_output(get_current_state_command);
         state_t state;
         std::string argument;
-        switch (build_layout_with_mode(command_output(get_current_state_command),
-                                       connector, width, height, refresh_mhz, state, argument)) {
+        switch (build_layout_with_mode(reply, connector, width, height, refresh_mhz, state, argument)) {
           case mode_push::unavailable:
             // Mutter has not processed the hotplug yet.
             std::this_thread::sleep_for(std::chrono::milliseconds {100});
@@ -5133,7 +5276,16 @@ end)())lua";
         }
 
         if (!run_apply(state, argument, apply_method::verify)) {
-          return false;
+          const auto others = layouts_after_refusal(reply, connector, width, height, refresh_mhz, argument, keep_mirror);
+          const auto accepted = std::ranges::find_if(others, [&state](const std::string &other) {
+            return run_apply(state, other, apply_method::verify);
+          });
+          if (accepted == others.end()) {
+            return false;
+          }
+          argument = *accepted;
+          BOOST_LOG(info) << "[VDISPLAY/Mutter] The saved arrangement does not fit the new size of " << connector
+                          << "; moving the monitors for this session.";
         }
 
         BOOST_LOG(info) << "[VDISPLAY/Mutter] Driving " << connector << " at " << width << "x" << height << "@"
@@ -8175,7 +8327,8 @@ end)())lua";
     int width,
     int height,
     int refresh_mhz,
-    int deadline_ms = 4000
+    int deadline_ms = 4000,
+    bool keep_mirror = false
   );
 
   int changeDisplaySettings(const char *deviceName, int width, int height, int refresh_rate, int deadline_ms) {
@@ -8196,6 +8349,7 @@ end)())lua";
     // Find the virtual display
     bool found = false;
     std::string push_mode_for;
+    bool mirrored = false;
     for (auto &[guid, vdinfo] : virtual_displays) {
       if (vdinfo.name == deviceName) {
         // createVirtualDisplay() is normally followed by this call with the
@@ -8241,6 +8395,7 @@ end)())lua";
           // because resolving the connector takes vdisplay_mutex again.
           if (!vdinfo.hermes_kms_seat_managed || host_compositor_reachable()) {
             push_mode_for = vdinfo.name;
+            mirrored = vdinfo.layout == virtual_display_layout_e::mirror;
           }
         }
 
@@ -8260,7 +8415,7 @@ end)())lua";
     if (!push_mode_for.empty()) {
       const auto connector = virtual_display_connector_name(push_mode_for);
       if (connector.empty() ||
-          !pushVirtualOutputMode(push_mode_for, connector, width, height, refresh_rate, deadline_ms)) {
+          !pushVirtualOutputMode(push_mode_for, connector, width, height, refresh_rate, deadline_ms, mirrored)) {
         BOOST_LOG(warning) << "[VDISPLAY] The compositor was not moved to " << width << 'x' << height << '@'
                            << refresh_hz << "Hz for " << push_mode_for
                            << "; the previous compositor mode stays active.";
@@ -8353,6 +8508,18 @@ end)())lua";
       argument.clear();
     }
     return ready;
+  }
+
+  std::vector<std::string> buildMutterLayoutsAfterRefusal(
+    const std::string &current_state,
+    const std::string &connector,
+    uint32_t width,
+    uint32_t height,
+    uint32_t refresh_mhz,
+    const std::string &refused,
+    bool keep_mirror
+  ) {
+    return mutter::layouts_after_refusal(current_state, connector, width, height, refresh_mhz, refused, keep_mirror);
   }
 
   bool buildMutterExclusiveLayout(
@@ -8524,6 +8691,8 @@ end)())lua";
    * @param refresh_mhz Refresh rate in mHz, as Hermes carries it internally.
    *                    Only the KWin path converts, because only kscreen-doctor
    *                    speaks whole Hz.
+   * @param keep_mirror Rather fail than take a mirrored output out of its
+   *                    mirror. For callers that do not mirror it again.
    * @return true when the compositor ends up driving the requested mode.
    *
    * The caller must NOT hold vdisplay_mutex: resolving the connector and the
@@ -8535,7 +8704,8 @@ end)())lua";
     int width,
     int height,
     int refresh_mhz,
-    int deadline_ms
+    int deadline_ms,
+    bool keep_mirror
   ) {
     if (width <= 0 || height <= 0 || refresh_mhz <= 0 || window_system != window_system_e::WAYLAND) {
       return false;
@@ -8545,7 +8715,7 @@ end)())lua";
       return kscreen::apply_mode(displayName, width, height, refresh_mhz / 1000);
     }
     if (mutter::available()) {
-      return mutter::apply_output_mode(connector, width, height, refresh_mhz, deadline_ms);
+      return mutter::apply_output_mode(connector, width, height, refresh_mhz, deadline_ms, keep_mirror);
     }
 #ifdef HERMES_BUILD_WAYLAND
     const bool applied = wl::configure_virtual_output(connector, width, height, refresh_mhz, false);

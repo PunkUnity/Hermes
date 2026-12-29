@@ -709,6 +709,26 @@ namespace VDISPLAY {
   );
 
   /**
+   * @brief The payloads to try, in order, when Mutter refuses the one from
+   *        buildMutterLayoutWithMode().
+   *
+   * First the monitors right of or below the output move with its edge, at a
+   * scale the mode supports. Then the output goes to the right of all others.
+   *
+   * @param refused The payload Mutter refused; it is not offered again.
+   * @param keep_mirror Offer nothing while the output shares a logical monitor.
+   */
+  std::vector<std::string> buildMutterLayoutsAfterRefusal(
+    const std::string &current_state,
+    const std::string &connector,
+    uint32_t width,
+    uint32_t height,
+    uint32_t refresh_mhz,
+    const std::string &refused,
+    bool keep_mirror = false
+  );
+
+  /**
    * @brief Build the ApplyMonitorsConfig payload that hands the desktop to
    *        @p connector alone, which is how a monitor is turned off on GNOME:
    *        Mutter disables every connected monitor absent from the config.

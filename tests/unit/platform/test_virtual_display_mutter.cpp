@@ -429,6 +429,135 @@ TEST(MutterModePush, RejectsUnusableInput) {
   );
 }
 
+namespace {
+
+  /**
+   * A 2560x1080 monitor and the virtual output at 1920x1080, each at the given
+   * place. The virtual output also offers 1280x800, at 100 % and 200 % only, and
+   * 2560x1600.
+   */
+  std::string arranged(const std::string &physical, const std::string &virtual_output, const std::string &properties = "") {
+    return "(uint32 6, "
+           "[(('DP-2', 'VSC', 'VA2932 SERIES', 'WL5242501007'), "
+           "[('2560x1080@59.896', 2560, 1080, 59.896186828613281, 1.0, [1.0, 2.0], {'is-current': <true>})], {}), "
+           "(('Virtual-1', 'HRM', 'Hermes KMS', '0x00000001'), "
+           "[('1280x800@60.000', 1280, 800, 60.0, 1.0, [1.0, 2.0], {}), "
+           "('2560x1600@60.000', 2560, 1600, 60.0, 1.0, [1.0, 2.0], {}), "
+           "('1920x1080@60.000', 1920, 1080, 60.0, 1.0, [1.0, 1.5, 2.0], {'is-current': <true>})], {})], "
+           "[(" + physical + ", uint32 0, true, [('DP-2', 'VSC', 'VA2932 SERIES', 'WL5242501007')], @a{sv} {}), "
+           "(" + virtual_output + ", uint32 0, false, [('Virtual-1', 'HRM', 'Hermes KMS', '0x00000001')], {})], "
+           "{'layout-mode': <uint32 1>" + properties + "})";
+  }
+
+  std::string payload(const std::string &physical, const std::string &virtual_output, const std::string &mode) {
+    return "[(" + physical + ", uint32 0, true, [('DP-2', '2560x1080@59.896', @a{sv} {})]), "
+           "(" + virtual_output + ", uint32 0, false, [('Virtual-1', '" + mode + "', @a{sv} {})])]";
+  }
+
+  /** What is tried after Mutter refused the layout that keeps every position. */
+  std::vector<std::string> after_refusal(const std::string &state, uint32_t width, uint32_t height, bool keep_mirror = false) {
+    std::string serial;
+    std::string refused;
+    EXPECT_TRUE(VDISPLAY::buildMutterLayoutWithMode(state, "Virtual-1", width, height, 60000, serial, refused));
+    return VDISPLAY::buildMutterLayoutsAfterRefusal(state, "Virtual-1", width, height, 60000, refused, keep_mirror);
+  }
+
+}  // namespace
+
+TEST(MutterModePush, KeepsEveryPositionInTheFirstAttempt) {
+  std::string serial;
+  std::string argument;
+  ASSERT_TRUE(VDISPLAY::buildMutterLayoutWithMode(arranged("1920, 0, 1.0", "0, 0, 1.0"), "Virtual-1", 1280, 800, 60000, serial, argument));
+  EXPECT_EQ(argument, payload("1920, 0, 1.0", "0, 0, 1.0", "1280x800@60.000"));
+}
+
+TEST(MutterModeRefused, TheMonitorOnTheRightFollowsTheOutput) {
+  const auto state = arranged("1920, 0, 1.0", "0, 0, 1.0");
+  const auto shrunk = after_refusal(state, 1280, 800);
+  ASSERT_EQ(shrunk.size(), 2u);
+  EXPECT_EQ(shrunk[0], payload("1280, 0, 1.0", "0, 0, 1.0", "1280x800@60.000"));
+  // The last attempt puts the output on the right, with the monitor at the origin.
+  EXPECT_EQ(shrunk[1], payload("0, 0, 1.0", "2560, 0, 1.0", "1280x800@60.000"));
+
+  const auto grown = after_refusal(state, 2560, 1600);
+  ASSERT_EQ(grown.size(), 2u);
+  EXPECT_EQ(grown[0], payload("2560, 0, 1.0", "0, 0, 1.0", "2560x1600@60.000"));
+}
+
+TEST(MutterModeRefused, TheMonitorBelowFollowsTheOutput) {
+  const auto state = arranged("0, 1080, 1.0", "0, 0, 1.0");
+  const auto shrunk = after_refusal(state, 1280, 800);
+  ASSERT_FALSE(shrunk.empty());
+  EXPECT_EQ(shrunk[0], payload("0, 800, 1.0", "0, 0, 1.0", "1280x800@60.000"));
+
+  const auto grown = after_refusal(state, 2560, 1600);
+  ASSERT_FALSE(grown.empty());
+  EXPECT_EQ(grown[0], payload("0, 1600, 1.0", "0, 0, 1.0", "2560x1600@60.000"));
+}
+
+TEST(MutterModeRefused, AScaleTheModeDoesNotSupportBecomesOne) {
+  // 1920x1080 at 150 % is 1280x720; 1280x800 cannot be divided by 1.5.
+  const auto right = after_refusal(arranged("0, 0, 1.0", "2560, 0, 1.5"), 1280, 800);
+  ASSERT_EQ(right.size(), 1u);
+  EXPECT_EQ(right[0], payload("0, 0, 1.0", "2560, 0, 1.0", "1280x800@60.000"));
+
+  const auto above = after_refusal(arranged("0, 720, 1.0", "0, 0, 1.5"), 1280, 800);
+  ASSERT_FALSE(above.empty());
+  EXPECT_EQ(above[0], payload("0, 800, 1.0", "0, 0, 1.0", "1280x800@60.000"));
+}
+
+TEST(MutterModeRefused, ASupportedScaleIsKept) {
+  const auto layouts = after_refusal(arranged("960, 0, 1.0", "0, 0, 2.0"), 1280, 800);
+  ASSERT_FALSE(layouts.empty());
+  EXPECT_EQ(layouts[0], payload("640, 0, 1.0", "0, 0, 2.0", "1280x800@60.000"));
+}
+
+TEST(MutterModeRefused, ASharedScaleStaysShared) {
+  const auto layouts = after_refusal(arranged("960, 0, 2.0", "0, 0, 2.0", ", 'global-scale-required': <true>"), 1280, 800);
+  ASSERT_EQ(layouts.size(), 2u);
+  EXPECT_EQ(layouts[0], payload("640, 0, 2.0", "0, 0, 2.0", "1280x800@60.000"));
+  EXPECT_EQ(layouts[1], payload("0, 0, 2.0", "1280, 0, 2.0", "1280x800@60.000"));
+}
+
+TEST(MutterModeRefused, AMirroredOutputGetsItsOwnPlace) {
+  // At another size it cannot share the logical monitor any more.
+  const std::string state =
+    "(uint32 3, "
+    "[(('DP-2', 'VSC', 'VA2932 SERIES', 'WL5242501007'), "
+    "[('1920x1080@60.000', 1920, 1080, 60.0, 1.0, [1.0], {'is-current': <true>})], {}), "
+    "(('Virtual-1', 'HRM', 'Hermes KMS', '0x00000001'), "
+    "[('1280x800@60.000', 1280, 800, 60.0, 1.0, [1.0], {}), "
+    "('1920x1080@60.000', 1920, 1080, 60.0, 1.0, [1.0], {'is-current': <true>})], {})], "
+    "[(0, 0, 1.0, uint32 0, true, [('DP-2', 'VSC', 'VA2932 SERIES', 'WL5242501007'), "
+    "('Virtual-1', 'HRM', 'Hermes KMS', '0x00000001')], {})], "
+    "{'layout-mode': <uint32 1>})";
+  const auto layouts = after_refusal(state, 1280, 800);
+  ASSERT_EQ(layouts.size(), 1u);
+  EXPECT_EQ(
+    layouts[0],
+    "[(0, 0, 1.0, uint32 0, true, [('DP-2', '1920x1080@60.000', @a{sv} {})]), "
+    "(1920, 0, 1.0, uint32 0, false, [('Virtual-1', '1280x800@60.000', @a{sv} {})])]"
+  );
+  // A mirror that Hermes made for the app stays, at the size it has.
+  EXPECT_TRUE(after_refusal(state, 1280, 800, true).empty());
+}
+
+TEST(MutterModeRefused, OnlyAMirroredOutputIsLeftAlone) {
+  EXPECT_EQ(after_refusal(arranged("1920, 0, 1.0", "0, 0, 1.0"), 1280, 800, true).size(), 2u);
+}
+
+TEST(MutterModeRefused, ThereIsNothingElseToTryForAnOutputAtTheEdge) {
+  // Refused for another reason; the same layout is not sent again.
+  EXPECT_TRUE(after_refusal(arranged("0, 0, 1.0", "2560, 0, 1.0"), 1280, 800).empty());
+}
+
+TEST(MutterLayoutRepair, TheMonitorLeftOverMovesToTheOrigin) {
+  std::string serial;
+  std::string argument;
+  ASSERT_TRUE(VDISPLAY::buildMutterLayoutWithoutConnector(arranged("1920, 1080, 1.0", "0, 0, 1.0"), "Virtual-1", serial, argument));
+  EXPECT_EQ(argument, "[(0, 0, 1.0, uint32 0, true, [('DP-2', '2560x1080@59.896', @a{sv} {})])]");
+}
+
 TEST(MutterDisplayGeometry, PlacesTheVirtualOutputOnTheDesktop) {
   int x = -1;
   int y = -1;
