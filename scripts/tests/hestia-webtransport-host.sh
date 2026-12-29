@@ -337,6 +337,9 @@ EOF
         sleep 0.25
     done
     [[ $ready == true ]]
+    # A client asks the configuration server for WebTransport, and that server
+    # can open a moment after the one that answered above.
+    wait_for_listener "$log" "Configuration UI available at"
 }
 
 wait_for_listener() {
