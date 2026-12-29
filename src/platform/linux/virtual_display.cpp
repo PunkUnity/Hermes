@@ -20,6 +20,7 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -491,6 +492,8 @@ namespace VDISPLAY {
   static std::atomic<bool> watchdog_running {false};
   // Guards closeVDisplayDevice() against running its teardown more than once.
   static std::atomic<bool> device_open {false};
+  static std::mutex watchdog_mutex;
+  static std::condition_variable watchdog_wake;
   static std::thread watchdog_thread;
   static bool evdi_available = false;
   static bool exclusive_virtual_display_active = false;
@@ -2661,6 +2664,18 @@ end)())lua";
     return displayServerReachable(variable("WAYLAND_DISPLAY"), variable("DISPLAY"), variable("XDG_RUNTIME_DIR"));
   }
 
+  /** Whether the desktop Hermes belongs to is gone, because its user logged out. */
+  static bool desktop_ended() {
+    if (!host_compositor_reachable()) {
+      return true;
+    }
+    // An X server alone can be the login screen's, on the desktop's old number.
+    const char *wayland_display = std::getenv("WAYLAND_DISPLAY");
+    const char *runtime_dir = std::getenv("XDG_RUNTIME_DIR");
+    return !displayServerReachable(wayland_display ? wayland_display : "", "", runtime_dir ? runtime_dir : "") &&
+           graphicalSessionPresent() == false;
+  }
+
   /**
    * Whether the session in front on seat0 is a display manager's greeter.
    *
@@ -3067,6 +3082,8 @@ end)())lua";
     static std::mutex layouts_mutex;
     static std::map<std::string, layout_t> layouts;
     static bool startup_recovery_pending {false};
+    /// The user logged out before the monitors were back; the next login gets them.
+    static bool login_recovery_pending {false};
 
     static bool available() {
       if (sessionCompositor() != compositor_e::kwin) {
@@ -3301,7 +3318,7 @@ end)())lua";
         }
       }
       if (pending.empty()) {
-        if (!startup_recovery_pending) {
+        if (!startup_recovery_pending && !login_recovery_pending) {
           clear_recovery_state();
         }
         return true;
@@ -3316,10 +3333,22 @@ end)())lua";
         startup_recovery_pending = false;
         return;
       }
+      if (!available()) {
+        // Nobody is logged into KDE. The next start in a KDE session recovers.
+        startup_recovery_pending = false;
+        BOOST_LOG(info) << "[VDISPLAY/KScreen] Keeping the saved physical output layout for the next KDE session.";
+        return;
+      }
       BOOST_LOG(info) << "[VDISPLAY/KScreen] Recovering the saved physical output layout.";
       startup_recovery_pending = !restore_outputs(saved_outputs);
       if (!startup_recovery_pending) {
         clear_recovery_state();
+      } else if (desktop_ended()) {
+        // Hermes was restarted at an X11 login screen, with the environment of
+        // the desktop before it. A display there must not wait for the login.
+        startup_recovery_pending = false;
+        login_recovery_pending = true;
+        BOOST_LOG(info) << "[VDISPLAY/KScreen] The desktop has ended; its saved layout is recovered at the next login.";
       } else {
         BOOST_LOG(warning) << "[VDISPLAY/KScreen] Physical output recovery is pending; retaining the saved layout.";
       }
@@ -3707,6 +3736,34 @@ end)())lua";
       return true;
     }
 
+    /**
+     * Drop every layout after the user has logged out: the KWin that had them
+     * is gone. restore() has written what is still owed to the recovery file,
+     * and recover_after_login() applies it.
+     */
+    static void forget_layouts() {
+      std::lock_guard<std::mutex> lock(layouts_mutex);
+      layouts.clear();
+      login_recovery_pending = true;
+    }
+
+    /**
+     * Hermes can outlive a logout, and the next login can look just like the
+     * last one, so there is no restart to recover the layout. A failure is
+     * tried again at the next check and does not hold up a virtual display.
+     */
+    static void recover_after_login() {
+      std::lock_guard<std::mutex> lock(layouts_mutex);
+      if (!login_recovery_pending || !layouts.empty() || desktop_ended()) {
+        return;
+      }
+      if (restore_outputs(read_recovery_state())) {
+        login_recovery_pending = false;
+        clear_recovery_state();
+        BOOST_LOG(info) << "[VDISPLAY/KScreen] Recovered the physical output layout after the login.";
+      }
+    }
+
     static bool restore_all() {
       std::vector<std::string> names;
       {
@@ -3739,6 +3796,7 @@ end)())lua";
       if (retry_startup) {
         recover_on_startup();
       }
+      recover_after_login();
       bool restored = true;
       for (const auto &[name, release_layout] : pending) {
         restored = restore(name, release_layout) && restored;
@@ -5855,8 +5913,11 @@ end)())lua";
       BOOST_LOG(info) << "[VDISPLAY/Mutter] Released the touch and pen input binding.";
     }
 
-    /** Put back the layout that was captured before the session changed it. */
-    static void restore(const std::string &display_name) {
+    /**
+     * Put back the layout that was captured before the session changed it.
+     * @param display_remains Whether the desktop keeps another virtual display.
+     */
+    static void restore(const std::string &display_name, bool display_remains) {
       std::string argument;
       {
         std::lock_guard<std::mutex> lock(layouts_mutex);
@@ -5868,9 +5929,31 @@ end)())lua";
         layouts.erase(it);
       }
 
+      // The layout can be older than the other display, and Mutter switches off
+      // every monitor a layout does not name. It makes a new one by itself when
+      // this display goes.
+      if (display_remains) {
+        return;
+      }
+
       if (apply_argument(argument)) {
         clear_recovery_state();
         BOOST_LOG(info) << "[VDISPLAY/Mutter] Restored the display layout the session found.";
+        return;
+      }
+      // Mutter refuses it when another client has changed the virtual output's
+      // mode since. The recovery file has the same layout without that output.
+      std::string physical_only;
+      std::getline(std::ifstream {recovery_state_file()}, physical_only);
+      if (apply_argument(physical_only)) {
+        clear_recovery_state();
+        BOOST_LOG(info) << "[VDISPLAY/Mutter] Restored the physical monitors' layout.";
+        return;
+      }
+      if (desktop_ended()) {
+        // The session's layout was temporary and went with it. The user may
+        // arrange the monitors anew before the next start.
+        clear_recovery_state();
         return;
       }
       BOOST_LOG(warning) << "[VDISPLAY/Mutter] Could not restore the display layout; keeping the recovery state "
@@ -7414,6 +7497,29 @@ end)())lua";
     return device;
   }
 
+  // Give the display on this descriptor a layout to put back when it goes.
+  void set_layouts_for_test(int fd, const std::map<std::string, int> &kscreen_outputs, const std::string &mutter_layout) {
+    const auto name = "evdi-test-" + std::to_string(fd);
+    std::lock_guard<std::mutex> kscreen_lock(kscreen::layouts_mutex);
+    kscreen::layouts[name] = {.original_outputs = kscreen_outputs, .virtual_output = "DVI-I-1", .physical_output_disabled = true};
+    std::lock_guard<std::mutex> mutter_lock(mutter::layouts_mutex);
+    mutter::layouts[name] = {.restore_argument = mutter_layout, .active = true};
+  }
+
+  // Whether a new display would have to wait for the recovery done at startup.
+  bool startup_recovery_blocks_for_test() {
+    kscreen::recover_on_startup();
+    return !kscreen::retry_pending_restores();
+  }
+
+  bool retry_pending_restores_for_test() {
+    return kscreen::retry_pending_restores();
+  }
+
+  void open_vdisplay_device_for_test() {
+    device_open = true;
+  }
+
   void stop_evdi_events_for_test() {
     stop_evdi_events_thread();
     std::lock_guard<std::mutex> lock(vdisplay_mutex);
@@ -7544,7 +7650,11 @@ end)())lua";
     mutter::unwatch_layout();
 
     // Stop watchdog thread
-    watchdog_running = false;
+    {
+      std::lock_guard<std::mutex> lock(watchdog_mutex);
+      watchdog_running = false;
+    }
+    watchdog_wake.notify_all();
     if (watchdog_thread.joinable()) {
       // The watchdog can call the failure callback itself. Joining the current
       // thread would throw, while joining while holding vdisplay_mutex can
@@ -7589,10 +7699,11 @@ end)())lua";
       BOOST_LOG(debug) << "[VDISPLAY] Watchdog thread started.";
 
       while (watchdog_running) {
-        std::this_thread::sleep_for(5s);
-
-        if (!watchdog_running) {
-          break;
+        {
+          std::unique_lock<std::mutex> lock(watchdog_mutex);
+          if (watchdog_wake.wait_for(lock, 5s, [] { return !watchdog_running; })) {
+            break;
+          }
         }
 
         bool display_lost = false;
@@ -8047,6 +8158,11 @@ end)())lua";
       return false;
     }
 
+    // A display with a seat or a card of its own is not on the user's desktop.
+    const bool display_remains = std::ranges::any_of(virtual_displays, [&guid_str](const auto &entry) {
+      return entry.first != guid_str && entry.second.broker_card.empty() && entry.second.session_index <= 0;
+    });
+
     auto &vdinfo = it->second;
     BOOST_LOG(info) << "[VDISPLAY] Removing virtual display: " << vdinfo.name;
     vdinfo.removal_pending = true;
@@ -8054,7 +8170,15 @@ end)())lua";
     // is confirmed. Release the registry lock while KWin applies its layout,
     // so EVDI pageflips and status queries can continue to make progress.
     lock.unlock();
-    const bool physical_restored = kscreen::restore(vdinfo.name, false);
+    bool physical_restored = kscreen::restore(vdinfo.name, false);
+    if (!physical_restored && desktop_ended()) {
+      kscreen::forget_layouts();
+      physical_restored = true;
+      BOOST_LOG(info) << "[VDISPLAY] The desktop has ended; its display layout is recovered at the next login.";
+    }
+    // The saved layout names the virtual output too, and Mutter refuses a
+    // layout with a monitor that is gone.
+    mutter::restore(vdinfo.name, display_remains);
     lock.lock();
     if (!physical_restored && !shutting_down) {
       BOOST_LOG(warning) << "[VDISPLAY] Deferring removal of " << vdinfo.name
@@ -8122,7 +8246,6 @@ end)())lua";
         kscreen::restore(vdinfo.name);
         kscreen::unmap_input_devices(vdinfo.name);
         kscreen::unplace_windows(vdinfo.name);
-        mutter::restore(vdinfo.name);
         mutter::unmap_input_devices();
         lock.lock();
         vdinfo.removal_pending = false;
@@ -8144,7 +8267,6 @@ end)())lua";
     kscreen::restore(vdinfo.name);
     kscreen::unmap_input_devices(vdinfo.name);
     kscreen::unplace_windows(vdinfo.name);
-    mutter::restore(vdinfo.name);
     mutter::unmap_input_devices();
 
     lock.lock();

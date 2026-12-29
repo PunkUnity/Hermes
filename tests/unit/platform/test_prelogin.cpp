@@ -39,7 +39,7 @@ Wants=graphical-session.target
 ExecStartPre=/bin/sleep 5
 ExecStart=/usr/bin/hermes
 
-ExecStopPost=-/usr/bin/hermes-monitor-recovery
+TimeoutStopFailureMode=kill
 Restart=on-failure
 RestartSec=5s
 
@@ -144,7 +144,7 @@ TEST(PreloginUnit, TheServiceIsKeptAsPackaged) {
 
   EXPECT_TRUE(has_line(unit, "ExecStartPre=/bin/sleep 5"));
   EXPECT_TRUE(has_line(unit, "ExecStart=/usr/bin/hermes"));
-  EXPECT_TRUE(has_line(unit, "ExecStopPost=-/usr/bin/hermes-monitor-recovery"));
+  EXPECT_TRUE(has_line(unit, "TimeoutStopFailureMode=kill"));
   EXPECT_TRUE(has_line(unit, "Restart=always"));
   EXPECT_TRUE(has_line(unit, "StartLimitBurst=5"));
 }

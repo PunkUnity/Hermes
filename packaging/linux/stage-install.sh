@@ -267,9 +267,7 @@ mkdir -p -- "$share"
 cp -RL -- "$assets" "$data"
 find "$data" -type f -exec chmod 644 {} +
 install -Dm 755 -- "$host" "$binaries/hermes"
-for name in hermes-gamescope-launch hermes-monitor-recovery; do
-  install -m 755 -- "$misc/$name" "$binaries/$name"
-done
+install -m 755 -- "$misc/hermes-gamescope-launch" "$binaries/hermes-gamescope-launch"
 for allow in card-broker session-broker; do
   binary=${options[$allow]-}
   [[ -n $binary ]] || continue
