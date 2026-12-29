@@ -34,6 +34,7 @@
 // local includes
 #include "cuda.h"
 #include "dmabuf_mapping.h"
+#include "evdi_wait.h"
 #include "game_hdr_glsl.h"
 #include "graphics.h"
 #include "hermes_kms_capture.h"
@@ -2085,10 +2086,7 @@ namespace platf {
           if (buffer->retired()) {
             return capture_e::reinit;
           }
-          next_frame += delay;
-          if (next_frame < now) {
-            next_frame = now + delay;
-          }
+          next_frame = VDISPLAY::next_evdi_frame(next_frame, std::chrono::steady_clock::now(), delay);
 
           std::shared_ptr<platf::img_t> img_out;
           if (!pull_free_image_cb(img_out)) {

@@ -37,6 +37,13 @@ TEST(KScreenModePush, DrivesTheOutputAtTheModeTheClientAskedFor) {
   );
 }
 
+TEST(KScreenModePush, AFractionalRateIsRoundedLikeKScreenDoes) {
+  EXPECT_EQ(VDISPLAY::refreshRateHz(59940), 60);
+  EXPECT_EQ(VDISPLAY::refreshRateHz(119880), 120);
+  EXPECT_EQ(VDISPLAY::refreshRateHz(60000), 60);
+  EXPECT_EQ(VDISPLAY::refreshRateHz(23976), 24);
+}
+
 TEST(KScreenModePush, OmitsTheModeSoARejectedLayoutCanBeRetried) {
   // The caller retries with a zeroed mode when KWin refuses the first command:
   // an output enabled at the wrong resolution still beats no output at all.

@@ -9,7 +9,7 @@ mkdir -p "$LOG_DIR"
 # Prefer HERMES_* env vars; fall back to APOLLO_* for compatibility with the
 # Apollo lineage env contract that existing clients/tooling may still set.
 FPS="${HERMES_CLIENT_FPS:-${APOLLO_CLIENT_FPS:-60}}"
-FPS="${FPS%.*}"
+FPS="$(LC_ALL=C printf '%.0f' "$FPS")"
 
 WIDTH="${HERMES_CLIENT_WIDTH:-${APOLLO_CLIENT_WIDTH:-1280}}"
 HEIGHT="${HERMES_CLIENT_HEIGHT:-${APOLLO_CLIENT_HEIGHT:-800}}"

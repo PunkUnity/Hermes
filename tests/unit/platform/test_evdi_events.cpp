@@ -12,6 +12,7 @@
 #include <functional>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <src/platform/linux/evdi_wait.h>
 #include <src/platform/linux/virtual_display.h>
 #include <src/video.h>
@@ -29,6 +30,8 @@ namespace VDISPLAY {
   void set_evdi_displays_for_test(const std::vector<int> &fds, std::function<bool(std::string_view, int)> on_call);
   bool remove_evdi_display_for_test(int fd);
   int find_evdi_device_for_test(int count, bool can_add, const std::filesystem::path &drm_class);
+  std::vector<unsigned char> evdi_edid_for_test(uint32_t width, uint32_t height, uint32_t refresh_rate);
+  uint32_t hermes_kms_rate_for_test(int refresh_rate);
   void stop_evdi_events_for_test();
 }  // namespace VDISPLAY
 
@@ -459,6 +462,147 @@ TEST_F(EvdiEvents, AStreamStartsAgainWhenTheDisplayGetsANewSize) {
   );
   EXPECT_EQ(status, platf::capture_e::reinit);
   EXPECT_EQ(platf::kms_display(platf::mem_type_e::system, name, config)->width, 4);
+}
+
+TEST(EvdiCapture, AFastGameDoesNotMakeTheWaitGrow) {
+  const auto delay = 16666667ns;
+  auto now = steady::now();
+  auto next = now;
+  // Half a minute of pictures at 120 Hz, each of which ends the wait.
+  for (int picture = 0; picture < 3600; ++picture) {
+    next = VDISPLAY::next_evdi_frame(next, now, delay);
+    ASSERT_LE(next - now, 3 * delay);
+    now += delay / 2;
+  }
+  // Then none: every wait lasts its full time, and they are a frame apart again.
+  for (int wait = 0; wait < 10; ++wait) {
+    now = std::max(now, next);
+    next = VDISPLAY::next_evdi_frame(next, now, delay);
+    ASSERT_EQ(next - now, delay);
+  }
+}
+
+TEST(EvdiCapture, TheWaitIsShortAtALowFrameRate) {
+  for (const auto delay : {1000ms, 500ms, 200ms}) {
+    auto now = steady::now();
+    auto next = now;
+    for (int picture = 0; picture < 100; ++picture) {
+      next = VDISPLAY::next_evdi_frame(next, now, delay);
+      ASSERT_LE(next - now, 250ms);
+      ASSERT_GE(next, now);
+      now += 2ms;
+    }
+    // After a stall as well.
+    EXPECT_LE(VDISPLAY::next_evdi_frame(next, next + 10s, delay) - (next + 10s), 250ms);
+  }
+}
+
+TEST(HermesKmsRate, AFractionalRateIsKeptAsTheWholeOneTheDriverGets) {
+  EXPECT_EQ(VDISPLAY::hermes_kms_rate_for_test(59940), 60000);
+  EXPECT_EQ(VDISPLAY::hermes_kms_rate_for_test(119880), 120000);
+  EXPECT_EQ(VDISPLAY::hermes_kms_rate_for_test(60000), 60000);
+}
+
+TEST_F(EvdiEvents, AFastGameDoesNotMakeTheCaptureSleepAfterIt) {
+  const int fd = event();
+  const auto name = "evdi-test-" + std::to_string(fd);
+  run({fd});
+  video::config_t config {};
+  config.framerate = 10;
+  const auto display = platf::kms_display(platf::mem_type_e::system, name, config);
+  ASSERT_TRUE(display);
+  const auto image = display->alloc_img();
+  const auto buffer = VDISPLAY::getEvdiBuffer(name);
+  // Far more pictures than the stream takes, and then none.
+  std::jthread game {[&] {
+    for (int picture = 0; picture < 60; ++picture) {
+      std::this_thread::sleep_for(2ms);
+      buffer->mark_updated();
+    }
+  }};
+  auto last_picture = steady::now();
+  std::optional<steady::duration> quiet;
+  display->capture(
+    [&](std::shared_ptr<platf::img_t> &&, bool captured) {
+      if (captured) {
+        last_picture = steady::now();
+      } else if (buffer->frame_number() == 60) {
+        quiet = steady::now() - last_picture;
+      }
+      return !quiet;
+    },
+    [&](std::shared_ptr<platf::img_t> &out) {
+      out = image;
+      return true;
+    },
+    nullptr
+  );
+  EXPECT_LT(*quiet, 1s);
+}
+
+TEST_F(EvdiEvents, ASizeAnEdidCannotHoldIsScaledDownInItsShape) {
+  const int fd = event();
+  const auto name = "evdi-test-" + std::to_string(fd);
+  run({fd});
+  const auto size = [&](int width, int height) {
+    EXPECT_EQ(VDISPLAY::changeDisplaySettings(name.c_str(), width, height, 60000), 0);
+    const auto buffer = VDISPLAY::getEvdiBuffer(name);
+    return std::pair {buffer->width(), buffer->height()};
+  };
+  EXPECT_EQ(size(4095, 2160), (std::pair {4095u, 2160u}));
+  EXPECT_EQ(size(5120, 1440), (std::pair {4080u, 1146u}));
+  EXPECT_EQ(size(1440, 5120), (std::pair {1146u, 4080u}));
+  EXPECT_EQ(size(7680, 4320), (std::pair {4080u, 2294u}));
+}
+
+namespace {
+  struct timing_t {
+    int width;
+    int height;
+    double refresh;
+  };
+
+  timing_t preferred_timing(const std::vector<unsigned char> &edid) {
+    const auto *dtd = &edid[54];
+    const int width = dtd[2] | (dtd[4] >> 4) << 8;
+    const int height = dtd[5] | (dtd[7] >> 4) << 8;
+    const int total = (width + (dtd[3] | (dtd[4] & 0xF) << 8)) * (height + (dtd[6] | (dtd[7] & 0xF) << 8));
+    return {width, height, (dtd[0] | dtd[1] << 8) * 10000.0 / total};
+  }
+}  // namespace
+
+TEST(EvdiEdid, ReducedBlankingKeepsTheRate) {
+  for (const auto &[width, height, refresh] : {timing_t {1920, 1080, 60}, timing_t {3840, 2160, 60}, timing_t {3440, 1440, 120}, timing_t {2560, 1600, 144}}) {
+    const auto timing = preferred_timing(VDISPLAY::evdi_edid_for_test(width, height, refresh));
+    EXPECT_EQ(timing.width, width);
+    EXPECT_EQ(timing.height, height);
+    EXPECT_NEAR(timing.refresh, refresh, 0.01);
+  }
+  // The most the timing's clock allows.
+  EXPECT_NEAR(preferred_timing(VDISPLAY::evdi_edid_for_test(3840, 2160, 120)).refresh, 72.8, 0.1);
+}
+
+TEST(EvdiEdid, ItOffersOnlyTheRequestedSize) {
+  const auto edid = VDISPLAY::evdi_edid_for_test(3840, 2160, 60);
+  ASSERT_EQ(edid.size(), 256);
+  for (const int block : {0, 128}) {
+    unsigned char sum = 0;
+    for (int i = 0; i < 128; ++i) {
+      sum += edid[block + i];
+    }
+    EXPECT_EQ(sum, 0);
+  }
+  const int timings = edid[130];
+  int next = 4;
+  while (next < timings) {
+    constexpr int video_block = 2;
+    EXPECT_NE(edid[128 + next] >> 5, video_block);
+    next += 1 + (edid[128 + next] & 0x1F);
+  }
+  EXPECT_EQ(next, timings);
+  for (int i = timings; i < 127; ++i) {
+    EXPECT_EQ(edid[128 + i], 0);
+  }
 }
 
 TEST(EvdiDevice, OneThatShowsAScreenIsNotTaken) {

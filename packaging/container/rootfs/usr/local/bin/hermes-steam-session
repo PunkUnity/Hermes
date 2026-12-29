@@ -32,6 +32,8 @@ id steam >/dev/null 2>&1             || { warn "no 'steam' user"; exit 0; }
 W="${SUNSHINE_CLIENT_WIDTH:-${DISPLAY_WIDTH:-1920}}"
 H="${SUNSHINE_CLIENT_HEIGHT:-${DISPLAY_HEIGHT:-1080}}"
 R="${SUNSHINE_CLIENT_FPS:-${DISPLAY_REFRESH:-60}}"
+# Gamescope takes whole Hz and would cut 59.94 to 59.
+R="$(LC_ALL=C printf '%.0f' "${R}")" || true
 log "launching Steam Big Picture at ${W}x${H}@${R}"
 
 runtime="/run/user/$(id -u steam)"

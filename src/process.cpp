@@ -2926,7 +2926,7 @@ exec "$@"
 
     const int width = static_cast<int>(launch_session->width ? launch_session->width : 1920);
     const int height = static_cast<int>(launch_session->height ? launch_session->height : 1080);
-    const int refresh_hz = std::max(1, (launch_session->fps ? launch_session->fps : 60000) / 1000);
+    const int refresh_hz = std::max<int>(1, VDISPLAY::refreshRateHz(launch_session->fps ? launch_session->fps : 60000));
     const auto connector = VDISPLAY::getHermesKmsConnectorName(runtime->display_name);
     std::string launch_command;
 
@@ -4455,7 +4455,7 @@ exec "$@"
           BOOST_LOG(error) << "Gamescope launch mode was requested, but gamescope is not available in PATH";
           return -1;
         } else {
-          const int gamescope_fps = std::max(1, (launch_session->fps ? launch_session->fps : 60000) / 1000);
+          const int gamescope_fps = std::max<int>(1, VDISPLAY::refreshRateHz(launch_session->fps ? launch_session->fps : 60000));
           // This path is only used when a client explicitly requested Gamescope
           // on a desktop session. The primary session path above has already
           // created/activated the virtual display, and Gamescope is nested in

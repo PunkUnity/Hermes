@@ -188,6 +188,11 @@ namespace VDISPLAY {
    */
   HermesKmsMetrics getHermesKmsMetrics();
 
+  /** Whole Hz for a rate in mHz, rounded: 59.94 Hz is a 60 Hz mode, not a 59 Hz one. */
+  constexpr uint32_t refreshRateHz(uint32_t millihertz) {
+    return (millihertz + 500) / 1000;
+  }
+
   /**
    * @brief Initialize the virtual display driver.
    * @return DRIVER_STATUS indicating the result of initialization.

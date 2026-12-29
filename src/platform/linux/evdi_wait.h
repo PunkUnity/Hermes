@@ -1,10 +1,11 @@
 /**
  * @file src/platform/linux/evdi_wait.h
- * @brief How the EVDI event pump waits between two passes.
+ * @brief How long the EVDI event pump and the EVDI capture wait.
  */
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <chrono>
 #include <ctime>
 #include <thread>
@@ -14,6 +15,23 @@
 #include <poll.h>
 
 namespace VDISPLAY {
+  /**
+   * Until when the capture waits for the next picture.
+   *
+   * Every picture ends the wait early, so a game that draws faster than the
+   * stream must not add up a wait. Stopping the stream waits for this too, so
+   * it stays short at a low frame rate.
+   */
+  inline std::chrono::steady_clock::time_point next_evdi_frame(
+    std::chrono::steady_clock::time_point previous,
+    std::chrono::steady_clock::time_point now,
+    std::chrono::nanoseconds delay
+  ) {
+    const auto longest = std::min<std::chrono::nanoseconds>(3 * delay, std::chrono::milliseconds {250});
+    const auto next = std::min(previous + delay, now + longest);
+    return next < now ? now + std::min(delay, longest) : next;
+  }
+
   /**
    * Wait until one of the descriptors can be read, or until the deadline.
    *

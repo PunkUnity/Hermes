@@ -33,6 +33,8 @@
 #include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 // third-party includes
@@ -5137,7 +5139,7 @@ end)())lua";
         }
 
         BOOST_LOG(info) << "[VDISPLAY/Mutter] Driving " << connector << " at " << width << "x" << height << "@"
-                        << (refresh_mhz / 1000) << "Hz for this session.";
+                        << refreshRateHz(refresh_mhz) << "Hz for this session.";
         // Temporary rather than persistent: a streaming session must not
         // rewrite the user's saved layout in ~/.config/monitors.xml. Mutter
         // keeps a temporary config until something else replaces it; it does
@@ -6642,7 +6644,7 @@ end)())lua";
           .drm_card_index = display.drm_card_index,
           .width = display.width,
           .height = display.height,
-          .fps = display.fps / 1000,
+          .fps = refreshRateHz(display.fps),
           .frame_updates = display.evdi_buffer ? display.evdi_buffer->frame_number() : 0,
         });
       }
@@ -6754,7 +6756,7 @@ end)())lua";
           .drm_card_index = display.drm_card_index,
           .width = display.width,
           .height = display.height,
-          .fps = display.fps / 1000,
+          .fps = refreshRateHz(display.fps),
           .frame_updates = 0,  // Cumulative KMS frame metrics live in getHermesKmsMetrics().
         });
       }
@@ -6896,6 +6898,25 @@ end)())lua";
     return refresh_rate > 0 && refresh_rate < 1000 ? refresh_rate * 1000 : refresh_rate;
   }
 
+  /**
+   * The size an EVDI display gets for a requested one. An EDID timing holds at
+   * most 4095 pixels a side, so a larger size is scaled down in its shape.
+   */
+  static std::pair<uint32_t, uint32_t> evdi_display_size(uint32_t width, uint32_t height) {
+    const uint32_t longest = std::max(width, height);
+    if (longest <= 4095) {
+      return {width, height};
+    }
+    const auto scaled = [longest](uint32_t side) {
+      return std::max<uint32_t>(static_cast<uint64_t>(side) * 4080 / longest & ~1u, 2);
+    };
+    const std::pair size {scaled(width), scaled(height)};
+    BOOST_LOG(warning) << "[VDISPLAY] EVDI cannot make a display of "sv << width << 'x' << height
+                       << "; using "sv << size.first << 'x' << size.second
+                       << " instead. The Hermes-KMS backend supports the full size."sv;
+    return size;
+  }
+
   static void calculate_edid_checksum(unsigned char *edid, size_t block_size = 128) {
     uint8_t checksum = 0;
     for (size_t i = 0; i < block_size - 1; i++) {
@@ -6961,7 +6982,7 @@ end)())lua";
 
     const uint32_t h_active = width;
     const uint32_t v_active = height;
-    const uint32_t h_total = h_active + h_blank;
+    uint32_t h_total = h_active + h_blank;
     const uint32_t v_total = v_active + v_blank;
 
     // Derive the pixel clock from the requested refresh rate. Every entry above
@@ -6972,11 +6993,19 @@ end)())lua";
       (static_cast<uint64_t>(h_total) * v_total * std::max<uint32_t>(refresh_rate, 1)) / 1000;
 
     // The descriptor stores the clock in 16 bits of 10 kHz units, so it cannot
-    // express more than 655.35 MHz — 4K above about 66 Hz does not fit. Clamp to
+    // express more than 655.35 MHz — 4K above about 72 Hz does not fit. Clamp to
     // the highest rate that does, rather than letting the value wrap into a
     // nonsense mode, and say so: silently getting a different refresh rate than
     // asked for is exactly the confusion this function used to cause.
     constexpr uint64_t max_dtd_clock_khz = 655350;
+    if (pixel_clock_khz > max_dtd_clock_khz && h_blank > 160) {
+      // CVT reduced blanking leaves more of the clock for the picture.
+      h_blank = 160;
+      h_front = 48;
+      h_sync = 32;
+      h_total = h_active + h_blank;
+      pixel_clock_khz = (static_cast<uint64_t>(h_total) * v_total * std::max<uint32_t>(refresh_rate, 1)) / 1000;
+    }
     if (pixel_clock_khz > max_dtd_clock_khz) {
       const uint32_t achievable_hz =
         static_cast<uint32_t>((max_dtd_clock_khz * 1000) / (static_cast<uint64_t>(h_total) * v_total));
@@ -7107,33 +7136,20 @@ end)())lua";
     if (needs_extension) {
       edid[128] = 0x02; // CEA extension tag
       edid[129] = 0x03; // Revision 3
-      edid[130] = 0x18; // DTD offset (24 bytes for data blocks)
-      edid[131] = 0x72; // Native DTDs, YCbCr support
+      edid[130] = 0x0C; // DTD offset (after the data block; no DTDs follow)
+      edid[131] = 0x71; // One native DTD (in block 0), YCbCr support
 
-      // Video Data Block
-      edid[132] = 0x47; // Video tag (0x40) + length (7)
-      edid[133] = 0x90; // VIC 16: 1080p60 (native)
-      edid[134] = 0x04; // VIC 4: 720p60
-      edid[135] = 0x03; // VIC 3: 480p60
-      edid[136] = 0x5F; // VIC 95: 4K@60Hz (VIC 95)
-      edid[137] = 0x60; // VIC 96: 4K@60Hz (VIC 96)
-      edid[138] = 0x61; // VIC 97: 4K@60Hz (VIC 97)
-      edid[139] = 0x65; // VIC 101: 4K@120Hz
+      // No other sizes here: the capture buffer only takes the size in block 0.
 
       // HDMI Vendor Specific Data Block
-      edid[140] = 0x67; // Vendor tag (0x60) + length (7)
-      edid[141] = 0x03; // IEEE OUI for HDMI (0x000C03)
-      edid[142] = 0x0C;
-      edid[143] = 0x00;
-      edid[144] = 0x10; // Source physical address
-      edid[145] = 0x00;
-      edid[146] = 0x00; // Supports AI, DC 48/36/30 bit
-      edid[147] = 0x78; // Max TMDS clock / 5 MHz = 600 MHz
-
-      // Detailed Timing Descriptor for 4K if needed
-      if (width >= 3840) {
-        create_detailed_timing_descriptor(&edid[152], 3840, 2160, 60);
-      }
+      edid[132] = 0x67; // Vendor tag (0x60) + length (7)
+      edid[133] = 0x03; // IEEE OUI for HDMI (0x000C03)
+      edid[134] = 0x0C;
+      edid[135] = 0x00;
+      edid[136] = 0x10; // Source physical address
+      edid[137] = 0x00;
+      edid[138] = 0x00; // Supports AI, DC 48/36/30 bit
+      edid[139] = 0x78; // Max TMDS clock / 5 MHz = 600 MHz
 
       // Calculate checksum for block 1
       calculate_edid_checksum(&edid[128], 128);
@@ -7167,7 +7183,7 @@ end)())lua";
 
   /** Connect an EVDI display with an EDID for its size and rate. */
   static void connect_evdi_display(const VirtualDisplayInfo &display) {
-    unsigned char *edid = generate_edid_for_resolution(display.width, display.height, display.fps / 1000);
+    unsigned char *edid = generate_edid_for_resolution(display.width, display.height, refreshRateHz(display.fps));
     const unsigned int edid_size = (display.width > 1920 || display.height > 1080) ? 256 : 128;
     BOOST_LOG(info) << "[VDISPLAY] Reconnecting with " << edid_size << "-byte EDID for " << display.width << "x" << display.height;
     evdi.connect(display.handle, edid, edid_size, 0);
@@ -7394,6 +7410,26 @@ end)())lua";
   bool remove_evdi_display_for_test(int fd) {
     std::unique_lock<std::mutex> lock(vdisplay_mutex);
     return remove_virtual_display_locked("evdi-test-" + std::to_string(fd), lock);
+  }
+
+  std::vector<unsigned char> evdi_edid_for_test(uint32_t width, uint32_t height, uint32_t refresh_rate) {
+    const auto *edid = generate_edid_for_resolution(width, height, refresh_rate);
+    return {edid, edid + 128 * (1 + edid[126])};
+  }
+
+  // The rate in mHz a Hermes-KMS display keeps after a change to this one.
+  uint32_t hermes_kms_rate_for_test(int refresh_rate) {
+    VirtualDisplayInfo display {};
+    display.name = "hermes-kms-test";
+    display.drm_fd = -1;
+    display.using_hermes_kms = true;
+    {
+      std::lock_guard<std::mutex> lock(vdisplay_mutex);
+      virtual_displays.emplace(display.name, display);
+    }
+    changeDisplaySettings(display.name.c_str(), 1920, 1080, refresh_rate);
+    std::lock_guard<std::mutex> lock(vdisplay_mutex);
+    return virtual_displays.extract(display.name).mapped().fps;
   }
 
   // count EVDI devices exist, and add_device() makes one more if it may.
@@ -7713,7 +7749,7 @@ end)())lua";
     std::string display_name = generate_display_name(guid);
 
     fps = normalize_refresh_rate(fps);
-    const uint32_t fps_hz = fps / 1000;
+    const uint32_t fps_hz = refreshRateHz(fps);
 
     if (width == 0 || height == 0 || fps_hz == 0) {
       BOOST_LOG(error) << "[VDISPLAY] Refusing invalid virtual display mode "
@@ -7790,6 +7826,7 @@ end)())lua";
     const auto kscreen_before = kscreen::outputs();
 
     if (backend == VirtualDisplayBackend::HERMES_KMS) {
+      vdinfo.fps = fps_hz * 1000;  // The driver only takes whole Hz.
       vdinfo.hermes_kms_seat_managed = !isolated_session && !host_compositor_reachable();
       // KWin may restore an HDR profile as the user logs in. Keep the
       // connector SDR-only if Hermes has no compositor session to configure.
@@ -7942,7 +7979,7 @@ end)())lua";
             "Hermes-KMS",
             static_cast<int>(vdinfo.width),
             static_cast<int>(vdinfo.height),
-            static_cast<int>(vdinfo.fps / 1000),
+            static_cast<int>(refreshRateHz(vdinfo.fps)),
             vdinfo.layout
           );
         }
@@ -7959,14 +7996,15 @@ end)())lua";
       if (device >= 0) {
         evdi_handle handle = evdi.open(device);
         if (handle) {
+          std::tie(vdinfo.width, vdinfo.height) = evdi_display_size(width, height);
           // Generate EDID for requested resolution
-          unsigned char *edid = generate_edid_for_resolution(width, height, fps_hz);
+          unsigned char *edid = generate_edid_for_resolution(vdinfo.width, vdinfo.height, fps_hz);
 
           // Determine EDID size (128 for base, 256 with extension for 4K)
-          unsigned int edid_size = (width > 1920 || height > 1080) ? 256 : 128;
+          unsigned int edid_size = (vdinfo.width > 1920 || vdinfo.height > 1080) ? 256 : 128;
 
           // Connect with EDID (no area limit)
-          BOOST_LOG(info) << "[VDISPLAY] Connecting with " << edid_size << "-byte EDID for " << width << "x" << height;
+          BOOST_LOG(info) << "[VDISPLAY] Connecting with " << edid_size << "-byte EDID for " << vdinfo.width << "x" << vdinfo.height;
           evdi.connect(handle, edid, edid_size, 0);
 
           // The DRM node is added asynchronously after connect(). Poll at a
@@ -8002,7 +8040,7 @@ end)())lua";
               "EVDI",
               static_cast<int>(vdinfo.width),
               static_cast<int>(vdinfo.height),
-              static_cast<int>(vdinfo.fps / 1000),
+              static_cast<int>(refreshRateHz(vdinfo.fps)),
               vdinfo.layout
             );
           } else {
@@ -8182,7 +8220,7 @@ end)())lua";
     std::unique_lock<std::mutex> lock(vdisplay_mutex);
 
     refresh_rate = normalize_refresh_rate(refresh_rate);
-    const int refresh_hz = refresh_rate / 1000;
+    const int refresh_hz = refreshRateHz(refresh_rate);
 
     if (width <= 0 || height <= 0 || refresh_hz <= 0) {
       BOOST_LOG(error) << "[VDISPLAY] Refusing invalid virtual display mode "
@@ -8198,6 +8236,9 @@ end)())lua";
     std::string push_mode_for;
     for (auto &[guid, vdinfo] : virtual_displays) {
       if (vdinfo.name == deviceName) {
+        if (vdinfo.using_evdi) {
+          std::tie(width, height) = evdi_display_size(width, height);
+        }
         // createVirtualDisplay() is normally followed by this call with the
         // same values. Reconnecting EVDI in that case causes an avoidable
         // compositor modeset and a burst of capture reinitializations.
@@ -8219,7 +8260,7 @@ end)())lua";
 
         vdinfo.width = width;
         vdinfo.height = height;
-        vdinfo.fps = refresh_rate;
+        vdinfo.fps = vdinfo.using_hermes_kms ? refresh_hz * 1000 : refresh_rate;
 
         if (vdinfo.using_evdi && vdinfo.handle) {
           // Reconnect with new EDID for new resolution
@@ -8542,7 +8583,7 @@ end)())lua";
     }
 
     if (kscreen::is_active(displayName)) {
-      return kscreen::apply_mode(displayName, width, height, refresh_mhz / 1000);
+      return kscreen::apply_mode(displayName, width, height, refreshRateHz(refresh_mhz));
     }
     if (mutter::available()) {
       return mutter::apply_output_mode(connector, width, height, refresh_mhz, deadline_ms);
@@ -8932,7 +8973,7 @@ end)())lua";
       int height = 0;
       int refresh_mhz = 0;
       if (virtual_display_mode(displayName, width, height, refresh_mhz)) {
-        kscreen::apply_mode(displayName, width, height, refresh_mhz / 1000);
+        kscreen::apply_mode(displayName, width, height, refreshRateHz(refresh_mhz));
       }
       // KWin binds touch and pen to one output, and the one it picks by itself
       // is never this one.
