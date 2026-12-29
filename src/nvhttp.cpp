@@ -1321,6 +1321,7 @@ namespace nvhttp {
           std::getline(std::cin, pin);
 
           getservercert(new_session, tree, pin);
+          return;
         } else {
 #if defined HERMES_TRAY && HERMES_TRAY >= 1
           system_tray::update_tray_require_pin();

@@ -591,7 +591,7 @@ systemctl --user enable --now hermes
 
 To run it in the foreground instead — useful when reading the log of a failing
 start — stop the service first, since running two instances is not advised and
-the second one fails to bind its ports:
+the second one ends because Hermes is already running:
 
 ```bash
 systemctl --user stop hermes

@@ -31,12 +31,10 @@ void launch_ui(const std::optional<std::string> &path) {
 namespace args {
   int creds(const char *name, int argc, char *argv[]) {
     if (argc < 2 || argv[0] == "help"sv || argv[1] == "help"sv) {
-      help(name);
+      return help(name);
     }
 
-    http::save_user_creds(config::sunshine.credentials_file, argv[0], argv[1]);
-
-    return 0;
+    return http::save_user_creds(config::sunshine.credentials_file, argv[0], argv[1]) ? 1 : 0;
   }
 
   int help(const char *name) {
@@ -45,7 +43,7 @@ namespace args {
   }
 
   int version() {
-    // version was already logged at startup
+    std::cout << PROJECT_NAME << " version: "sv << PROJECT_VERSION << " commit: "sv << PROJECT_VERSION_COMMIT << std::endl;
     return 0;
   }
 

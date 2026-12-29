@@ -1244,8 +1244,6 @@ namespace config {
       // the path is incorrect or inaccessible.
       apply_config(std::move(vars));
       config_loaded = true;
-      sync_plasma_gpu_pairing(video.hermes_kms_plasma_gpu_pairing);
-      sync_keep_running(sunshine.keep_running);
     } catch (const std::filesystem::filesystem_error &err) {
       BOOST_LOG(fatal) << "Failed to apply config: "sv << err.what();
     } catch (const boost::filesystem::filesystem_error &err) {

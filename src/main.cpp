@@ -27,6 +27,7 @@
 #include "uuid.h"
 #include "video.h"
 
+  #include "platform/linux/instance_lock.h"
   #include "platform/linux/virtual_display.h"
   #include "platform/linux/prelogin.h"
   #include "platform/linux/privileged_environment.h"
@@ -149,6 +150,34 @@ int main(int argc, char *argv[]) {
     return platf::prelogin::command(argv[0], config::sunshine.cmd.argc, config::sunshine.cmd.argv);
   }
 
+  // Commands answer on the terminal only, for the same reason.
+  if (!config::sunshine.cmd.name.empty()) {
+    auto fn = cmd_to_func.find(config::sunshine.cmd.name);
+    if (fn == std::end(cmd_to_func)) {
+      BOOST_LOG(fatal) << "Unknown command: "sv << config::sunshine.cmd.name;
+
+      BOOST_LOG(info) << "Possible commands:"sv;
+      for (auto &[key, _] : cmd_to_func) {
+        BOOST_LOG(info) << '\t' << key;
+      }
+
+      return 7;
+    }
+
+    return fn->second(argv[0], config::sunshine.cmd.argc, config::sunshine.cmd.argv);
+  }
+
+  // A second Hermes must stop here, before it moves the log of the running one
+  // aside, ends its sessions and removes its displays, only to find the ports taken.
+  if (!platf::instance_lock::acquire(platf::instance_lock::runtime_directory(), config::sunshine.port, 5s)) {
+    BOOST_LOG(fatal) << "Hermes is already running on port "sv << config::sunshine.port << ". Stop it first."sv;
+    return 1;
+  }
+
+  // These change files of the user's service and login, so not before the lock.
+  config::sync_plasma_gpu_pairing(config::video.hermes_kms_plasma_gpu_pairing);
+  config::sync_keep_running(config::sunshine.keep_running);
+
   auto log_deinit_guard = logging::init(config::sunshine.min_log_level, config::sunshine.log_file);
   if (!log_deinit_guard) {
     BOOST_LOG(error) << "Logging failed to initialize"sv;
@@ -167,22 +196,6 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(info) << "config: '"sv << name << "' = "sv << val;
   }
   config::modified_config_settings.clear();
-
-  if (!config::sunshine.cmd.name.empty()) {
-    auto fn = cmd_to_func.find(config::sunshine.cmd.name);
-    if (fn == std::end(cmd_to_func)) {
-      BOOST_LOG(fatal) << "Unknown command: "sv << config::sunshine.cmd.name;
-
-      BOOST_LOG(info) << "Possible commands:"sv;
-      for (auto &[key, _] : cmd_to_func) {
-        BOOST_LOG(info) << '\t' << key;
-      }
-
-      return 7;
-    }
-
-    return fn->second(argv[0], config::sunshine.cmd.argc, config::sunshine.cmd.argv);
-  }
 
   // Adding guard here first as it also performs recovery after crash,
   // otherwise people could theoretically end up without display output.
