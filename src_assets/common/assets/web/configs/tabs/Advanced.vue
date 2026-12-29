@@ -67,6 +67,56 @@ const config = ref(props.config)
               default="false"
     ></Checkbox>
 
+    <h2 class="config-heading">{{ $t('config.section_formats') }}</h2>
+
+    <!-- HEVC Support -->
+    <div class="mb-3">
+      <label for="hevc_mode" class="form-label">{{ $t('config.hevc_mode') }}</label>
+      <select id="hevc_mode" class="form-select" v-model="config.hevc_mode">
+        <option value="0">{{ $t('config.hevc_mode_0') }}</option>
+        <option value="1">{{ $t('config.hevc_mode_1') }}</option>
+        <option value="2">{{ $t('config.hevc_mode_2') }}</option>
+        <option value="3">{{ $t('config.hevc_mode_3') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.hevc_mode_desc') }}</div>
+    </div>
+
+    <!-- AV1 Support -->
+    <div class="mb-3">
+      <label for="av1_mode" class="form-label">{{ $t('config.av1_mode') }}</label>
+      <select id="av1_mode" class="form-select" v-model="config.av1_mode">
+        <option value="0">{{ $t('config.av1_mode_0') }}</option>
+        <option value="1">{{ $t('config.av1_mode_1') }}</option>
+        <option value="2">{{ $t('config.av1_mode_2') }}</option>
+        <option value="3">{{ $t('config.av1_mode_3') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.av1_mode_desc') }}</div>
+    </div>
+
+    <Checkbox v-if="platform === 'linux'"
+              class="mb-3"
+              id="hevc_hdr10plus"
+              locale-prefix="config"
+              v-model="config.hevc_hdr10plus"
+              default="false"
+    ></Checkbox>
+
+    <Checkbox v-if="platform === 'linux'"
+              class="mb-3"
+              id="hevc_dolby_vision"
+              locale-prefix="config"
+              v-model="config.hevc_dolby_vision"
+              default="false"
+    ></Checkbox>
+
+    <!-- Experimental PyroWave codec -->
+    <Checkbox class="mb-3"
+              id="pyrowave"
+              locale-prefix="config"
+              v-model="config.pyrowave"
+              default="false"
+    ></Checkbox>
+
     <h2 class="config-heading">{{ $t('config.section_loss') }}</h2>
 
     <!-- FEC Percentage -->
@@ -92,20 +142,6 @@ const config = ref(props.config)
     </div>
 
     <h2 class="config-heading">{{ $t('config.section_quality') }}</h2>
-    <!-- Quantization Parameter -->
-    <div class="mb-3">
-      <label for="qp" class="form-label">{{ $t('config.qp') }}</label>
-      <input type="number" class="form-control" id="qp" placeholder="28" v-model="config.qp" />
-      <div class="form-text">{{ $t('config.qp_desc') }}</div>
-    </div>
-
-    <!-- Min Threads -->
-    <div class="mb-3">
-      <label for="min_threads" class="form-label">{{ $t('config.min_threads') }}</label>
-      <input type="number" class="form-control" id="min_threads" placeholder="2" min="1" v-model="config.min_threads" />
-      <div class="form-text">{{ $t('config.min_threads_desc') }}</div>
-    </div>
-
     <!-- Limit Framerate -->
     <Checkbox class="mb-3"
               id="limit_framerate"
@@ -114,55 +150,19 @@ const config = ref(props.config)
               default="true"
     ></Checkbox>
 
-    <h2 class="config-heading">{{ $t('config.section_formats') }}</h2>
-
-    <!-- HEVC Support -->
+    <!-- Min Threads -->
     <div class="mb-3">
-      <label for="hevc_mode" class="form-label">{{ $t('config.hevc_mode') }}</label>
-      <select id="hevc_mode" class="form-select" v-model="config.hevc_mode">
-        <option value="0">{{ $t('config.hevc_mode_0') }}</option>
-        <option value="1">{{ $t('config.hevc_mode_1') }}</option>
-        <option value="2">{{ $t('config.hevc_mode_2') }}</option>
-        <option value="3">{{ $t('config.hevc_mode_3') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.hevc_mode_desc') }}</div>
+      <label for="min_threads" class="form-label">{{ $t('config.min_threads') }}</label>
+      <input type="number" class="form-control" id="min_threads" placeholder="2" min="1" v-model="config.min_threads" />
+      <div class="form-text">{{ $t('config.min_threads_desc') }}</div>
     </div>
 
-    <Checkbox v-if="platform === 'linux'"
-              class="mb-3"
-              id="hevc_hdr10plus"
-              locale-prefix="config"
-              v-model="config.hevc_hdr10plus"
-              default="false"
-    ></Checkbox>
-
-    <Checkbox v-if="platform === 'linux'"
-              class="mb-3"
-              id="hevc_dolby_vision"
-              locale-prefix="config"
-              v-model="config.hevc_dolby_vision"
-              default="false"
-    ></Checkbox>
-
-    <!-- AV1 Support -->
+    <!-- Quantization Parameter -->
     <div class="mb-3">
-      <label for="av1_mode" class="form-label">{{ $t('config.av1_mode') }}</label>
-      <select id="av1_mode" class="form-select" v-model="config.av1_mode">
-        <option value="0">{{ $t('config.av1_mode_0') }}</option>
-        <option value="1">{{ $t('config.av1_mode_1') }}</option>
-        <option value="2">{{ $t('config.av1_mode_2') }}</option>
-        <option value="3">{{ $t('config.av1_mode_3') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.av1_mode_desc') }}</div>
+      <label for="qp" class="form-label">{{ $t('config.qp') }}</label>
+      <input type="number" class="form-control" id="qp" placeholder="28" v-model="config.qp" />
+      <div class="form-text">{{ $t('config.qp_desc') }}</div>
     </div>
-
-    <!-- Experimental PyroWave codec -->
-    <Checkbox class="mb-3"
-              id="pyrowave"
-              locale-prefix="config"
-              v-model="config.pyrowave"
-              default="false"
-    ></Checkbox>
 
     <h2 class="config-heading">{{ $t('config.section_older') }}</h2>
 

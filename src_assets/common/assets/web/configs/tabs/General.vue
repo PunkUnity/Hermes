@@ -115,6 +115,21 @@ onMounted(() => {
               default="true"
     ></Checkbox>
 
+    <!-- Keeping Hermes running: opt-in, off by default -->
+    <section id="keep_hermes_running_section" v-if="platform === 'linux'">
+      <h2 class="config-heading">{{ $t('config.keep_running_title') }}</h2>
+      <Checkbox class="mb-2"
+                id="keep_running"
+                locale-prefix="config"
+                v-model="config.keep_running"
+                default="false"
+      ></Checkbox>
+      <div class="form-text">
+        {{ $t('config.keep_running_prelogin_hint') }}
+        <a :href="hermesDocs.prelogin" target="_blank" rel="noopener">{{ $t('config.keep_running_prelogin_link') }}</a>
+      </div>
+    </section>
+
     <h2 v-if="platform === 'linux'" class="config-heading">{{ $t('config.section_streaming') }}</h2>
 
     <!-- Inhibit screen locking while a client is connected -->
@@ -150,57 +165,6 @@ onMounted(() => {
         <template v-else>{{ $t('config.power_inhibitors_unsupported') }}</template>
       </div>
     </template>
-
-    <h2 class="config-heading">{{ $t('config.section_updates') }}</h2>
-
-    <!-- Opt in to rolling nightly update notifications -->
-    <Checkbox class="mb-3"
-              id="notify_pre_releases"
-              locale-prefix="config"
-              v-model="config.notify_pre_releases"
-              default="false"
-    ></Checkbox>
-
-    <!-- Maintainer announcements on the home page -->
-    <Checkbox class="mb-3"
-              id="announcements"
-              locale-prefix="config"
-              v-model="config.announcements"
-              default="true"
-    ></Checkbox>
-
-    <h2 class="config-heading">{{ $t('config.section_tray') }}</h2>
-
-    <!-- Enable system tray -->
-    <Checkbox class="mb-3"
-              id="system_tray"
-              locale-prefix="config"
-              v-model="config.system_tray"
-              default="true"
-    ></Checkbox>
-
-    <!-- Hide Tray Controls -->
-    <Checkbox class="mb-3"
-              id="hide_tray_controls"
-              locale-prefix="config"
-              v-model="config.hide_tray_controls"
-              default="false"
-    ></Checkbox>
-
-    <!-- Keeping Hermes running: opt-in, off by default -->
-    <section id="keep_hermes_running_section" v-if="platform === 'linux'">
-      <h2 class="config-heading">{{ $t('config.keep_running_title') }}</h2>
-      <Checkbox class="mb-2"
-                id="keep_running"
-                locale-prefix="config"
-                v-model="config.keep_running"
-                default="false"
-      ></Checkbox>
-      <div class="form-text">
-        {{ $t('config.keep_running_prelogin_hint') }}
-        <a :href="hermesDocs.prelogin" target="_blank" rel="noopener">{{ $t('config.keep_running_prelogin_link') }}</a>
-      </div>
-    </section>
 
     <h2 class="config-heading">{{ $t('config.section_commands') }}</h2>
 
@@ -278,6 +242,42 @@ onMounted(() => {
         &plus; {{ $t('config.add') }}
       </button>
     </div>
+
+    <h2 class="config-heading">{{ $t('config.section_updates') }}</h2>
+
+    <!-- Opt in to rolling nightly update notifications -->
+    <Checkbox class="mb-3"
+              id="notify_pre_releases"
+              locale-prefix="config"
+              v-model="config.notify_pre_releases"
+              default="false"
+    ></Checkbox>
+
+    <!-- Maintainer announcements on the home page -->
+    <Checkbox class="mb-3"
+              id="announcements"
+              locale-prefix="config"
+              v-model="config.announcements"
+              default="true"
+    ></Checkbox>
+
+    <h2 class="config-heading">{{ $t('config.section_tray') }}</h2>
+
+    <!-- Enable system tray -->
+    <Checkbox class="mb-3"
+              id="system_tray"
+              locale-prefix="config"
+              v-model="config.system_tray"
+              default="true"
+    ></Checkbox>
+
+    <!-- Hide Tray Controls -->
+    <Checkbox class="mb-3"
+              id="hide_tray_controls"
+              locale-prefix="config"
+              v-model="config.hide_tray_controls"
+              default="false"
+    ></Checkbox>
 
     <h2 class="config-heading">{{ $t('config.section_logs') }}</h2>
 

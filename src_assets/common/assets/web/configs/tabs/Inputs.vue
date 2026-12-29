@@ -198,6 +198,8 @@ const config = ref(props.config)
               default="true"
     ></Checkbox>
 
+    <ClipboardSupport v-if="platform === 'linux'"></ClipboardSupport>
+
     <h2 class="config-heading">{{ $t('config.section_input_only') }}</h2>
 
     <!-- Enable Input Only Mode -->
@@ -207,8 +209,6 @@ const config = ref(props.config)
               v-model="config.enable_input_only_mode"
               default="false"
     ></Checkbox>
-
-    <ClipboardSupport v-if="platform === 'linux'"></ClipboardSupport>
   </div>
 </template>
 

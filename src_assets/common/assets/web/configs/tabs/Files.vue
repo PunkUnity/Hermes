@@ -19,6 +19,13 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.file_apps_desc') }}</div>
     </div>
 
+    <!-- Log Path -->
+    <div class="mb-3">
+      <label for="log_path" class="form-label">{{ $t('config.log_path') }}</label>
+      <input type="text" class="form-control" id="log_path" placeholder="hermes.log" v-model="config.log_path" />
+      <div class="form-text">{{ $t('config.log_path_desc') }}</div>
+    </div>
+
     <!-- Credentials File -->
     <div class="mb-3">
       <label for="credentials_file" class="form-label">{{ $t('config.credentials_file') }}</label>
@@ -26,11 +33,12 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.credentials_file_desc') }}</div>
     </div>
 
-    <!-- Log Path -->
+    <!-- State File -->
     <div class="mb-3">
-      <label for="log_path" class="form-label">{{ $t('config.log_path') }}</label>
-      <input type="text" class="form-control" id="log_path" placeholder="hermes.log" v-model="config.log_path" />
-      <div class="form-text">{{ $t('config.log_path_desc') }}</div>
+      <label for="file_state" class="form-label">{{ $t('config.file_state') }}</label>
+      <input type="text" class="form-control" id="file_state" placeholder="hermes_state.json"
+             v-model="config.file_state" />
+      <div class="form-text">{{ $t('config.file_state_desc') }}</div>
     </div>
 
     <!-- Private Key -->
@@ -46,15 +54,6 @@ const config = ref(props.config)
       <input type="text" class="form-control" id="cert" placeholder="/dir/cert.pem" v-model="config.cert" />
       <div class="form-text">{{ $t('config.cert_desc') }}</div>
     </div>
-
-    <!-- State File -->
-    <div class="mb-3">
-      <label for="file_state" class="form-label">{{ $t('config.file_state') }}</label>
-      <input type="text" class="form-control" id="file_state" placeholder="hermes_state.json"
-             v-model="config.file_state" />
-      <div class="form-text">{{ $t('config.file_state_desc') }}</div>
-    </div>
-
   </div>
 </template>
 

@@ -317,74 +317,6 @@ const validateFallbackMode = (event: Event) => {
 
 <template>
   <div id="audio-video" class="config-page">
-    <h2 class="config-heading">{{ $t('config.section_sound') }}</h2>
-
-    <!-- Disable Audio -->
-    <Checkbox class="mb-3"
-              id="stream_audio"
-              locale-prefix="config"
-              v-model="config.stream_audio"
-              default="true"
-    ></Checkbox>
-
-    <!-- Audio Sink -->
-    <div class="mb-3">
-      <label for="audio_sink" class="form-label">{{ $t('config.audio_sink') }}</label>
-      <input type="text" class="form-control" id="audio_sink"
-             :placeholder="$tp('config.audio_sink_placeholder', 'alsa_output.pci-0000_09_00.3.analog-stereo')"
-             v-model="config.audio_sink" />
-      <div class="form-text pre-wrap">
-        {{ $tp('config.audio_sink_desc') }}<br>
-        <PlatformLayout :platform="platform">
-          <template #linux>
-            <pre>pacmd list-sinks | grep "name:"</pre>
-            <pre>pactl info | grep Source</pre>
-          </template>
-        </PlatformLayout>
-      </div>
-    </div>
-
-    <!-- Client microphone into the stream's applications -->
-    <Checkbox v-if="platform === 'linux'"
-              class="mb-3"
-              id="stream_mic"
-              locale-prefix="config"
-              v-model="config.stream_mic"
-              default="false"
-    ></Checkbox>
-
-    <h2 class="config-heading">{{ $t('config.section_picture') }}</h2>
-
-    <AdapterNameSelector
-        :platform="platform"
-        :config="config"
-    />
-
-    <DisplayOutputSelector
-      :platform="platform"
-      :config="config"
-    />
-
-    <!-- Display Modes -->
-    <DisplayModesSettings
-        :platform="platform"
-        :config="config"
-    />
-
-    <!-- Fallback Display Mode -->
-    <div class="mb-3">
-      <label for="fallback_mode" class="form-label">{{ $t('config.fallback_mode') }}</label>
-      <input
-        type="text"
-        class="form-control"
-        id="fallback_mode"
-        v-model="config.fallback_mode"
-        placeholder="1920x1080x60"
-        @input="validateFallbackMode"
-      />
-      <div class="form-text">{{ $t('config.fallback_mode_desc') }}</div>
-    </div>
-
     <h2 class="config-heading">{{ $t('config.section_virtual_display') }}</h2>
 
     <!-- Two users read the driver status as "ready" and expected a virtual display to
@@ -415,6 +347,14 @@ const validateFallbackMode = (event: Event) => {
         <div class="form-text">{{ $t('config.isolation_method_desc') }}</div>
       </div>
     </div>
+
+    <!-- Isolated Virtual Display -->
+    <Checkbox class="mb-3"
+              id="isolated_virtual_display_option"
+              locale-prefix="config"
+              v-model="config.isolated_virtual_display_option"
+              default="false"
+    ></Checkbox>
 
     <Checkbox :class="plasmaGpuPairingJustEnabled || plasmaGpuPairingState ? 'mb-1' : 'mb-3'"
               id="hermes_kms_plasma_gpu_pairing"
@@ -457,14 +397,6 @@ const validateFallbackMode = (event: Event) => {
          v-if="platform === 'linux' && sharedMultiOutputBackendSelected && hermesKmsSharedMultiOutputEnabled">
       {{ $t('config.hermes_kms_multi_output_warning') }}
     </div>
-
-    <!-- Isolated Virtual Display -->
-    <Checkbox class="mb-3"
-              id="isolated_virtual_display_option"
-              locale-prefix="config"
-              v-model="config.isolated_virtual_display_option"
-              default="false"
-    ></Checkbox>
 
     <section class="border-top pt-3 mt-4" v-if="platform === 'linux' && config.virtual_display_backend === 'evdi'">
       <div class="d-flex align-items-center justify-content-between mb-3">
@@ -651,7 +583,73 @@ const validateFallbackMode = (event: Event) => {
       </ul>
     </section>
 
+    <h2 class="config-heading">{{ $t('config.section_picture') }}</h2>
 
+    <!-- Display Modes -->
+    <DisplayModesSettings
+        :platform="platform"
+        :config="config"
+    />
+
+    <!-- Fallback Display Mode -->
+    <div class="mb-3">
+      <label for="fallback_mode" class="form-label">{{ $t('config.fallback_mode') }}</label>
+      <input
+        type="text"
+        class="form-control"
+        id="fallback_mode"
+        v-model="config.fallback_mode"
+        placeholder="1920x1080x60"
+        @input="validateFallbackMode"
+      />
+      <div class="form-text">{{ $t('config.fallback_mode_desc') }}</div>
+    </div>
+
+    <DisplayOutputSelector
+      :platform="platform"
+      :config="config"
+    />
+
+    <AdapterNameSelector
+        :platform="platform"
+        :config="config"
+    />
+
+    <h2 class="config-heading">{{ $t('config.section_sound') }}</h2>
+
+    <!-- Disable Audio -->
+    <Checkbox class="mb-3"
+              id="stream_audio"
+              locale-prefix="config"
+              v-model="config.stream_audio"
+              default="true"
+    ></Checkbox>
+
+    <!-- Client microphone into the stream's applications -->
+    <Checkbox v-if="platform === 'linux'"
+              class="mb-3"
+              id="stream_mic"
+              locale-prefix="config"
+              v-model="config.stream_mic"
+              default="false"
+    ></Checkbox>
+
+    <!-- Audio Sink -->
+    <div class="mb-3">
+      <label for="audio_sink" class="form-label">{{ $t('config.audio_sink') }}</label>
+      <input type="text" class="form-control" id="audio_sink"
+             :placeholder="$tp('config.audio_sink_placeholder', 'alsa_output.pci-0000_09_00.3.analog-stereo')"
+             v-model="config.audio_sink" />
+      <div class="form-text pre-wrap">
+        {{ $tp('config.audio_sink_desc') }}<br>
+        <PlatformLayout :platform="platform">
+          <template #linux>
+            <pre>pacmd list-sinks | grep "name:"</pre>
+            <pre>pactl info | grep Source</pre>
+          </template>
+        </PlatformLayout>
+      </div>
+    </div>
   </div>
 </template>
 

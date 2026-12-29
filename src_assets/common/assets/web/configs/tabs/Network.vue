@@ -20,17 +20,49 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
   <div id="network" class="config-page">
     <InternetAccess :config="config"></InternetAccess>
 
-    <h2 class="config-heading">{{ $t('config.section_ports') }}</h2>
+    <h2 class="config-heading">{{ $t('config.section_access') }}</h2>
 
-    <!-- Address family -->
+    <!-- Origin Web UI Allowed -->
     <div class="mb-3">
-      <label for="address_family" class="form-label">{{ $t('config.address_family') }}</label>
-      <select id="address_family" class="form-select" v-model="config.address_family">
-        <option value="ipv4">{{ $t('config.address_family_ipv4') }}</option>
-        <option value="both">{{ $t('config.address_family_both') }}</option>
+      <label for="origin_web_ui_allowed" class="form-label">{{ $t('config.origin_web_ui_allowed') }}</label>
+      <select id="origin_web_ui_allowed" class="form-select" v-model="config.origin_web_ui_allowed">
+        <option value="pc">{{ $t('config.origin_web_ui_allowed_pc') }}</option>
+        <option value="lan">{{ $t('config.origin_web_ui_allowed_lan') }}</option>
+        <option value="wan">{{ $t('config.origin_web_ui_allowed_wan') }}</option>
       </select>
-      <div class="form-text">{{ $t('config.address_family_desc') }}</div>
+      <div class="form-text">{{ $t('config.origin_web_ui_allowed_desc') }}</div>
+      <!-- add warning about exposing web ui to the internet -->
+      <div class="alert alert-warning mt-2 mb-0" v-if="config.origin_web_ui_allowed === 'wan'">
+        <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.port_warning') }}
+      </div>
     </div>
+
+    <!-- LAN Encryption Mode -->
+    <div class="mb-3">
+      <label for="lan_encryption_mode" class="form-label">{{ $t('config.lan_encryption_mode') }}</label>
+      <select id="lan_encryption_mode" class="form-select" v-model="config.lan_encryption_mode">
+        <option value="0">{{ $t('config.lan_encryption_mode_0') }}</option>
+        <option value="1">{{ $t('config.lan_encryption_mode_1') }}</option>
+        <option value="2">{{ $t('config.lan_encryption_mode_2') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.lan_encryption_mode_desc') }}</div>
+    </div>
+
+    <!-- WAN Encryption Mode -->
+    <div class="mb-3">
+      <label for="wan_encryption_mode" class="form-label">{{ $t('config.wan_encryption_mode') }}</label>
+      <select id="wan_encryption_mode" class="form-select" v-model="config.wan_encryption_mode">
+        <option value="0">{{ $t('config.wan_encryption_mode_0') }}</option>
+        <option value="1">{{ $t('config.wan_encryption_mode_1') }}</option>
+        <option value="2">{{ $t('config.wan_encryption_mode_2') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.wan_encryption_mode_desc') }}</div>
+      <div class="alert alert-warning mt-2 mb-0" v-if="String(config.wan_encryption_mode) === '0'">
+        <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.wan_encryption_mode_warning') }}
+      </div>
+    </div>
+
+    <h2 class="config-heading">{{ $t('config.section_ports') }}</h2>
 
     <!-- Port family -->
     <div class="mb-3">
@@ -95,53 +127,21 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
       <div class="form-text">{{ $t('config.port_forward_note') }}</div>
     </div>
 
+    <!-- Address family -->
+    <div class="mb-3">
+      <label for="address_family" class="form-label">{{ $t('config.address_family') }}</label>
+      <select id="address_family" class="form-select" v-model="config.address_family">
+        <option value="ipv4">{{ $t('config.address_family_ipv4') }}</option>
+        <option value="both">{{ $t('config.address_family_both') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.address_family_desc') }}</div>
+    </div>
+
     <!-- Ping Timeout -->
     <div class="mb-3">
       <label for="ping_timeout" class="form-label">{{ $t('config.ping_timeout') }}</label>
       <input type="text" class="form-control" id="ping_timeout" placeholder="10000" v-model="config.ping_timeout" />
       <div class="form-text">{{ $t('config.ping_timeout_desc') }}</div>
-    </div>
-
-    <h2 class="config-heading">{{ $t('config.section_access') }}</h2>
-
-    <!-- Origin Web UI Allowed -->
-    <div class="mb-3">
-      <label for="origin_web_ui_allowed" class="form-label">{{ $t('config.origin_web_ui_allowed') }}</label>
-      <select id="origin_web_ui_allowed" class="form-select" v-model="config.origin_web_ui_allowed">
-        <option value="pc">{{ $t('config.origin_web_ui_allowed_pc') }}</option>
-        <option value="lan">{{ $t('config.origin_web_ui_allowed_lan') }}</option>
-        <option value="wan">{{ $t('config.origin_web_ui_allowed_wan') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.origin_web_ui_allowed_desc') }}</div>
-      <!-- add warning about exposing web ui to the internet -->
-      <div class="alert alert-warning mt-2 mb-0" v-if="config.origin_web_ui_allowed === 'wan'">
-        <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.port_warning') }}
-      </div>
-    </div>
-
-    <!-- LAN Encryption Mode -->
-    <div class="mb-3">
-      <label for="lan_encryption_mode" class="form-label">{{ $t('config.lan_encryption_mode') }}</label>
-      <select id="lan_encryption_mode" class="form-select" v-model="config.lan_encryption_mode">
-        <option value="0">{{ $t('config.lan_encryption_mode_0') }}</option>
-        <option value="1">{{ $t('config.lan_encryption_mode_1') }}</option>
-        <option value="2">{{ $t('config.lan_encryption_mode_2') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.lan_encryption_mode_desc') }}</div>
-    </div>
-
-    <!-- WAN Encryption Mode -->
-    <div class="mb-3">
-      <label for="wan_encryption_mode" class="form-label">{{ $t('config.wan_encryption_mode') }}</label>
-      <select id="wan_encryption_mode" class="form-select" v-model="config.wan_encryption_mode">
-        <option value="0">{{ $t('config.wan_encryption_mode_0') }}</option>
-        <option value="1">{{ $t('config.wan_encryption_mode_1') }}</option>
-        <option value="2">{{ $t('config.wan_encryption_mode_2') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.wan_encryption_mode_desc') }}</div>
-      <div class="alert alert-warning mt-2 mb-0" v-if="String(config.wan_encryption_mode) === '0'">
-        <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.wan_encryption_mode_warning') }}
-      </div>
     </div>
 
     <!-- Experimental, and of no use to most people: closed until something is set. -->
