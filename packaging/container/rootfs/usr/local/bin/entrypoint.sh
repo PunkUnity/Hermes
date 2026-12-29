@@ -89,6 +89,13 @@ reconcile_file_capabilities
 start_dbus() {
     dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null || true
     mkdir -p /run/dbus
+    # A restarted container still has the socket and the pid file of the bus that
+    # was killed with it, and dbus-daemon does not start beside that pid file.
+    # Only a refused connection means that: a bus passed in from the host may
+    # answer with an error and has to stay.
+    if [[ "$(LC_ALL=C dbus-send --system --dest=org.freedesktop.DBus / org.freedesktop.DBus.Peer.Ping 2>&1)" == *"Connection refused"* ]]; then
+        rm -f /run/dbus/system_bus_socket /run/dbus/pid || true
+    fi
     if [ ! -S /run/dbus/system_bus_socket ]; then
         dbus-daemon --system --fork 2>/dev/null \
             && log "dbus system bus started" \
@@ -98,6 +105,8 @@ start_dbus() {
 
 # --- mDNS discovery (Moonlight auto-discovery) ------------------------------
 start_avahi() {
+    # Left over from before a restart, its pid can belong to another process now.
+    pgrep -x avahi-daemon >/dev/null 2>&1 || rm -f /run/avahi-daemon/pid || true
     avahi-daemon --no-chroot -D 2>/dev/null \
         && log "avahi-daemon started" \
         || warn "avahi-daemon failed to start (discovery via manual IP still works)"
@@ -239,8 +248,23 @@ start_udev() {
 # DRM session never becomes active in a container with no foreground VT), so we
 # watch the process while polling — no point waiting once it has exited.
 launch_sway() {
-    sway -c "${SWAY_CONFIG}" > /var/log/sway.log 2>&1 &
-    local pid=$! sock="" _
+    local pid sock="" lock _
+    # A restarted container still has the Wayland socket of the sway that was
+    # killed with it, which would pass for the new one below. A compositor that
+    # runs holds the lock of its socket.
+    for lock in "${XDG_RUNTIME_DIR}"/wayland-*.lock; do
+        [ -e "${lock}" ] || continue
+        flock -n "${lock}" rm -f "${lock%.lock}" || true
+    done
+    # The same goes for XWayland's display :0. Its lock names a pid, which can
+    # belong to another process by now, and then sway would take :1.
+    if [ -e /tmp/.X0-lock ] && [ -z "${DISPLAY:-}" ] && ! pgrep -x 'sway|Xwayland' >/dev/null 2>&1; then
+        rm -f /tmp/.X0-lock /tmp/.X11-unix/X0 || true
+    fi
+    # The IPC socket is named after sway's pid, which can be the same again.
+    ( rm -f "${XDG_RUNTIME_DIR}"/sway-ipc.*."${BASHPID}".sock
+      exec sway -c "${SWAY_CONFIG}" ) > /var/log/sway.log 2>&1 &
+    pid=$!
     for _ in $(seq 1 60); do
         kill -0 "${pid}" 2>/dev/null || break
         sock="$(find "${XDG_RUNTIME_DIR}" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' 2>/dev/null | head -n1 || true)"
@@ -254,7 +278,7 @@ launch_sway() {
         # its own children, so publish it here (it appears alongside the Wayland
         # socket) — without it swaymsg cannot query/set outputs.
         for _ in $(seq 1 20); do
-            SWAYSOCK="$(find "${XDG_RUNTIME_DIR}" -maxdepth 1 -name 'sway-ipc.*.sock' 2>/dev/null | head -n1 || true)"
+            SWAYSOCK="$(find "${XDG_RUNTIME_DIR}" -maxdepth 1 -name "sway-ipc.*.${pid}.sock" 2>/dev/null | head -n1 || true)"
             [ -n "${SWAYSOCK}" ] && break
             sleep 0.1
         done
@@ -609,6 +633,13 @@ prepare_steam() {
     log "Steam Big Picture ready as a per-session app (launches at the client's resolution when streamed)"
 }
 
+append_conf_key() {
+    # A file edited by hand can end without a line break.
+    [ -z "$(tail -c1 "${HERMES_CONFIG}" 2>/dev/null)" ] || echo >> "${HERMES_CONFIG}"
+    printf '%s = %s\n' "$1" "$2" >> "${HERMES_CONFIG}"
+    log "config: added $1 = $2"
+}
+
 # --- seed the required config keys ------------------------------------------
 # Hermes rewrites this file itself whenever you change settings in the web UI,
 # so merge idempotently: add each required key only when it is absent, and never
@@ -617,8 +648,7 @@ prepare_steam() {
 ensure_conf_key() {
     local key="$1" val="$2"
     if ! grep -Eq "^[[:space:]]*${key}[[:space:]]*=" "${HERMES_CONFIG}" 2>/dev/null; then
-        printf '%s = %s\n' "${key}" "${val}" >> "${HERMES_CONFIG}"
-        log "config: added ${key} = ${val}"
+        append_conf_key "${key}" "${val}"
     fi
 }
 
@@ -628,8 +658,7 @@ set_conf_key() {
         sed -i -E "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*.*/${key} = ${val}/" "${HERMES_CONFIG}"
         log "config: updated ${key} = ${val}"
     else
-        printf '%s = %s\n' "${key}" "${val}" >> "${HERMES_CONFIG}"
-        log "config: added ${key} = ${val}"
+        append_conf_key "${key}" "${val}"
     fi
 }
 
@@ -704,42 +733,44 @@ sanitize_apps() {
     [ -f "${APPS_JSON}" ] || return 0
     grep -Eq 'xrandr|steam://|hermes-gamescope-launch|Low Res Desktop' "${APPS_JSON}" 2>/dev/null || return 0
     command -v jq >/dev/null 2>&1 || { warn "jq missing; leaving apps.json unchanged"; return 0; }
-    local tmp; tmp="$(mktemp)"
-    # Step 1: Remove apps with hermes-gamescope-launch command or "Low Res Desktop" name
-    # Step 2: Clean prep-cmd (remove xrandr commands, clean up empty entries)
-    # Step 3: Clean detached (remove steam:// commands)
-    if jq '
-          # Remove xrandr from prep-cmd.do, remove xrandr/steam:// from prep-cmd.undo
-          def clean_prep_cmd:
-            if has("prep-cmd") then
-              .["prep-cmd"] = [
-                .["prep-cmd"][] |
-                (.do //= "") | (.undo //= "") |
-                select(.do | test("xrandr") | not) |
-                if (.undo | test("xrandr|steam://")) then .undo = "" else . end
-              ] | [.[] | select(.do != "" or .undo != "")] |
-              if length == 0 then empty else . end;
-            else . end;
+    local tmp backup="${APPS_JSON}.before-cleanup"; tmp="$(mktemp)"
+    # Only the exact commands of the old list go. Anything else is the user's own,
+    # also another xrandr or steam:// command.
+    if ! jq '
+          def own_commands:
+            [.cmd, .["prep-cmd"], .detached, .["menu-cmd"], .["state-cmd"]] |
+            any(. != null and . != "" and . != []);
 
-          # Remove steam:// from detached commands
-          def clean_detached:
-            if has("detached") then
-              .detached = [.detached[] | select(test("steam://") | not)] |
-              if length == 0 then empty else . end;
-            else . end;
+          def without_shipped_commands:
+            if (.["prep-cmd"] // []) != [] then
+              .["prep-cmd"] |= map(select(
+                [.do // "", .undo // ""] |
+                . != ["xrandr --output HDMI-1 --mode 1920x1080", "xrandr --output HDMI-1 --mode 1920x1200"] and
+                . != ["", "setsid steam steam://close/bigpicture"]
+              )) |
+              if .["prep-cmd"] == [] then del(.["prep-cmd"]) else . end
+            else . end |
+            if (.detached // []) != [] then
+              .detached -= ["setsid steam steam://open/bigpicture"] |
+              if .detached == [] then del(.detached) else . end
+            else . end |
+            if .cmd == "hermes-gamescope-launch" then del(.cmd) else . end;
 
-          .apps |= [
-            .[] |
-            select((.cmd // "") != "hermes-gamescope-launch") |
-            select(.name != "Low Res Desktop") |
-            clean_prep_cmd |
-            clean_detached
-          ]
-        ' "${APPS_JSON}" > "${tmp}" 2>/dev/null && [ -s "${tmp}" ]; then
-        cat "${tmp}" > "${APPS_JSON}"   # keep the mounted file's inode/ownership
-        log "sanitized apps.json (removed Low Res Desktop / xrandr / root steam:// / gamescope-launch)"
-    else
+          .apps |= map(
+            . as $app | without_shipped_commands |
+            select(. == $app or own_commands or
+              (.name != "Low Res Desktop" and $app.cmd != "hermes-gamescope-launch"))
+          )
+        ' "${APPS_JSON}" > "${tmp}" || ! [ -s "${tmp}" ]; then
         warn "could not sanitize apps.json (left unchanged)"
+    elif jq -e --slurpfile old "${APPS_JSON}" '. == $old[0]' "${tmp}" >/dev/null; then
+        : # nothing of the old list in it
+    elif ! [ -e "${backup}" ] && ! cp -p -- "${APPS_JSON}" "${backup}"; then
+        rm -f "${backup}"
+        warn "could not back up apps.json (left unchanged)"
+    else
+        cat "${tmp}" > "${APPS_JSON}"   # keep the mounted file's inode/ownership
+        log "sanitized apps.json (removed the old Low Res Desktop, root Steam and gamescope-launch entries; the first original is in ${backup})"
     fi
     rm -f "${tmp}"
 }

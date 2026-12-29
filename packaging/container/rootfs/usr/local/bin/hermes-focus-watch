@@ -16,7 +16,7 @@ get_virtual1_focused() {
 process_event() {
     local focused
     focused="$(get_virtual1_focused)"
-    [ "${focused}" = "true" ] && return 0
+    [ "${focused}" = "false" ] || return 0
     swaymsg 'workspace 1' >/dev/null 2>&1 || true
 }
 

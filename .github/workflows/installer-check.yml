@@ -6,6 +6,9 @@ on:
       - 'scripts/install.sh'
       - 'hermes.install'
       - 'scripts/tests/installer-*.sh'
+      - 'scripts/tests/container-scripts.sh'
+      - 'packaging/container/rootfs/usr/local/bin/**'
+      - 'src_assets/linux/assets/apps.json'
       - 'README.md'
       - '.github/workflows/installer-check.yml'
   pull_request:
@@ -13,6 +16,9 @@ on:
       - 'scripts/install.sh'
       - 'hermes.install'
       - 'scripts/tests/installer-*.sh'
+      - 'scripts/tests/container-scripts.sh'
+      - 'packaging/container/rootfs/usr/local/bin/**'
+      - 'src_assets/linux/assets/apps.json'
       - 'README.md'
       - '.github/workflows/installer-check.yml'
   workflow_dispatch:
@@ -44,11 +50,14 @@ jobs:
       - name: Offline installer helper tests
         shell: bash
         run: bash scripts/tests/installer-offline.sh
+      - name: Container script tests
+        shell: bash
+        run: bash scripts/tests/container-scripts.sh
       - name: ShellCheck errors
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck --severity=error scripts/install.sh scripts/tests/installer-offline.sh scripts/tests/installer-dry-run.sh
+          shellcheck --severity=error scripts/install.sh scripts/tests/installer-offline.sh scripts/tests/installer-dry-run.sh scripts/tests/container-scripts.sh
 
   # Resolves every supported distribution's packages from the real releases
   # (Hermes stable and nightly, the latest Hermes-KMS) through a full --dry-run.
