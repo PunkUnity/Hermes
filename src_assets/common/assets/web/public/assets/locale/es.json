@@ -425,10 +425,7 @@
   },
   "pin": {
     "device_name": "Nombre del dispositivo",
-    "pair_failure": "Falló el emparejamiento: Compruebe si el PIN está escrito correctamente",
     "pair_success": "¡Éxito! Por favor revise Hestia para continuar",
-    "pin_pairing": "Emparejamiento de PIN",
-    "send": "Enviar",
     "warning_msg": "Asegúrate de tener acceso al cliente con el que estás emparejando. Este software puede dar control total a tu computadora, ¡así que ten cuidado!"
   },
   "resource_card": {

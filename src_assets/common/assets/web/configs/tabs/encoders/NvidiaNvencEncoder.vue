@@ -81,16 +81,6 @@ const config = ref(props.config)
                       v-model="config.nvenc_h264_cavlc"
                       default="false"
             ></Checkbox>
-
-            <!-- NVENC Intra Refresh -->
-            <div>
-              <label for="nvenc_h264_cavlc" class="form-label">{{ $t('config.nvenc_intra_refresh') }}</label>
-              <select id="nvenc_h264_cavlc" class="form-select" v-model="config.nvenc_intra_refresh">
-                <option value="disabled">{{ $t('_common.auto') }}</option>
-                <option value="enabled">{{ $t('_common.enabled') }}</option>
-              </select>
-              <div class="form-text">{{ $t('config.nvenc_intra_refresh_desc') }}</div>
-            </div>
           </div>
         </div>
       </div>

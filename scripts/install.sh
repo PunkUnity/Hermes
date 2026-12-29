@@ -2506,6 +2506,16 @@ post_install_checks() {
   fi
 }
 
+# The name of the firewall that is on, empty when none is known to be. Asking
+# ufw itself needs root, its own configuration file does not.
+active_firewall() {
+  if grep -qs '^ENABLED=yes' "${UFW_CONF:-/etc/ufw/ufw.conf}"; then
+    printf 'ufw'
+  elif command -v systemctl >/dev/null && systemctl is-active --quiet firewalld 2>/dev/null; then
+    printf 'firewalld'
+  fi
+}
+
 summary() {
   step "Done"
   if [ "$DRY_RUN" = 1 ]; then
@@ -2523,6 +2533,12 @@ summary() {
     info "Web UI: https://localhost:47990"
   else
     info "Web UI: https://localhost:47990 (create a username and password on first visit)."
+    local firewall
+    firewall=$(active_firewall)
+    if [ -n "$firewall" ]; then
+      info "Firewall: ${firewall} is on. If a device can't find or reach this PC, open the ports:"
+      info "https://github.com/${HERMES_REPO}/blob/main/docs/getting_started.md#firewall"
+    fi
   fi
   [ "$kms_ready" = 1 ] && info "Hermes-KMS: DKMS installed for this kernel."
   [ "$did_kwin_virtual" = 1 ] && info "KWin virtual desktop: enabled (needs KDE Plasma 6 Wayland)."

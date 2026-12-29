@@ -225,8 +225,7 @@ export default defineComponent({
             "nvenc_twopass": "quarter_res",
             "nvenc_spatial_aq": "disabled",
             "nvenc_vbv_increase": 0,
-            "nvenc_h264_cavlc": "disabled",
-            "nvenc_intra_refresh": "disabled"
+            "nvenc_h264_cavlc": "disabled"
           },
         },
         {

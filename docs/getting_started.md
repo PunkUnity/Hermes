@@ -655,8 +655,42 @@ by default. You may replace *localhost* with your internal ip address.
 
    - Login to the web ui
    - Go to "Device Management" in the Navbar
-   - Type in your PIN and press Enter, you should get a Success Message
+   - Your device appears there. Type in the PIN and select **Pair**
    - In your client, select an application from the list
+
+If the client doesn't find the PC, or the connection times out, look at the firewall next.
+
+### Firewall
+Hermes doesn't change the firewall. If this PC runs one, the ports have to be open for your home network. With the
+default [port](configuration.md#port) they are:
+
+| Ports | Protocol | Used for |
+|---|---|---|
+| 47984, 47989, 48010 | TCP | Pairing, app list and starting a stream |
+| 47998 to 48002 | UDP | Video, control, sound, microphone and Hestia's bandwidth test |
+| 5353 | UDP | Finding the PC by itself |
+| 47990 | TCP | Hestia's own functions, such as preparing the session, the clipboard and the bandwidth test. Also the Web UI. Moonlight doesn't need it |
+
+With **ufw**, replace `192.168.1.0/24` with your own home network:
+
+```bash
+sudo ufw allow from 192.168.1.0/24 to any port 47984,47989,47990,48010 proto tcp
+sudo ufw allow from 192.168.1.0/24 to any port 47998:48002,5353 proto udp
+```
+
+These two rules cover IPv4. If your devices connect over IPv6, add the same rules for your home's IPv6 network.
+
+With **firewalld**, this opens the ports in the default zone:
+
+```bash
+sudo firewall-cmd --permanent --add-port={47984,47989,47990,48010}/tcp --add-port=47998-48002/udp --add-service=mdns
+sudo firewall-cmd --reload
+```
+
+Who may open the Web UI is still decided by [origin_web_ui_allowed](configuration.md#origin_web_ui_allowed).
+
+This is the PC's own firewall. You don't need to open anything on the router to stream at home. For streaming from
+elsewhere, see [Streaming from outside your home](configuration.md#streaming-from-outside-your-home).
 
 ### Arguments
 To get a list of available arguments, run the following command.

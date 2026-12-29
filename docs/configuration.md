@@ -3514,35 +3514,6 @@ NVENC [encoder](#encoder).
   </tbody>
 </table>
 
-### nvenc_intra_refresh
-
-<table>
-  <tbody>
-    <tr>
-        <td>Description</td>
-        <td colSpan={2}>
-
-Enable NVENC intra-refresh, spreading intra-coded data across frames to smooth bitrate spikes instead of sending full keyframes.
-
-:::note
-
-Only applies to the NVIDIA NVENC [encoder](#encoder).
-
-:::
-
-    </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colSpan={2}>`disabled`</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colSpan={2}>`nvenc_intra_refresh = enabled`</td>
-    </tr>
-  </tbody>
-</table>
-
 ## VA-API Encoder
 
 ### vaapi_strict_rc_buffer

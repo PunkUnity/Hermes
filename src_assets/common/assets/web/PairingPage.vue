@@ -170,7 +170,7 @@ const permissionMapping = {
 type Permission = keyof typeof permissionMapping;
 
 const permissionGroups = [
-  { name: 'Action', permissions: [
+  { name: 'Action', label: 'pin.group_apps', permissions: [
     {
       name: 'list',
       suppressed_by: ['view', 'launch']
@@ -182,7 +182,7 @@ const permissionGroups = [
       suppressed_by: []
     }
   ] },
-  { name: 'Operation', permissions: [
+  { name: 'Operation', label: 'pin.group_pc', permissions: [
     {
       name: 'clipboard_set',
       suppressed_by: []
@@ -196,7 +196,7 @@ const permissionGroups = [
       suppressed_by: []
     }
   ] },
-  { name: 'Input', permissions: [
+  { name: 'Input', label: 'pin.group_input', permissions: [
     {
       name: 'input_controller',
       suppressed_by: []
@@ -214,7 +214,7 @@ const permissionGroups = [
       suppressed_by: []
     }
   ] },
-] satisfies { name: string; permissions: { name: Permission; suppressed_by: Permission[] }[] }[];
+] satisfies { name: string; label: string; permissions: { name: Permission; suppressed_by: Permission[] }[] }[];
 
 let currentEditingClient: Client | null = null;
 
@@ -232,13 +232,16 @@ interface PendingPair {
 }
 
 let pendingPairsTimer: number | undefined;
+// The request that got its PIN: a poll sent before that still lists it.
+let answeredPairId = '';
 
 const data = () => {
   return {
     hermesDocs,
     platform: '',
     editingHost: false,
-    currentTab: location.hash || '#OTP',
+    // Most devices show a PIN; #OTP opens the one-time code instead.
+    currentTab: location.hash === '#OTP' ? '#OTP' : '#PIN',
     pin: '',
     pinName: '',
     pendingPairs: [] as PendingPair[],
@@ -247,6 +250,9 @@ const data = () => {
     // taking its place may be anyone's on the network, so it is never chosen
     // for the user.
     pendingPairAutoPick: true,
+    // The page chose the request, not the user.
+    pendingPairPicked: false,
+    pairSending: false,
     pairStatus: null as 'pending' | 'failure' | null,
     otp: '',
     passphrase: '',
@@ -286,6 +292,14 @@ export default defineComponent({
     },
     canSaveHost() {
       return !!(this.hostAddr && this.hostPort);
+    },
+    pairHeading() {
+      if (this.pendingPairs.length === 0) {
+        return this.$t('pin.pair_title');
+      }
+      return this.pendingPairs.length === 1
+        ? this.$t('pin.pair_request', { name: this.pendingPairs[0].name || this.$t('pin.unpair_single_unknown') })
+        : this.$t('pin.pending_choose');
     }
   },
   created() {
@@ -310,7 +324,7 @@ export default defineComponent({
     switchTab(currentTab: string) {
       location.hash = currentTab;
       const clients = this.clients;
-      Object.assign(this, data(), { clients });
+      Object.assign(this, data(), { pairSending: this.pairSending, clients });
       hostInfoCache = null;
       clearTimeout(resetOTPTimeout);
     },
@@ -332,32 +346,50 @@ export default defineComponent({
           return;
         }
         const result: { requests?: PendingPair[] } = await response.json();
-        requests = result.requests ?? [];
+        requests = (result.requests ?? []).filter(request => request.id !== answeredPairId);
       } catch {
         // A failed poll is not the request going away; the next one decides.
         return;
       }
+      const known = this.pendingPairs.map(request => request.id);
+      const arrived = requests.some(request => !known.includes(request.id));
       this.pendingPairs = requests;
+      if (arrived) {
+        // The last result belongs to another device.
+        this.pairStatus = null;
+        // The page chose the only request there was; now the user has to.
+        if (this.pendingPairPicked && requests.length > 1) {
+          this.pendingPairId = '';
+          this.pendingPairAutoPick = false;
+        }
+      }
       if (!requests.some(request => request.id === this.pendingPairId)) {
         if (this.pendingPairId) {
           this.pendingPairAutoPick = false;
         }
         // Choose for the user only when there is nothing to choose between.
         this.pendingPairId = this.pendingPairAutoPick && requests.length === 1 ? requests[0].id : '';
+        this.pendingPairPicked = this.pendingPairId !== '';
       }
     },
     async registerDevice(): Promise<void> {
+      if (this.pairSending) {
+        return;
+      }
       this.pairStatus = null;
-      if (!this.pendingPairId) {
+      // The choice may change while this is on its way.
+      const requestId = this.pendingPairId;
+      if (!requestId) {
         this.pairStatus = 'failure';
         return;
       }
+      this.pairSending = true;
       try {
         const response = await fetch("./api/pin", {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           method: 'POST',
-          body: JSON.stringify({ pin: this.pin, name: this.pinName, request_id: this.pendingPairId }),
+          body: JSON.stringify({ pin: this.pin, name: this.pinName, request_id: requestId }),
         });
         const result: { status?: boolean } = await response.json();
         if (result.status !== true) {
@@ -369,12 +401,18 @@ export default defineComponent({
         this.pairStatus = 'pending';
         this.pin = '';
         this.pinName = '';
+        answeredPairId = requestId;
+        this.pendingPairs = this.pendingPairs.filter(request => request.id !== requestId);
         // That request is done; the next device to pair may be chosen for the user again.
-        this.pendingPairId = '';
+        if (this.pendingPairId === requestId) {
+          this.pendingPairId = '';
+        }
         this.pendingPairAutoPick = true;
         window.setTimeout(() => this.refreshClients(), 1000);
       } catch {
         this.pairStatus = 'failure';
+      } finally {
+        this.pairSending = false;
       }
     },
     requestOTP() {
@@ -423,6 +461,7 @@ export default defineComponent({
           resetOTPTimeout = window.setTimeout(() => {
             const clients = this.clients;
             Object.assign(this, data(), {
+              pairSending: this.pairSending,
               clients,
               otp: this.$t('pin.otp_expired'),
               otpMessage: this.$t('pin.otp_expired_msg')
@@ -545,13 +584,6 @@ export default defineComponent({
           this.refreshClients();
         }, 1000);
       });
-    },
-    permToStr(perm: number) {
-      const permSegments = [];
-      permSegments.push((perm >> 24) & 0xFF);
-      permSegments.push((perm >> 16) & 0xFF);
-      permSegments.push((perm >> 8) & 0xFF);
-      return permSegments.map(seg => seg.toString(16).toUpperCase().padStart(2, '0')).join(' ');
     },
     checkPermission(perm: number, permission: Permission) {
       return (perm & permissionMapping[permission]) !== 0;
@@ -752,101 +784,95 @@ export default defineComponent({
   <Navbar></Navbar>
   <main id="content" class="container workspace-page">
     <header class="workspace-heading">
-      <h1>{{ $t('pin.pair_devices') }}</h1>
+      <h1>{{ $t('pin.device_management') }}</h1>
     </header>
-    <div class="pairing-setup">
-      <div class="portal-panel pairing-method">
-        <ul class="nav nav-pills pin-tab-bar">
-          <li class="nav-item">
-            <a class="nav-link" :class="{active: currentTab !== '#PIN'}" :aria-current="currentTab !== '#PIN' ? 'true' : undefined" href="#OTP" @click.prevent="switchTab('OTP')">{{ $t('pin.otp_pairing') }}</a>
-          </li>
-          <li class="nav-item">
-            <a class="nav-link" :class="{active: currentTab === '#PIN'}" :aria-current="currentTab === '#PIN' ? 'true' : undefined" href="#PIN" @click.prevent="switchTab('PIN')">{{ $t('pin.pin_pairing') }}</a>
-          </li>
-        </ul>
-        <form v-if="currentTab === '#PIN'" class="pairing-form" id="form" @submit.prevent="registerDevice">
-          <div class="pairing-fields">
-            <div v-if="pendingPairs.length === 0" class="text-secondary" role="status">{{ $t('pin.pending_none') }}</div>
-            <fieldset v-else>
-              <legend class="fs-6">{{ $t('pin.pending_choose') }}</legend>
-              <div v-for="request in pendingPairs" :key="request.id" class="form-check">
-                <input class="form-check-input" type="radio" name="pending-pair" :id="`pending-${request.id}`" :value="request.id" v-model="pendingPairId" />
-                <label class="form-check-label" :for="`pending-${request.id}`">{{ request.name || $t('pin.unpair_single_unknown') }} <span class="text-secondary">({{ request.address }})</span></label>
-              </div>
-              <div v-if="!pendingPairAutoPick && !pendingPairId" class="form-text text-warning" role="status">{{ $t('pin.pending_replaced') }}</div>
-            </fieldset>
-            <div>
-              <label for="pin-input" class="form-label">{{ $t('navbar.pin') }}</label>
-              <input type="text" pattern="\d*" inputmode="numeric" autocomplete="one-time-code"
+    <section class="portal-panel pairing-panel" aria-labelledby="pair-heading">
+      <p class="visually-hidden" role="status">{{ currentTab !== '#OTP' ? pairHeading : '' }}</p>
+      <form v-if="currentTab !== '#OTP'" id="form" class="pairing-form" @submit.prevent="registerDevice">
+        <template v-if="pendingPairs.length === 0">
+          <h2 id="pair-heading" class="portal-heading">{{ pairHeading }}</h2>
+          <p class="mb-0">{{ $t('pin.pair_how') }}</p>
+          <p class="pairing-waiting mb-0"><span class="spinner-border spinner-border-sm" aria-hidden="true"></span> {{ $t('pin.pair_waiting') }}</p>
+        </template>
+        <template v-else>
+          <h2 id="pair-heading" class="portal-heading">{{ pairHeading }}</h2>
+          <p v-if="pendingPairs.length === 1 && pendingPairId" class="mb-0 text-body-secondary">{{ $t('pin.pair_address', { address: pendingPairs[0].address }) }}</p>
+          <fieldset v-else :aria-label="$t('pin.pending_choose')">
+            <div v-for="request in pendingPairs" :key="request.id" class="form-check">
+              <input class="form-check-input" type="radio" name="pending-pair" :id="`pending-${request.id}`" :value="request.id" v-model="pendingPairId" @change="pendingPairPicked = false" />
+              <label class="form-check-label" :for="`pending-${request.id}`">{{ request.name || $t('pin.unpair_single_unknown') }} <span class="text-body-secondary">{{ request.address }}</span></label>
+            </div>
+            <div v-if="!pendingPairAutoPick && !pendingPairId" class="form-text text-warning-emphasis" role="status">{{ $t('pin.pending_replaced') }}</div>
+          </fieldset>
+          <div class="pairing-row">
+            <div class="pairing-pin">
+              <label for="pin-input" class="form-label">{{ $t('pin.pin_label') }}</label>
+              <input type="text" pattern="\d{4}" inputmode="numeric" autocomplete="one-time-code" maxlength="4"
                      id="pin-input" v-model="pin" class="form-control" required />
             </div>
-            <div>
+            <div class="pairing-name">
               <label for="name-input" class="form-label">{{ $t('pin.device_name') }}</label>
               <input type="text" id="name-input" v-model="pinName" class="form-control" />
             </div>
-            <button class="btn btn-primary" :disabled="!pendingPairId">{{ $t('pin.send') }}</button>
+            <button class="btn btn-primary" :disabled="!pendingPairId || pairSending">{{ $t('pin.pair_button') }}</button>
           </div>
-          <div id="status">
-            <div v-if="pairStatus === 'pending'" class="alert alert-info" role="status">{{ $t('pin.pair_pending') }}</div>
-            <div v-else-if="pairStatus === 'failure'" class="alert alert-danger" role="alert">{{ $t('pin.pair_failure') }}</div>
-          </div>
-        </form>
-        <form v-else class="pairing-form" @submit.prevent="requestOTP">
-          <div class="pairing-fields">
-            <div v-show="editingHost || (otp && hostAddr)" id="qrRef"></div>
-            <div v-if="editingHost || (otp && hostAddr)" class="pairing-address">
-              <a :href="deepLink">art://{{ hostAddr }}:{{ hostPort }}</a>
-              <button type="button" class="btn btn-sm btn-outline-primary" :aria-label="$t('pin.edit_host')" @click="editHost">
-                <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
-              </button>
-            </div>
-            <output v-if="otp" class="pairing-code" :aria-label="$t('navbar.pin')" aria-live="polite">{{ otp }}</output>
-            <template v-if="editingHost">
-              <div>
-                <label for="host-address" class="form-label">{{ $t('pin.host_address') }}</label>
-                <input type="text" id="host-address" v-model="hostAddr" autofocus class="form-control" />
-              </div>
-              <div>
-                <label for="host-port" class="form-label">{{ $t('config.port') }}</label>
-                <input type="text" id="host-port" v-model="hostPort" class="form-control" />
-              </div>
-              <button type="button" class="btn btn-primary" :disabled="!canSaveHost" @click="saveHost">{{ $t('_common.save') }}</button>
-            </template>
-            <template v-else>
-              <div>
-                <label for="otp-passphrase" class="form-label">{{ $t('pin.otp_passphrase') }}</label>
-                <input type="text" id="otp-passphrase" pattern="[0-9a-zA-Z]{4,}" v-model="passphrase" required class="form-control" />
-              </div>
-              <div>
-                <label for="otp-device-name" class="form-label">{{ $t('pin.device_name') }}</label>
-                <input type="text" id="otp-device-name" v-model="deviceName" class="form-control" />
-              </div>
-              <button class="btn btn-primary">{{ $t('pin.generate_pin') }}</button>
-            </template>
-          </div>
-          <div v-if="otpMessage" class="alert" :class="['alert-' + otpStatus]">{{ otpMessage }}</div>
-        </form>
-      </div>
-      <aside class="pairing-notes">
-        <div v-if="currentTab !== '#PIN'" class="alert alert-info mb-0">{{ $t('pin.otp_msg') }}</div>
-        <div class="alert alert-warning mb-0">
-          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
-          <b>{{ $t('_common.warning') }}</b> {{ $t('pin.warning_msg') }}
+          <p class="form-text mb-0">{{ $t('pin.warning_msg') }}</p>
+        </template>
+        <div v-if="pairStatus === 'pending'" class="alert alert-info" role="status">{{ $t('pin.pair_pending') }}</div>
+        <div v-else-if="pairStatus === 'failure'" class="alert alert-danger" role="alert">{{ $t('pin.pair_failure') }}</div>
+      </form>
+      <form v-else class="pairing-form" @submit.prevent="requestOTP">
+        <h2 id="pair-heading" class="portal-heading">{{ $t('pin.otp_pairing') }}</h2>
+        <p class="mb-0">{{ $t('pin.otp_msg') }}</p>
+        <div v-show="editingHost || (otp && hostAddr)" id="qrRef"></div>
+        <div v-if="editingHost || (otp && hostAddr)" class="pairing-address">
+          <a :href="deepLink">art://{{ hostAddr }}:{{ hostPort }}</a>
+          <button type="button" class="btn btn-sm btn-outline-primary" :aria-label="$t('pin.edit_host')" @click="editHost">
+            <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+          </button>
         </div>
-      </aside>
-    </div>
+        <output v-if="otp" class="pairing-code" :aria-label="$t('navbar.pin')" aria-live="polite">{{ otp }}</output>
+        <div v-if="editingHost" class="pairing-row">
+          <div class="pairing-name">
+            <label for="host-address" class="form-label">{{ $t('pin.host_address') }}</label>
+            <input type="text" id="host-address" v-model="hostAddr" autofocus class="form-control" />
+          </div>
+          <div class="pairing-pin">
+            <label for="host-port" class="form-label">{{ $t('config.port') }}</label>
+            <input type="text" id="host-port" v-model="hostPort" class="form-control" />
+          </div>
+          <button type="button" class="btn btn-primary" :disabled="!canSaveHost" @click="saveHost">{{ $t('_common.save') }}</button>
+        </div>
+        <template v-else>
+          <div class="pairing-row">
+            <div class="pairing-name">
+              <label for="otp-passphrase" class="form-label">{{ $t('pin.otp_passphrase') }}</label>
+              <input type="text" id="otp-passphrase" pattern="[0-9a-zA-Z]{4,}" v-model="passphrase" required class="form-control" />
+            </div>
+            <div class="pairing-name">
+              <label for="otp-device-name" class="form-label">{{ $t('pin.device_name') }}</label>
+              <input type="text" id="otp-device-name" v-model="deviceName" class="form-control" />
+            </div>
+            <button class="btn btn-primary">{{ $t('pin.generate_pin') }}</button>
+          </div>
+          <p class="form-text mb-0">{{ $t('pin.otp_passphrase_desc') }}</p>
+        </template>
+        <div v-if="otpMessage" class="alert" :class="['alert-' + otpStatus]">{{ otpMessage }}</div>
+      </form>
+      <a v-if="currentTab !== '#OTP'" class="pairing-switch" href="#OTP" @click.prevent="switchTab('#OTP')">{{ $t('pin.use_otp') }}</a>
+      <a v-else class="pairing-switch" href="#PIN" @click.prevent="switchTab('#PIN')">{{ $t('pin.use_pin') }}</a>
+    </section>
     <!-- Manage Clients -->
     <section class="card pairing-section" aria-labelledby="unpair">
       <div class="card-body">
         <div class="p-2">
           <div class="workspace-toolbar pairing-section-header">
-            <h2 id="unpair" class="portal-heading"><i class="fa-solid fa-laptop hermes-icon-violet" aria-hidden="true"></i> {{ $t('pin.device_management') }}</h2>
-            <button class="btn btn-danger" :disabled="unpairAllPressed" @click="unpairAll">
+            <h2 id="unpair" class="portal-heading">{{ $t('pin.paired_devices') }}</h2>
+            <button v-if="clients.length > 0" class="btn btn-outline-danger" :disabled="unpairAllPressed" @click="unpairAll">
               {{ $t('pin.unpair_all') }}
             </button>
           </div>
-          <p class="mt-3 mb-0">{{ $t('pin.device_management_desc') }}</p>
-          <p class="mb-0">{{ $t('pin.device_management_warning') }} <a :href="hermesDocs.clientPermissions" target="_blank" rel="noopener noreferrer">{{ $t('_common.learn_more') }}</a></p>
+          <p class="mt-2 mb-0 text-body-secondary">{{ $t('pin.device_management_warning') }} <a :href="hermesDocs.clientPermissions" target="_blank" rel="noopener noreferrer">{{ $t('_common.learn_more') }}</a></p>
           <div id="apply-alert" class="alert alert-success d-flex align-items-center mt-3" :style="{ 'display': (showApplyMessage ? 'flex !important': 'none !important') }">
             <div class="me-2"><b>{{ $t('_common.success') }}</b> {{ $t('pin.unpair_single_success') }}</div>
             <button class="btn btn-success ms-auto apply" @click="clickedApplyBanner">{{ $t('_common.dismiss') }}</button>
@@ -861,38 +887,29 @@ export default defineComponent({
       </div>
       <ul id="client-list" class="list-group list-group-flush" v-if="clients && clients.length > 0">
         <template v-for="client in clients" :key="client.uuid">
-          <div v-if="client.editing" class="list-group-item d-flex align-items-stretch flex-column">
-            <div class="d-flex align-items-center">
-              <div class="p-2 flex-grow-1 d-flex align-items-center">
-                <span class="badge" :class="client.editPerm >= 0x04000000 ? 'bg-danger' : 'bg-primary'">
-                  [ {{permToStr(client.editPerm)}} ]
-                </span>
-                &nbsp;
-                <input v-model="client.editName" @keyup.enter="saveClient(client)" class="form-control flex-grow-1" type="text" :placeholder="$t('pin.device_name')">
-              </div>
-              <div class="me-2 btn btn-success" @click="saveClient(client)"><i class="fas fa-check"></i></div>
-              <div class="me-2 btn btn-secondary" @click="cancelEdit(client)"><i class="fas fa-times"></i></div>
+          <form v-if="client.editing" class="list-group-item device-editor" @submit.prevent="saveClient(client)">
+            <div class="mb-3 device-editor-name">
+              <label :for="`name-${client.uuid}`" class="form-label">{{ $t('pin.name') }}</label>
+              <input :id="`name-${client.uuid}`" v-model="client.editName" class="form-control" type="text">
             </div>
-            <div class="align-items-top d-flex flex-row justify-content-center">
-              <div v-for="group in permissionGroups" class="d-flex flex-column mx-2">
-                <div class="mx-2">{{ group.name }}:</div>
-                <button v-for="perm in group.permissions" class="my-1 btn btn-sm" :disabled="isSuppressed(client.editPerm, perm.name, perm.suppressed_by)" :class="(isSuppressed(client.editPerm, perm.name, perm.suppressed_by) || checkPermission(client.editPerm, perm.name)) ? 'btn-success' : 'btn-outline-secondary'" @click="togglePermission(client, perm.name)">
-                  {{ $t(`permissions.${perm.name}`) }}
-                </button>
-                <button v-if="group.name === 'Action'"
-                        type="button"
-                        class="my-1 btn btn-sm"
-                        :class="client.editAllowDirectInternet ? 'btn-success' : 'btn-outline-secondary'"
-                        :aria-pressed="client.editAllowDirectInternet"
-                        :aria-describedby="`direct-internet-help-${client.uuid}`"
-                        @click="client.editAllowDirectInternet = !client.editAllowDirectInternet">
-                  {{ $t('permissions.allow_direct_internet') }}
-                </button>
-              </div>
+            <div class="device-permissions mb-3">
+              <fieldset v-for="group in permissionGroups" :key="group.name">
+                <legend>{{ $t(group.label) }}</legend>
+                <div v-for="perm in group.permissions" :key="perm.name" class="form-check">
+                  <input type="checkbox" class="form-check-input" :id="`${perm.name}-${client.uuid}`"
+                         :disabled="isSuppressed(client.editPerm, perm.name, perm.suppressed_by)"
+                         :checked="isSuppressed(client.editPerm, perm.name, perm.suppressed_by) || checkPermission(client.editPerm, perm.name)"
+                         @change="togglePermission(client, perm.name)">
+                  <label class="form-check-label" :for="`${perm.name}-${client.uuid}`">{{ $t(`permissions.${perm.name}`) }}</label>
+                </div>
+              </fieldset>
             </div>
-            <p :id="`direct-internet-help-${client.uuid}`" class="small text-secondary mt-2">
-              {{ $t('pin.allow_direct_internet_desc') }}
-            </p>
+            <div class="form-check mb-3">
+              <input type="checkbox" class="form-check-input" :id="`internet-${client.uuid}`" v-model="client.editAllowDirectInternet"
+                     :aria-describedby="`direct-internet-help-${client.uuid}`">
+              <label class="form-check-label" :for="`internet-${client.uuid}`">{{ $t('permissions.allow_direct_internet') }}</label>
+              <div :id="`direct-internet-help-${client.uuid}`" class="form-text">{{ $t('pin.allow_direct_internet_desc') }}</div>
+            </div>
 
             <!-- Enable legacy ordering -->
             <Checkbox class="mb-3"
@@ -928,7 +945,7 @@ export default defineComponent({
 
             <!-- connect/disconnect commands -->
             <div class="mb-3 mt-2 d-flex flex-column" v-for="cmdType in clientCommandGroups" :key="cmdType" v-if="client.editAllowClientCommands">
-              <label class="mb-0 orm-label">{{ $t(`pin.client_${cmdType}_cmd`) }}</label>
+              <label class="mb-0 form-label">{{ $t(`pin.client_${cmdType}_cmd`) }}</label>
               <div class="form-text">{{ $t(`pin.client_${cmdType}_cmd_desc`) }} <a :href="hermesDocs.preparationCommands" target="_blank" rel="noopener noreferrer">{{ $t('_common.learn_more') }}</a></div>
               <table class="mt-2 table" v-if="client[`edit_${cmdType}`].length > 0">
                 <thead>
@@ -943,32 +960,34 @@ export default defineComponent({
                     <input type="text" class="form-control monospace" v-model="c.cmd" />
                   </td>
                   <td>
-                    <button class="btn btn-danger me-2" @click="removeCmd(client[`edit_${cmdType}`], i)">
+                    <button type="button" class="btn btn-danger me-2" @click="removeCmd(client[`edit_${cmdType}`], i)">
                       <i class="fas fa-trash"></i>
                     </button>
-                    <button class="btn btn-success" @click="addCmd(client[`edit_${cmdType}`], i)">
+                    <button type="button" class="btn btn-success" @click="addCmd(client[`edit_${cmdType}`], i)">
                       <i class="fas fa-plus"></i>
                     </button>
                   </td>
                 </tr>
                 </tbody>
               </table>
-              <button class="ms-0 mt-2 btn btn-success" style="margin: 0 auto" @click="addCmd(client[`edit_${cmdType}`], -1)">
+              <button type="button" class="mt-2 btn btn-sm btn-outline-primary align-self-start" @click="addCmd(client[`edit_${cmdType}`], -1)">
                 &plus; {{ $t('config.add') }}
               </button>
             </div>
-          </div>
-          <div v-else class="list-group-item d-flex align-items-center">
-            <div class="p-2 flex-grow-1 d-flex align-items-center">
-              <span class="badge" :class="client.perm >= 0x04000000 ? 'bg-danger' : 'bg-primary'">
-                [ {{permToStr(client.perm)}} ]
-              </span>
-              &nbsp;
-              <span class="me-2">{{client.name != "" ? client.name : $t('pin.unpair_single_unknown')}}</span>
+            <div class="device-editor-actions">
+              <button type="submit" class="btn btn-primary">{{ $t('_common.save') }}</button>
+              <button type="button" class="btn btn-outline-primary" @click="cancelEdit(client)">{{ $t('_common.cancel') }}</button>
             </div>
-            <div v-if="client.connected" class="me-2 btn btn-warning" @click="disconnectClient(client.uuid)"><i class="fas fa-link-slash"></i></div>
-            <div class="me-2 btn btn-primary" @click="editClient(client)"><i class="fas fa-edit"></i></div>
-            <div class="me-2 btn btn-danger" @click="unpairSingle(client.uuid)"><i class="fas fa-trash"></i></div>
+          </form>
+          <div v-else class="list-group-item paired-device">
+            <div class="flex-grow-1">
+              <b :id="`client-${client.uuid}`">{{ client.name || $t('pin.unpair_single_unknown') }}</b>
+              <span v-if="client.connected" class="badge bg-success ms-2">{{ $t('pin.connected') }}</span>
+              <div class="small text-body-secondary">{{ $t(checkPermission(client.perm, 'launch') ? 'pin.can_launch' : 'pin.cannot_launch') }}<span v-if="client.allow_direct_internet" class="ms-1">{{ $t('pin.can_internet') }}</span></div>
+            </div>
+            <button v-if="client.connected" type="button" class="btn btn-sm btn-outline-primary" :aria-describedby="`client-${client.uuid}`" @click="disconnectClient(client.uuid)">{{ $t('pin.disconnect') }}</button>
+            <button type="button" class="btn btn-sm btn-outline-primary" :aria-describedby="`client-${client.uuid}`" @click="editClient(client)">{{ $t('pin.edit') }}</button>
+            <button type="button" class="btn btn-sm btn-outline-danger" :aria-describedby="`client-${client.uuid}`" @click="unpairSingle(client.uuid)">{{ $t('pin.unpair') }}</button>
           </div>
         </template>
       </ul>
@@ -1024,43 +1043,97 @@ export default defineComponent({
 </template>
 
 <style scoped>
-.pairing-setup {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  align-items: start;
-  gap: 1rem;
+.pairing-panel {
+  margin-bottom: 1rem;
 }
 
-.pairing-form,
-.pairing-fields,
-.pairing-notes {
+.pairing-form {
   display: grid;
   gap: .85rem;
 }
 
-.pairing-fields > .btn {
-  justify-self: start;
-}
-
-.pairing-form .alert {
+.pairing-form .alert,
+.pairing-form .portal-heading {
   margin-bottom: 0;
 }
 
-.pin-tab-bar {
-  gap: .25rem;
-  margin-bottom: 1rem;
-  padding-bottom: .65rem;
-  border-bottom: 1px solid var(--hermes-line);
+.pairing-form .portal-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.pin-tab-bar .nav-link {
+.pairing-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .85rem;
+}
+
+.pairing-pin {
+  flex: 0 1 9rem;
+}
+
+.pairing-name {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+#pin-input {
+  padding-block: 0;
+  height: calc(1.5em + .75rem + 2px);
+  font-family: var(--bs-font-monospace);
+  font-weight: 650;
+  letter-spacing: .3em;
+}
+
+#qrRef {
+  justify-self: start;
+}
+
+.pairing-waiting {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
   color: var(--bs-secondary-color);
-  font-weight: 600;
 }
 
-.pin-tab-bar .nav-link.active {
-  background: var(--hermes-highlight);
-  color: var(--hermes-accent-text);
+.pairing-switch {
+  display: inline-block;
+  margin-top: 1rem;
+}
+
+.device-editor {
+  padding: 1.1rem 1.5rem;
+}
+
+.device-editor-name {
+  max-width: 24rem;
+}
+
+.device-permissions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 1rem 1.5rem;
+}
+
+.device-permissions legend {
+  margin-bottom: .35rem;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.device-editor-actions {
+  display: flex;
+  gap: .5rem;
+  padding-top: .35rem;
+}
+
+.paired-device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  padding: .85rem 1.5rem;
 }
 
 .pairing-address {
@@ -1098,9 +1171,9 @@ export default defineComponent({
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 767px) {
-  .pairing-setup {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 575px) {
+  .paired-device > .flex-grow-1 {
+    flex-basis: 100%;
   }
 }
 </style>

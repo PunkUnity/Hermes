@@ -399,10 +399,7 @@
   },
   "pin": {
     "device_name": "Nome del Dispositivo",
-    "pair_failure": "Accoppiamento non riuscito: verificare se il PIN è digitato correttamente",
     "pair_success": "Fatto! Controlla Hestia per proseguire",
-    "pin_pairing": "Accoppiamento con PIN",
-    "send": "Invia",
     "warning_msg": "Assicurati di avere accesso al client con cui stai accoppiando. Questo software può dare il controllo totale al tuo computer, quindi fai attenzione!"
   },
   "resource_card": {

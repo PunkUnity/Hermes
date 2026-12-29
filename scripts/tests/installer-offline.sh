@@ -2240,6 +2240,24 @@ grep -Fq 'does not mean that Hermes is incompatible with Some OS' "$workdir/fit-
   ! grep -q '^ran: ' "$workdir/isolation" || exit 1
 )
 
+# The end of an installation names the firewall that is on, and only then.
+(
+  systemctl() { return 1; }
+  UFW_CONF="$workdir/ufw.conf"
+  [ -z "$(active_firewall)" ]
+  printf '# ENABLED=yes\nENABLED=no\n' >"$UFW_CONF"
+  [ -z "$(active_firewall)" ]
+  summary >"$workdir/summary"
+  ! grep -q 'Firewall:' "$workdir/summary" || exit 1
+  printf 'ENABLED=yes\n' >"$UFW_CONF"
+  [ "$(active_firewall)" = ufw ]
+  printf 'ENABLED=no\n' >"$UFW_CONF"
+  systemctl() { [ "$*" = 'is-active --quiet firewalld' ]; }
+  [ "$(active_firewall)" = firewalld ]
+  summary >"$workdir/summary"
+  grep -q 'Firewall: firewalld is on' "$workdir/summary"
+)
+
 # A command that ends the run is named, instead of the output just stopping.
 if (
   trap on_exit EXIT

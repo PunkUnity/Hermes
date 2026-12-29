@@ -28,7 +28,8 @@ If you experience unusual mouse behavior, try attaching a physical mouse to the 
 ### Web UI Access
 Can't access the web UI?
 
-1. Check firewall rules.
+1. Check the [firewall](getting_started.md#firewall). To open the Web UI from another device, TCP port 47990 has to be
+   open too.
 
 ### Controller works on Steam but not in games
 One trick might be to change Steam settings and check or uncheck the configuration to support Xbox/PlayStation
