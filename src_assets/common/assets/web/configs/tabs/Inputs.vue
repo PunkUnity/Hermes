@@ -3,6 +3,7 @@ import type { Configuration } from '../../config-types'
 import { ref } from 'vue'
 import PlatformLayout from '../../PlatformLayout.vue'
 import Checkbox from "../../Checkbox.vue";
+import ClipboardSupport from './input/ClipboardSupport.vue'
 
 const props = defineProps<{
   platform: string;
@@ -14,6 +15,8 @@ const config = ref(props.config)
 
 <template>
   <div id="input" class="config-page">
+    <h2 class="config-heading">{{ $t('config.section_controller') }}</h2>
+
     <!-- Enable Gamepad Input -->
     <Checkbox class="mb-3"
               id="controller"
@@ -62,12 +65,12 @@ const config = ref(props.config)
       <template v-if="config.gamepad === 'ds4' || config.gamepad === 'ds5' || config.gamepad === 'auto'">
         <div class="mb-3 accordion">
           <div class="accordion-item">
-            <h2 class="accordion-header">
+            <h3 class="accordion-header">
               <button class="accordion-button" type="button" data-bs-toggle="collapse"
                       data-bs-target="#panelsStayOpen-collapseOne">
                 {{ $t(config.gamepad === 'ds4' ? 'config.gamepad_ds4_manual' : (config.gamepad === 'ds5' ? 'config.gamepad_ds5_manual' : 'config.gamepad_auto')) }}
               </button>
-            </h2>
+            </h3>
             <div id="panelsStayOpen-collapseOne" class="accordion-collapse collapse show"
                  aria-labelledby="panelsStayOpen-headingOne">
               <div class="accordion-body">
@@ -130,17 +133,24 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.back_button_timeout_desc') }}</div>
     </div>
 
+    <!-- Let isolated sessions see HID gamepads only through Steam Input -->
+    <Checkbox v-if="config.controller === 'enabled'"
+              class="mb-3"
+              id="isolated_hide_hid_gamepads"
+              locale-prefix="config"
+              v-model="config.isolated_hide_hid_gamepads"
+              default="false"
+    ></Checkbox>
+
+    <h2 class="config-heading">{{ $t('config.section_keyboard') }}</h2>
+
     <!-- Enable Keyboard Input -->
-    <hr>
     <Checkbox class="mb-3"
               id="keyboard"
               locale-prefix="config"
               v-model="config.keyboard"
               default="true"
     ></Checkbox>
-
-
-
 
     <!-- Mapping Key AltRight to Key Windows -->
     <Checkbox v-if="config.keyboard === 'enabled'"
@@ -151,8 +161,9 @@ const config = ref(props.config)
               default="false"
     ></Checkbox>
 
+    <h2 class="config-heading">{{ $t('config.section_mouse') }}</h2>
+
     <!-- Enable Mouse Input -->
-    <hr>
     <Checkbox class="mb-3"
               id="mouse"
               locale-prefix="config"
@@ -187,17 +198,9 @@ const config = ref(props.config)
               default="true"
     ></Checkbox>
 
-    <!-- Let isolated sessions see HID gamepads only through Steam Input -->
-    <Checkbox v-if="config.controller === 'enabled'"
-              class="mb-3"
-              id="isolated_hide_hid_gamepads"
-              locale-prefix="config"
-              v-model="config.isolated_hide_hid_gamepads"
-              default="false"
-    ></Checkbox>
+    <h2 class="config-heading">{{ $t('config.section_input_only') }}</h2>
 
     <!-- Enable Input Only Mode -->
-    <hr>
     <Checkbox class="mb-3"
               id="enable_input_only_mode"
               locale-prefix="config"
@@ -205,9 +208,7 @@ const config = ref(props.config)
               default="false"
     ></Checkbox>
 
-    <!-- Enable Rumble Messages to Controllers -->
-    <hr>
-
+    <ClipboardSupport v-if="platform === 'linux'"></ClipboardSupport>
   </div>
 </template>
 

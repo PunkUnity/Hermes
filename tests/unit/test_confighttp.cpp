@@ -22,7 +22,7 @@ TEST(ConfigFileTextTest, WhatIsSavedReadsBackTheSame) {
     {"key_repeat_frequency", 30.5},
     {"port", 48000},
     {"ds5_inputtino_randomize_mac", "disabled"},
-    {"external_ip", ""},
+    {"audio_sink", ""},
     {"output_name", nullptr},
   }));
   const auto vars = config::parse_config(text);

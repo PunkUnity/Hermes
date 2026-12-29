@@ -179,7 +179,6 @@ namespace config {
 
     std::string file_state;
 
-    std::string external_ip;
     int webtransport_port {0};
     int browser_webtransport_port {0};
     std::string browser_webtransport_origin {};

@@ -57,6 +57,8 @@ onMounted(() => {
 
 <template>
   <div id="general" class="config-page">
+    <h2 class="config-heading">{{ $t('config.section_name') }}</h2>
+
     <!-- Locale -->
     <div class="mb-3">
       <label for="locale" class="form-label">{{ $t('config.locale') }}</label>
@@ -95,20 +97,112 @@ onMounted(() => {
       <div class="form-text">{{ $t('config.sunshine_name_desc') }}</div>
     </div>
 
-    <!-- Log Level -->
-    <div class="mb-3">
-      <label for="min_log_level" class="form-label">{{ $t('config.min_log_level') }}</label>
-      <select id="min_log_level" class="form-select" v-model="config.min_log_level">
-        <option value="0">{{ $t('config.min_log_level_0') }}</option>
-        <option value="1">{{ $t('config.min_log_level_1') }}</option>
-        <option value="2">{{ $t('config.min_log_level_2') }}</option>
-        <option value="3">{{ $t('config.min_log_level_3') }}</option>
-        <option value="4">{{ $t('config.min_log_level_4') }}</option>
-        <option value="5">{{ $t('config.min_log_level_5') }}</option>
-        <option value="6">{{ $t('config.min_log_level_6') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.min_log_level_desc') }}</div>
-    </div>
+    <h2 class="config-heading">{{ $t('config.section_devices') }}</h2>
+
+    <!-- Enable Pairing -->
+    <Checkbox class="mb-3"
+              id="enable_pairing"
+              locale-prefix="config"
+              v-model="config.enable_pairing"
+              default="true"
+    ></Checkbox>
+
+    <!-- Enable Discovery -->
+    <Checkbox class="mb-3"
+              id="enable_discovery"
+              locale-prefix="config"
+              v-model="config.enable_discovery"
+              default="true"
+    ></Checkbox>
+
+    <h2 v-if="platform === 'linux'" class="config-heading">{{ $t('config.section_streaming') }}</h2>
+
+    <!-- Inhibit screen locking while a client is connected -->
+    <Checkbox v-if="platform === 'linux'"
+              class="mb-3"
+              id="inhibit_screen_lock"
+              locale-prefix="config"
+              v-model="config.inhibit_screen_lock"
+              default="false"
+    ></Checkbox>
+
+    <template v-if="platform === 'linux'">
+      <Checkbox class="mb-3"
+                id="inhibit_sleep_idle"
+                locale-prefix="config"
+                v-model="config.inhibit_sleep_idle"
+                default="false"
+      ></Checkbox>
+      <Checkbox class="mb-3"
+                id="inhibit_shutdown"
+                locale-prefix="config"
+                v-model="config.inhibit_shutdown"
+                default="false"
+      ></Checkbox>
+
+      <div v-if="powerInhibitors" class="form-text">
+        <template v-if="powerInhibitors.supported">
+          {{ $t('config.power_inhibitors_snapshot', {
+            sleepIdle: $t(powerInhibitors.sleepIdle ? 'config.power_inhibitor_active' : 'config.power_inhibitor_inactive'),
+            shutdown: $t(powerInhibitors.shutdown ? 'config.power_inhibitor_active' : 'config.power_inhibitor_inactive')
+          }) }}
+        </template>
+        <template v-else>{{ $t('config.power_inhibitors_unsupported') }}</template>
+      </div>
+    </template>
+
+    <h2 class="config-heading">{{ $t('config.section_updates') }}</h2>
+
+    <!-- Opt in to rolling nightly update notifications -->
+    <Checkbox class="mb-3"
+              id="notify_pre_releases"
+              locale-prefix="config"
+              v-model="config.notify_pre_releases"
+              default="false"
+    ></Checkbox>
+
+    <!-- Maintainer announcements on the home page -->
+    <Checkbox class="mb-3"
+              id="announcements"
+              locale-prefix="config"
+              v-model="config.announcements"
+              default="true"
+    ></Checkbox>
+
+    <h2 class="config-heading">{{ $t('config.section_tray') }}</h2>
+
+    <!-- Enable system tray -->
+    <Checkbox class="mb-3"
+              id="system_tray"
+              locale-prefix="config"
+              v-model="config.system_tray"
+              default="true"
+    ></Checkbox>
+
+    <!-- Hide Tray Controls -->
+    <Checkbox class="mb-3"
+              id="hide_tray_controls"
+              locale-prefix="config"
+              v-model="config.hide_tray_controls"
+              default="false"
+    ></Checkbox>
+
+    <!-- Keeping Hermes running: opt-in, off by default -->
+    <section id="keep_hermes_running_section" v-if="platform === 'linux'">
+      <h2 class="config-heading">{{ $t('config.keep_running_title') }}</h2>
+      <Checkbox class="mb-2"
+                id="keep_running"
+                locale-prefix="config"
+                v-model="config.keep_running"
+                default="false"
+      ></Checkbox>
+      <div class="form-text">
+        {{ $t('config.keep_running_prelogin_hint') }}
+        <a :href="hermesDocs.prelogin" target="_blank" rel="noopener">{{ $t('config.keep_running_prelogin_link') }}</a>
+      </div>
+    </section>
+
+    <h2 class="config-heading">{{ $t('config.section_commands') }}</h2>
 
     <!-- Global Prep/State Commands -->
     <div v-for="type in ['prep', 'state']" :id="`global_${type}_cmd`" class="mb-3 d-flex flex-column">
@@ -185,102 +279,22 @@ onMounted(() => {
       </button>
     </div>
 
-    <!-- Enable Pairing -->
-    <Checkbox class="mb-3"
-              id="enable_pairing"
-              locale-prefix="config"
-              v-model="config.enable_pairing"
-              default="true"
-    ></Checkbox>
+    <h2 class="config-heading">{{ $t('config.section_logs') }}</h2>
 
-    <!-- Enable Discovery -->
-    <Checkbox class="mb-3"
-              id="enable_discovery"
-              locale-prefix="config"
-              v-model="config.enable_discovery"
-              default="true"
-    ></Checkbox>
-
-    <!-- Opt in to rolling nightly update notifications -->
-    <Checkbox class="mb-3"
-              id="notify_pre_releases"
-              locale-prefix="config"
-              v-model="config.notify_pre_releases"
-              default="false"
-    ></Checkbox>
-
-    <!-- Maintainer announcements on the home page -->
-    <Checkbox class="mb-3"
-              id="announcements"
-              locale-prefix="config"
-              v-model="config.announcements"
-              default="true"
-    ></Checkbox>
-
-    <!-- Enable system tray -->
-    <Checkbox class="mb-3"
-              id="system_tray"
-              locale-prefix="config"
-              v-model="config.system_tray"
-              default="true"
-    ></Checkbox>
-
-    <!-- Hide Tray Controls -->
-    <Checkbox class="mb-3"
-              id="hide_tray_controls"
-              locale-prefix="config"
-              v-model="config.hide_tray_controls"
-              default="false"
-    ></Checkbox>
-
-    <!-- Inhibit screen locking while a client is connected -->
-    <Checkbox v-if="platform === 'linux'"
-              class="mb-3"
-              id="inhibit_screen_lock"
-              locale-prefix="config"
-              v-model="config.inhibit_screen_lock"
-              default="false"
-    ></Checkbox>
-
-    <template v-if="platform === 'linux'">
-      <Checkbox class="mb-3"
-                id="inhibit_sleep_idle"
-                locale-prefix="config"
-                v-model="config.inhibit_sleep_idle"
-                default="false"
-      ></Checkbox>
-      <Checkbox class="mb-3"
-                id="inhibit_shutdown"
-                locale-prefix="config"
-                v-model="config.inhibit_shutdown"
-                default="false"
-      ></Checkbox>
-
-      <div v-if="powerInhibitors" class="form-text">
-        <template v-if="powerInhibitors.supported">
-          {{ $t('config.power_inhibitors_snapshot', {
-            sleepIdle: $t(powerInhibitors.sleepIdle ? 'config.power_inhibitor_active' : 'config.power_inhibitor_inactive'),
-            shutdown: $t(powerInhibitors.shutdown ? 'config.power_inhibitor_active' : 'config.power_inhibitor_inactive')
-          }) }}
-        </template>
-        <template v-else>{{ $t('config.power_inhibitors_unsupported') }}</template>
-      </div>
-    </template>
-
-    <!-- Keeping Hermes running: opt-in, off by default -->
-    <section class="border-top pt-3 mt-4" id="keep_hermes_running_section" v-if="platform === 'linux'">
-      <h3 class="h6 mb-2">{{ $t('config.keep_running_title') }}</h3>
-      <Checkbox class="mb-2"
-                id="keep_running"
-                locale-prefix="config"
-                v-model="config.keep_running"
-                default="false"
-      ></Checkbox>
-      <div class="form-text">
-        {{ $t('config.keep_running_prelogin_hint') }}
-        <a :href="hermesDocs.prelogin" target="_blank" rel="noopener">{{ $t('config.keep_running_prelogin_link') }}</a>
-      </div>
-    </section>
+    <!-- Log Level -->
+    <div class="mb-3">
+      <label for="min_log_level" class="form-label">{{ $t('config.min_log_level') }}</label>
+      <select id="min_log_level" class="form-select" v-model="config.min_log_level">
+        <option value="0">{{ $t('config.min_log_level_0') }}</option>
+        <option value="1">{{ $t('config.min_log_level_1') }}</option>
+        <option value="2">{{ $t('config.min_log_level_2') }}</option>
+        <option value="3">{{ $t('config.min_log_level_3') }}</option>
+        <option value="4">{{ $t('config.min_log_level_4') }}</option>
+        <option value="5">{{ $t('config.min_log_level_5') }}</option>
+        <option value="6">{{ $t('config.min_log_level_6') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.min_log_level_desc') }}</div>
+    </div>
   </div>
 </template>
 

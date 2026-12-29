@@ -281,7 +281,6 @@ namespace config {
 
     platf::get_host_name(),  // sunshine_name,
     "hermes_state.json"s,  // file_state
-    {},  // external_ip
   };
 
   input_t input {
@@ -1053,7 +1052,6 @@ namespace config {
     config::sunshine.credentials_file = config::nvhttp.file_state;
     path_f(vars, "credentials_file", config::sunshine.credentials_file);
 
-    string_f(vars, "external_ip", nvhttp.external_ip);
     int_between_f(vars, "hestia_webtransport_port", nvhttp.webtransport_port, {0, 65535});
     int_between_f(vars, "hestia_browser_webtransport_port", nvhttp.browser_webtransport_port, {0, 65535});
     string_f(vars, "hestia_browser_webtransport_origin", nvhttp.browser_webtransport_origin);

@@ -177,7 +177,6 @@ export default defineComponent({
             "address_family": "both",
             "port": 47989,
             "origin_web_ui_allowed": "lan",
-            "external_ip": "",
             "lan_encryption_mode": 0,
             "wan_encryption_mode": 1,
             "ping_timeout": 10000,
@@ -276,6 +275,8 @@ export default defineComponent({
         for (const field of ['status', 'version', 'version_commit', 'vdisplayStatus', 'preloginInfo']) {
           delete editable[field];
         }
+        // No longer an option. Saving takes the old line out of hermes.conf.
+        delete editable.external_ip;
         this.config = editable;
 
         fallbackDisplayModeCache = editable.fallback_mode || "";
@@ -649,6 +650,36 @@ export default defineComponent({
   .configuration-panel :deep(.config-page) {
     animation: configuration-pane-enter 180ms ease-out;
   }
+}
+
+.configuration-panel :deep(.config-heading) {
+  margin: 2rem 0 1rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--bs-border-color);
+  font-size: 1.25rem;
+}
+
+.configuration-panel :deep(.config-page > .config-heading:first-child) {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.configuration-panel :deep(.config-details) {
+  margin-top: 2rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+.configuration-panel :deep(.config-details > summary) {
+  margin-bottom: .5rem;
+  font-size: 1.25rem;
+  cursor: pointer;
+}
+
+.configuration-panel :deep(.config-details > summary > h2) {
+  display: inline;
+  font-size: inherit;
 }
 
 .configuration-panel :deep(.pre-wrap) {

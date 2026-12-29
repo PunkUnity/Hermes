@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Configuration, EvdiStatus, HermesKmsStatus, ClipboardStatus } from '../../config-types'
+import type { Configuration, EvdiStatus, HermesKmsStatus } from '../../config-types'
 import {ref, computed, watch} from 'vue'
 import {$tp, useTranslator} from '../../platform-i18n'
 import PlatformLayout from '../../PlatformLayout.vue'
@@ -34,11 +34,6 @@ const hermesKmsInfo = ref<HermesKmsStatus>(props.hermesKmsInfo || {})
 const hermesKmsDiagnostic = ref(props.hermesKmsDiagnostic)
 const hermesKmsInfoLoading = ref(false)
 const sessionFeatures = ref<{ feature: string; readiness: string; label: string; detail?: string; remediation?: string }[]>([])
-const clipboardInfo = ref<ClipboardStatus>({})
-const clipboardLoading = ref(false)
-const clipboardInstalling = ref(false)
-const clipboardMessage = ref('')
-const clipboardInstallError = ref(false)
 
 const hermesKmsMultiOutputEnabled = computed(() => configFlagEnabled(props.config.hermes_kms_multi_output))
 const hermesKmsIsolatedSessionsEnabled = computed(() => configFlagEnabled(props.config.hermes_kms_isolated_sessions))
@@ -300,63 +295,7 @@ const installEvdi = async () => {
   }
 }
 
-const refreshClipboardInfo = async () => {
-  clipboardLoading.value = true
-  try {
-    const response = await fetch('./api/clipboard/status', {credentials: 'include'})
-    const result = await response.json()
-    if (result.status) {
-      clipboardInfo.value = result.clipboardInfo || {}
-      if (result.installStatus === 1) {
-        clipboardInstalling.value = true
-        window.setTimeout(refreshClipboardInfo, 1500)
-      } else if (result.installStatus === 2) {
-        clipboardInstalling.value = false
-        clipboardInstallError.value = false
-        clipboardMessage.value = 'Installation completed. Refresh this status after starting Hermes in your Wayland session.'
-      } else if (result.installStatus === 3) {
-        clipboardInstalling.value = false
-        clipboardInstallError.value = true
-        clipboardMessage.value = 'Installation failed. Use the manual commands below.'
-      }
-    }
-  } catch (_) {
-    clipboardInstallError.value = true
-    clipboardMessage.value = 'Unable to read clipboard support status.'
-  } finally {
-    clipboardLoading.value = false
-  }
-}
-
-const installClipboard = async () => {
-  if (!window.confirm('Install Wayland and X11 clipboard support now? Hermes will ask your system for administrator permission.')) return
-
-  clipboardMessage.value = ''
-  clipboardInstallError.value = false
-  try {
-    const response = await fetch('./api/clipboard/install', {
-      method: 'POST',
-      credentials: 'include',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({confirm: true}),
-    })
-    const result = await response.json()
-    if (result.status && result.installStatus === 'running') {
-      clipboardInstalling.value = true
-      clipboardMessage.value = 'Installation is running. Complete the system permission prompt if it appears.'
-      window.setTimeout(refreshClipboardInfo, 1500)
-    } else {
-      clipboardInstallError.value = true
-      clipboardMessage.value = result.error || result.message || 'Unable to start installation.'
-    }
-  } catch (_) {
-    clipboardInstallError.value = true
-    clipboardMessage.value = 'Unable to start installation.'
-  }
-}
-
 if (props.platform === 'linux') {
-  refreshClipboardInfo()
   refreshHermesKmsInfo()
 }
 
@@ -378,6 +317,16 @@ const validateFallbackMode = (event: Event) => {
 
 <template>
   <div id="audio-video" class="config-page">
+    <h2 class="config-heading">{{ $t('config.section_sound') }}</h2>
+
+    <!-- Disable Audio -->
+    <Checkbox class="mb-3"
+              id="stream_audio"
+              locale-prefix="config"
+              v-model="config.stream_audio"
+              default="true"
+    ></Checkbox>
+
     <!-- Audio Sink -->
     <div class="mb-3">
       <label for="audio_sink" class="form-label">{{ $t('config.audio_sink') }}</label>
@@ -395,15 +344,6 @@ const validateFallbackMode = (event: Event) => {
       </div>
     </div>
 
-
-    <!-- Disable Audio -->
-    <Checkbox class="mb-3"
-              id="stream_audio"
-              locale-prefix="config"
-              v-model="config.stream_audio"
-              default="true"
-    ></Checkbox>
-
     <!-- Client microphone into the stream's applications -->
     <Checkbox v-if="platform === 'linux'"
               class="mb-3"
@@ -412,6 +352,8 @@ const validateFallbackMode = (event: Event) => {
               v-model="config.stream_mic"
               default="false"
     ></Checkbox>
+
+    <h2 class="config-heading">{{ $t('config.section_picture') }}</h2>
 
     <AdapterNameSelector
         :platform="platform"
@@ -422,6 +364,28 @@ const validateFallbackMode = (event: Event) => {
       :platform="platform"
       :config="config"
     />
+
+    <!-- Display Modes -->
+    <DisplayModesSettings
+        :platform="platform"
+        :config="config"
+    />
+
+    <!-- Fallback Display Mode -->
+    <div class="mb-3">
+      <label for="fallback_mode" class="form-label">{{ $t('config.fallback_mode') }}</label>
+      <input
+        type="text"
+        class="form-control"
+        id="fallback_mode"
+        v-model="config.fallback_mode"
+        placeholder="1920x1080x60"
+        @input="validateFallbackMode"
+      />
+      <div class="form-text">{{ $t('config.fallback_mode_desc') }}</div>
+    </div>
+
+    <h2 class="config-heading">{{ $t('config.section_virtual_display') }}</h2>
 
     <!-- Two users read the driver status as "ready" and expected a virtual display to
          appear on its own. Nothing here asks for one; say so before the settings. -->
@@ -494,29 +458,6 @@ const validateFallbackMode = (event: Event) => {
       {{ $t('config.hermes_kms_multi_output_warning') }}
     </div>
 
-
-    <!-- Display Modes -->
-    <DisplayModesSettings
-        :platform="platform"
-        :config="config"
-    />
-
-    <!-- Fallback Display Mode -->
-    <div class="mb-3">
-      <label for="fallback_mode" class="form-label">{{ $t('config.fallback_mode') }}</label>
-      <input
-        type="text"
-        class="form-control"
-        id="fallback_mode"
-        v-model="config.fallback_mode"
-        placeholder="1920x1080x60"
-        @input="validateFallbackMode"
-      />
-      <div class="form-text">{{ $t('config.fallback_mode_desc') }}</div>
-    </div>
-
-
-
     <!-- Isolated Virtual Display -->
     <Checkbox class="mb-3"
               id="isolated_virtual_display_option"
@@ -524,7 +465,6 @@ const validateFallbackMode = (event: Event) => {
               v-model="config.isolated_virtual_display_option"
               default="false"
     ></Checkbox>
-
 
     <section class="border-top pt-3 mt-4" v-if="platform === 'linux' && config.virtual_display_backend === 'evdi'">
       <div class="d-flex align-items-center justify-content-between mb-3">
@@ -571,6 +511,32 @@ const validateFallbackMode = (event: Event) => {
         </div>
       </div>
     </section>
+
+    <div v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && isolatedVirtualDisplayEnabled && !evdiInfo.exclusiveLayoutSupported" class="alert alert-warning mt-3">
+      <i class="fa-solid fa-triangle-exclamation me-2"></i>{{ $t('config.evdi_exclusive_layout_unavailable') }}
+    </div>
+
+    <div class="alert alert-warning mt-3" v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && evdiState !== 'ready'">
+      <div class="d-flex gap-2 align-items-center mb-2">
+        <i class="fa-solid fa-xl fa-triangle-exclamation"></i>
+        <strong>{{ $t(evdiGuide.title) }}</strong>
+      </div>
+      <p class="mb-2">{{ $t(evdiGuide.description) }}</p>
+      <ol class="mb-3 ps-3">
+        <li v-for="step in evdiGuide.steps" :key="step">{{ $t(step) }}</li>
+        <li v-for="command in evdiGuide.commands" :key="command"><code>{{ command }}</code></li>
+      </ol>
+      <div class="d-flex flex-wrap gap-2">
+        <button type="button" class="btn btn-warning" :disabled="evdiInstalling" @click="installEvdi">
+          <i class="fa-solid fa-download"></i> {{ evdiActionLabel }}
+        </button>
+        <a class="btn btn-outline-secondary" href="https://github.com/DisplayLink/evdi" target="_blank" rel="noopener noreferrer">
+          {{ $t('config.evdi_guide_button') }}
+        </a>
+      </div>
+      <div class="form-text mt-2">{{ $t('config.evdi_permission_note') }}</div>
+      <div v-if="evdiMessage" class="mt-2" :class="evdiInstallError ? 'text-danger' : 'text-success'">{{ evdiMessage }}</div>
+    </div>
 
     <section class="border-top pt-3 mt-4" v-if="platform === 'linux' && config.virtual_display_backend === 'hermes_kms'">
       <div class="d-flex align-items-center justify-content-between mb-3">
@@ -685,57 +651,6 @@ const validateFallbackMode = (event: Event) => {
       </ul>
     </section>
 
-    <section class="border-top pt-3 mt-4" v-if="platform === 'linux'">
-      <div class="d-flex align-items-center justify-content-between mb-3">
-        <h3 class="h6 mb-0">Hermes Clipboard Support</h3>
-        <button type="button" class="btn btn-outline-secondary btn-sm" :disabled="clipboardLoading" @click="refreshClipboardInfo" title="Refresh clipboard support status">
-          <i class="fa-solid fa-arrows-rotate" :class="{'fa-spin': clipboardLoading}"></i>
-        </button>
-      </div>
-      <dl class="row mb-0 small">
-        <dt class="col-sm-4">Status</dt>
-        <dd class="col-sm-8">{{ clipboardInfo.available ? 'Ready' : 'Unavailable' }}</dd>
-        <dt class="col-sm-4">Diagnostic</dt>
-        <dd class="col-sm-8"><code>{{ clipboardInfo.diagnostic || 'checking' }}</code></dd>
-      </dl>
-      <div v-if="clipboardInfo.diagnostic && !clipboardInfo.available" class="alert alert-warning small mt-3 mb-0">
-        <p class="mb-2">Text clipboard sync uses <code>wl-copy</code>/<code>wl-paste</code> on Wayland or <code>xclip</code> on X11.</p>
-        <div class="d-flex flex-wrap gap-2 mb-2">
-          <button type="button" class="btn btn-warning btn-sm" :disabled="clipboardInstalling" @click="installClipboard">
-            <i class="fa-solid fa-download"></i> Install clipboard support
-          </button>
-        </div>
-        <div class="form-text">The installer is fixed to the detected package manager and always asks for system permission. You can instead install it manually:</div>
-        <pre class="mb-0 mt-2"><code>{{ clipboardInfo.manualInstall }}</code></pre>
-      </div>
-      <div v-if="clipboardMessage" class="small mt-2" :class="clipboardInstallError ? 'text-danger' : 'text-success'">{{ clipboardMessage }}</div>
-    </section>
-
-    <div v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && isolatedVirtualDisplayEnabled && !evdiInfo.exclusiveLayoutSupported" class="alert alert-warning mt-3">
-      <i class="fa-solid fa-triangle-exclamation me-2"></i>{{ $t('config.evdi_exclusive_layout_unavailable') }}
-    </div>
-
-    <div class="alert alert-warning" v-if="platform === 'linux' && config.virtual_display_backend === 'evdi' && evdiState !== 'ready'">
-      <div class="d-flex gap-2 align-items-center mb-2">
-        <i class="fa-solid fa-xl fa-triangle-exclamation"></i>
-        <strong>{{ $t(evdiGuide.title) }}</strong>
-      </div>
-      <p class="mb-2">{{ $t(evdiGuide.description) }}</p>
-      <ol class="mb-3 ps-3">
-        <li v-for="step in evdiGuide.steps" :key="step">{{ $t(step) }}</li>
-        <li v-for="command in evdiGuide.commands" :key="command"><code>{{ command }}</code></li>
-      </ol>
-      <div class="d-flex flex-wrap gap-2">
-        <button type="button" class="btn btn-warning" :disabled="evdiInstalling" @click="installEvdi">
-          <i class="fa-solid fa-download"></i> {{ evdiActionLabel }}
-        </button>
-        <a class="btn btn-outline-secondary" href="https://github.com/DisplayLink/evdi" target="_blank" rel="noopener noreferrer">
-          {{ $t('config.evdi_guide_button') }}
-        </a>
-      </div>
-      <div class="form-text mt-2">{{ $t('config.evdi_permission_note') }}</div>
-      <div v-if="evdiMessage" class="mt-2" :class="evdiInstallError ? 'text-danger' : 'text-success'">{{ evdiMessage }}</div>
-    </div>
 
   </div>
 </template>

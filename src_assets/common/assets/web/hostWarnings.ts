@@ -87,7 +87,7 @@ export function hostWarnings(config: unknown, devices: DeviceAccess | null = nul
       level: 'warning',
       title: 'Clipboard sync is not ready',
       message: `Clipboard diagnostic: ${clipboardInfo.diagnostic}. Install wl-clipboard on Wayland or xclip on X11 if you want Hestia clipboard sync.`,
-      href: './config#av',
+      href: './config#input',
       action: 'Open clipboard setup',
     });
   }

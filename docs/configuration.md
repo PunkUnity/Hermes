@@ -2453,25 +2453,6 @@ single-address route (`/32`, `/128`, as Tailscale does) adds nothing to it. The 
   </tbody>
 </table>
 
-### external_ip
-
-<table>
-  <tbody>
-    <tr>
-        <td>Description</td>
-        <td colSpan={2}>If no external IP address is given, Hermes will attempt to automatically detect external ip-address.</td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td colSpan={2}>Automatic</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td colSpan={2}>`external_ip = 123.456.789.12`</td>
-    </tr>
-  </tbody>
-</table>
-
 ### Media bandwidth test port
 
 The optional paired media bandwidth test listens on UDP `48002` during a test with the default Hermes base port. If the base port changes, the test uses the base port plus 13. Allow that UDP port from the networks where paired clients should run this test and publish it if the container uses bridge networking. The test opens it only for a short leased request and regular streams can run without this port.

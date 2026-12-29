@@ -11,6 +11,8 @@ const props = defineProps<{
 const defaultPort = 47989
 
 const config = ref(props.config)
+const browserStreamingSet = Object.entries(config.value)
+  .some(([option, value]) => /^hestia_(browser_)?web/.test(option) && !['', '0', '[]'].includes(String(value ?? '').trim()))
 const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
 </script>
 
@@ -18,54 +20,7 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
   <div id="network" class="config-page">
     <InternetAccess :config="config"></InternetAccess>
 
-    <div class="mb-3">
-      <label for="hestia_webtransport_port" class="form-label">{{ $t('config.hestia_webtransport_port') }}</label>
-      <input id="hestia_webtransport_port" type="number" min="0" max="65535" step="1"
-             class="form-control" placeholder="0" v-model="config.hestia_webtransport_port" />
-      <div class="form-text">{{ $t('config.hestia_webtransport_port_desc') }}</div>
-    </div>
-
-    <div class="mb-3">
-      <label for="hestia_browser_webtransport_port" class="form-label">{{ $t('config.hestia_browser_webtransport_port') }}</label>
-      <input id="hestia_browser_webtransport_port" type="number" min="0" max="65535" step="1" placeholder="0"
-             class="form-control" v-model="config.hestia_browser_webtransport_port" />
-      <div class="form-text">{{ $t('config.hestia_browser_webtransport_port_desc') }}</div>
-    </div>
-
-    <div class="mb-3">
-      <label for="hestia_browser_webtransport_origin" class="form-label">{{ $t('config.hestia_browser_webtransport_origin') }}</label>
-      <input id="hestia_browser_webtransport_origin" type="text"
-             class="form-control" v-model="config.hestia_browser_webtransport_origin" />
-      <div class="form-text">{{ $t('config.hestia_browser_webtransport_origin_desc') }}</div>
-    </div>
-
-    <div class="mb-3">
-      <label for="hestia_browser_webtransport_keys" class="form-label">{{ $t('config.hestia_browser_webtransport_keys') }}</label>
-      <input id="hestia_browser_webtransport_keys" type="text"
-             class="form-control" v-model="config.hestia_browser_webtransport_keys" />
-      <div class="form-text">{{ $t('config.hestia_browser_webtransport_keys_desc') }}</div>
-    </div>
-
-    <div class="mb-3">
-      <label for="hestia_browser_websocket_url" class="form-label">{{ $t('config.hestia_browser_websocket_url') }}</label>
-      <input id="hestia_browser_websocket_url" type="text"
-             class="form-control" v-model="config.hestia_browser_websocket_url" />
-      <div class="form-text">{{ $t('config.hestia_browser_websocket_url_desc') }}</div>
-    </div>
-
-    <div class="mb-3">
-      <label for="hestia_browser_websocket_certificate" class="form-label">{{ $t('config.hestia_browser_websocket_certificate') }}</label>
-      <input id="hestia_browser_websocket_certificate" type="text"
-             class="form-control" v-model="config.hestia_browser_websocket_certificate" />
-      <div class="form-text">{{ $t('config.hestia_browser_websocket_certificate_desc') }}</div>
-    </div>
-
-    <div class="mb-3">
-      <label for="hestia_browser_websocket_private_key" class="form-label">{{ $t('config.hestia_browser_websocket_private_key') }}</label>
-      <input id="hestia_browser_websocket_private_key" type="text"
-             class="form-control" v-model="config.hestia_browser_websocket_private_key" />
-      <div class="form-text">{{ $t('config.hestia_browser_websocket_private_key_desc') }}</div>
-    </div>
+    <h2 class="config-heading">{{ $t('config.section_ports') }}</h2>
 
     <!-- Address family -->
     <div class="mb-3">
@@ -137,12 +92,17 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
         </tr>
         </tbody>
       </table>
-      <div class="form-text mb-3">{{ $t('config.port_forward_note') }}</div>
-      <!-- add warning about exposing web ui to the internet -->
-      <div class="alert alert-warning" v-if="config.origin_web_ui_allowed === 'wan'">
-        <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.port_warning') }}
-      </div>
+      <div class="form-text">{{ $t('config.port_forward_note') }}</div>
     </div>
+
+    <!-- Ping Timeout -->
+    <div class="mb-3">
+      <label for="ping_timeout" class="form-label">{{ $t('config.ping_timeout') }}</label>
+      <input type="text" class="form-control" id="ping_timeout" placeholder="10000" v-model="config.ping_timeout" />
+      <div class="form-text">{{ $t('config.ping_timeout_desc') }}</div>
+    </div>
+
+    <h2 class="config-heading">{{ $t('config.section_access') }}</h2>
 
     <!-- Origin Web UI Allowed -->
     <div class="mb-3">
@@ -153,13 +113,10 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
         <option value="wan">{{ $t('config.origin_web_ui_allowed_wan') }}</option>
       </select>
       <div class="form-text">{{ $t('config.origin_web_ui_allowed_desc') }}</div>
-    </div>
-
-    <!-- External IP -->
-    <div class="mb-3">
-      <label for="external_ip" class="form-label">{{ $t('config.external_ip') }}</label>
-      <input type="text" class="form-control" id="external_ip" placeholder="123.456.789.12" v-model="config.external_ip" />
-      <div class="form-text">{{ $t('config.external_ip_desc') }}</div>
+      <!-- add warning about exposing web ui to the internet -->
+      <div class="alert alert-warning mt-2 mb-0" v-if="config.origin_web_ui_allowed === 'wan'">
+        <i class="fa-solid fa-xl fa-triangle-exclamation"></i> {{ $t('config.port_warning') }}
+      </div>
     </div>
 
     <!-- LAN Encryption Mode -->
@@ -187,13 +144,60 @@ const effectivePort = computed(() => Number(config.value.port ?? defaultPort))
       </div>
     </div>
 
-    <!-- Ping Timeout -->
-    <div class="mb-3">
-      <label for="ping_timeout" class="form-label">{{ $t('config.ping_timeout') }}</label>
-      <input type="text" class="form-control" id="ping_timeout" placeholder="10000" v-model="config.ping_timeout" />
-      <div class="form-text">{{ $t('config.ping_timeout_desc') }}</div>
-    </div>
+    <!-- Experimental, and of no use to most people: closed until something is set. -->
+    <details class="config-details" :open="browserStreamingSet">
+      <summary><h2>{{ $t('config.section_browser') }}</h2></summary>
+      <p class="form-text mb-3">{{ $t('config.section_browser_desc') }}</p>
 
+      <div class="mb-3">
+        <label for="hestia_webtransport_port" class="form-label">{{ $t('config.hestia_webtransport_port') }}</label>
+        <input id="hestia_webtransport_port" type="number" min="0" max="65535" step="1"
+               class="form-control" placeholder="0" v-model="config.hestia_webtransport_port" />
+        <div class="form-text">{{ $t('config.hestia_webtransport_port_desc') }}</div>
+      </div>
+
+      <div class="mb-3">
+        <label for="hestia_browser_webtransport_port" class="form-label">{{ $t('config.hestia_browser_webtransport_port') }}</label>
+        <input id="hestia_browser_webtransport_port" type="number" min="0" max="65535" step="1" placeholder="0"
+               class="form-control" v-model="config.hestia_browser_webtransport_port" />
+        <div class="form-text">{{ $t('config.hestia_browser_webtransport_port_desc') }}</div>
+      </div>
+
+      <div class="mb-3">
+        <label for="hestia_browser_webtransport_origin" class="form-label">{{ $t('config.hestia_browser_webtransport_origin') }}</label>
+        <input id="hestia_browser_webtransport_origin" type="text"
+               class="form-control" v-model="config.hestia_browser_webtransport_origin" />
+        <div class="form-text">{{ $t('config.hestia_browser_webtransport_origin_desc') }}</div>
+      </div>
+
+      <div class="mb-3">
+        <label for="hestia_browser_webtransport_keys" class="form-label">{{ $t('config.hestia_browser_webtransport_keys') }}</label>
+        <input id="hestia_browser_webtransport_keys" type="text"
+               class="form-control" v-model="config.hestia_browser_webtransport_keys" />
+        <div class="form-text">{{ $t('config.hestia_browser_webtransport_keys_desc') }}</div>
+      </div>
+
+      <div class="mb-3">
+        <label for="hestia_browser_websocket_url" class="form-label">{{ $t('config.hestia_browser_websocket_url') }}</label>
+        <input id="hestia_browser_websocket_url" type="text"
+               class="form-control" v-model="config.hestia_browser_websocket_url" />
+        <div class="form-text">{{ $t('config.hestia_browser_websocket_url_desc') }}</div>
+      </div>
+
+      <div class="mb-3">
+        <label for="hestia_browser_websocket_certificate" class="form-label">{{ $t('config.hestia_browser_websocket_certificate') }}</label>
+        <input id="hestia_browser_websocket_certificate" type="text"
+               class="form-control" v-model="config.hestia_browser_websocket_certificate" />
+        <div class="form-text">{{ $t('config.hestia_browser_websocket_certificate_desc') }}</div>
+      </div>
+
+      <div class="mb-3">
+        <label for="hestia_browser_websocket_private_key" class="form-label">{{ $t('config.hestia_browser_websocket_private_key') }}</label>
+        <input id="hestia_browser_websocket_private_key" type="text"
+               class="form-control" v-model="config.hestia_browser_websocket_private_key" />
+        <div class="form-text">{{ $t('config.hestia_browser_websocket_private_key_desc') }}</div>
+      </div>
+    </details>
   </div>
 </template>
 

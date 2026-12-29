@@ -14,6 +14,61 @@ const config = ref(props.config)
 
 <template>
   <div class="config-page">
+    <h2 class="config-heading">{{ $t('config.section_encoder') }}</h2>
+
+    <!-- Encoder -->
+    <div class="mb-3">
+      <label for="encoder" class="form-label">{{ $t('config.encoder') }}</label>
+      <select id="encoder" class="form-select" v-model="config.encoder">
+        <option value="">{{ $t('_common.autodetect') }}</option>
+        <PlatformLayout :platform="platform">
+          <template #linux>
+            <option value="nvenc">NVIDIA NVENC</option>
+            <option value="vaapi">VA-API</option>
+            <option value="vulkan">{{ $t('config.encoder_vulkan') }}</option>
+          </template>
+        </PlatformLayout>
+        <option value="software">{{ $t('config.encoder_software') }}</option>
+      </select>
+      <div class="form-text">{{ $t('config.encoder_desc') }}</div>
+      <div v-if="config.encoder === 'vulkan'" class="form-text">{{ $t('config.encoder_vulkan_desc') }}</div>
+    </div>
+
+    <!-- Capture -->
+    <div class="mb-3">
+      <label for="capture" class="form-label">{{ $t('config.capture') }}</label>
+      <select id="capture" class="form-select" v-model="config.capture">
+        <option value="">{{ $t('_common.autodetect') }}</option>
+        <PlatformLayout :platform="platform">
+          <template #linux>
+            <option value="nvfbc">NvFBC</option>
+            <option value="wlr">wlroots</option>
+            <option value="kms">KMS</option>
+            <option value="x11">X11</option>
+          </template>
+        </PlatformLayout>
+      </select>
+      <div class="form-text">{{ $t('config.capture_desc') }}</div>
+    </div>
+
+    <!-- Strict GPU-only streaming (beta) -->
+    <Checkbox class="mb-3"
+              id="strict_gpu_only"
+              locale-prefix="config"
+              v-model="config.strict_gpu_only"
+              default="false"
+    ></Checkbox>
+
+    <!-- Ignore Encoder Probe Failure -->
+    <Checkbox class="mb-3"
+              id="ignore_encoder_probe_failure"
+              locale-prefix="config"
+              v-model="config.ignore_encoder_probe_failure"
+              default="false"
+    ></Checkbox>
+
+    <h2 class="config-heading">{{ $t('config.section_loss') }}</h2>
+
     <!-- FEC Percentage -->
     <div class="mb-3">
       <label for="fec_percentage" class="form-label">{{ $t('config.fec_percentage') }}</label>
@@ -36,6 +91,7 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.adaptive_fec_max_percentage_desc') }}</div>
     </div>
 
+    <h2 class="config-heading">{{ $t('config.section_quality') }}</h2>
     <!-- Quantization Parameter -->
     <div class="mb-3">
       <label for="qp" class="form-label">{{ $t('config.qp') }}</label>
@@ -58,45 +114,7 @@ const config = ref(props.config)
               default="true"
     ></Checkbox>
 
-    <!-- ENVVAR compatibility mode -->
-    <Checkbox class="mb-3"
-              id="envvar_compatibility_mode"
-              locale-prefix="config"
-              v-model="config.envvar_compatibility_mode"
-              default="false"
-    ></Checkbox>
-
-    <!-- Legacy ordering -->
-    <Checkbox class="mb-3"
-              id="legacy_ordering"
-              locale-prefix="config"
-              v-model="config.legacy_ordering"
-              default="false"
-    ></Checkbox>
-
-    <!-- Ignore Encoder Probe Failure -->
-    <Checkbox class="mb-3"
-              id="ignore_encoder_probe_failure"
-              locale-prefix="config"
-              v-model="config.ignore_encoder_probe_failure"
-              default="false"
-    ></Checkbox>
-
-    <!-- Experimental PyroWave codec -->
-    <Checkbox class="mb-3"
-              id="pyrowave"
-              locale-prefix="config"
-              v-model="config.pyrowave"
-              default="false"
-    ></Checkbox>
-
-    <!-- Strict GPU-only streaming (beta) -->
-    <Checkbox class="mb-3"
-              id="strict_gpu_only"
-              locale-prefix="config"
-              v-model="config.strict_gpu_only"
-              default="false"
-    ></Checkbox>
+    <h2 class="config-heading">{{ $t('config.section_formats') }}</h2>
 
     <!-- HEVC Support -->
     <div class="mb-3">
@@ -138,41 +156,31 @@ const config = ref(props.config)
       <div class="form-text">{{ $t('config.av1_mode_desc') }}</div>
     </div>
 
-    <!-- Capture -->
-    <div class="mb-3">
-      <label for="capture" class="form-label">{{ $t('config.capture') }}</label>
-      <select id="capture" class="form-select" v-model="config.capture">
-        <option value="">{{ $t('_common.autodetect') }}</option>
-        <PlatformLayout :platform="platform">
-          <template #linux>
-            <option value="nvfbc">NvFBC</option>
-            <option value="wlr">wlroots</option>
-            <option value="kms">KMS</option>
-            <option value="x11">X11</option>
-          </template>
-        </PlatformLayout>
-      </select>
-      <div class="form-text">{{ $t('config.capture_desc') }}</div>
-    </div>
+    <!-- Experimental PyroWave codec -->
+    <Checkbox class="mb-3"
+              id="pyrowave"
+              locale-prefix="config"
+              v-model="config.pyrowave"
+              default="false"
+    ></Checkbox>
 
-    <!-- Encoder -->
-    <div class="mb-3">
-      <label for="encoder" class="form-label">{{ $t('config.encoder') }}</label>
-      <select id="encoder" class="form-select" v-model="config.encoder">
-        <option value="">{{ $t('_common.autodetect') }}</option>
-        <PlatformLayout :platform="platform">
-          <template #linux>
-            <option value="nvenc">NVIDIA NVENC</option>
-            <option value="vaapi">VA-API</option>
-            <option value="vulkan">{{ $t('config.encoder_vulkan') }}</option>
-          </template>
-        </PlatformLayout>
-        <option value="software">{{ $t('config.encoder_software') }}</option>
-      </select>
-      <div class="form-text">{{ $t('config.encoder_desc') }}</div>
-      <div v-if="config.encoder === 'vulkan'" class="form-text">{{ $t('config.encoder_vulkan_desc') }}</div>
-    </div>
+    <h2 class="config-heading">{{ $t('config.section_older') }}</h2>
 
+    <!-- ENVVAR compatibility mode -->
+    <Checkbox class="mb-3"
+              id="envvar_compatibility_mode"
+              locale-prefix="config"
+              v-model="config.envvar_compatibility_mode"
+              default="false"
+    ></Checkbox>
+
+    <!-- Legacy ordering -->
+    <Checkbox class="mb-3"
+              id="legacy_ordering"
+              locale-prefix="config"
+              v-model="config.legacy_ordering"
+              default="false"
+    ></Checkbox>
   </div>
 </template>
 
