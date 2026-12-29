@@ -35,11 +35,44 @@ namespace platf::kwin {
     bool fixed_valid(double value) {
       return std::isfinite(value) && value >= -8388608.0 && value < 8388608.0;
     }
+
+    // The part of xdg-output that tells an output's logical size. Written out
+    // here because the host already links the generated code for it.
+    extern const wl_interface xdg_output_interface;
+    const wl_interface *xdg_output_types[] {nullptr, nullptr, &xdg_output_interface, &wl_output_interface};
+    const wl_message xdg_output_manager_requests[] {
+      {"destroy", "", xdg_output_types},
+      {"get_xdg_output", "no", xdg_output_types + 2},
+    };
+    const wl_message xdg_output_requests[] {
+      {"destroy", "", xdg_output_types},
+    };
+    const wl_message xdg_output_events[] {
+      {"logical_position", "ii", xdg_output_types},
+      {"logical_size", "ii", xdg_output_types},
+      {"done", "", xdg_output_types},
+    };
+    const wl_interface xdg_output_interface {"zxdg_output_v1", 1, 1, xdg_output_requests, 3, xdg_output_events};
+    const wl_interface xdg_output_manager_interface {"zxdg_output_manager_v1", 1, 2, xdg_output_manager_requests, 0, nullptr};
+
+    struct xdg_output_listener_t {
+      void (*logical_position)(void *data, wl_proxy *, std::int32_t x, std::int32_t y);
+      void (*logical_size)(void *data, wl_proxy *, std::int32_t width, std::int32_t height);
+      void (*done)(void *data, wl_proxy *);
+    };
+
+    void destroy_xdg(wl_proxy *proxy) {
+      if (proxy) {
+        wl_proxy_marshal(proxy, 0);
+        wl_proxy_destroy(proxy);
+      }
+    }
   }  // namespace
 
   struct connection_t::impl_t {
     struct monitor_t {
       wl_output *proxy {};
+      wl_proxy *xdg {};
       std::uint32_t global {};
       output_t info;
       bool removed {};
@@ -55,6 +88,7 @@ namespace platf::kwin {
     mutable std::mutex mutex;
     wl_display *display {};
     wl_registry *registry {};
+    wl_proxy *xdg_manager {};
     org_kde_kwin_fake_input *input {};
     zkde_screencast_unstable_v1 *capture {};
     zkde_screencast_stream_unstable_v1 *stream {};
@@ -66,6 +100,7 @@ namespace platf::kwin {
     std::uint64_t serial {};
     bool node_ready {};
     bool dead {};
+    bool resized {};
     std::string failure;
 
     ~impl_t() {
@@ -79,8 +114,10 @@ namespace platf::kwin {
         zkde_screencast_unstable_v1_destroy(capture);
       }
       for (const auto &monitor : monitors) {
+        destroy_xdg(monitor->xdg);
         wl_output_destroy(monitor->proxy);
       }
+      destroy_xdg(xdg_manager);
       if (registry) {
         wl_registry_destroy(registry);
       }
@@ -154,9 +191,9 @@ namespace platf::kwin {
       if (wl_display_dispatch_pending(display) < 0) {
         fail("Private Wayland protocol error");
       }
-      if (selected && (selected->info.width != geometry.width || selected->info.height != geometry.height ||
-                       selected->info.x != geometry.x || selected->info.y != geometry.y || selected->info.scale != geometry.scale)) {
-        fail("Private output geometry changed; a new capture session is required");
+      if (selected && selected->info != geometry) {
+        resized = resized || selected->info.width != geometry.width || selected->info.height != geometry.height;
+        geometry = selected->info;
       }
       return !dead;
     }
@@ -183,6 +220,30 @@ namespace platf::kwin {
         fail("Private compositor synchronization timed out");
       }
       return complete && !dead;
+    }
+
+    /// Ask for every output's logical size, once the registry has been read.
+    void request_logical_sizes() {
+      if (!xdg_manager) {
+        return;
+      }
+      static const xdg_output_listener_t listener {
+        [](void *, wl_proxy *, std::int32_t, std::int32_t) {
+        },
+        [](void *data, wl_proxy *, std::int32_t width, std::int32_t height) {
+          auto &info = static_cast<monitor_t *>(data)->info;
+          info.logical_width = width;
+          info.logical_height = height;
+        },
+        [](void *, wl_proxy *) {
+        },
+      };
+      for (const auto &monitor : monitors) {
+        monitor->xdg = wl_proxy_marshal_constructor(xdg_manager, 1, &xdg_output_interface, nullptr, monitor->proxy);
+        if (monitor->xdg) {
+          wl_proxy_add_listener(monitor->xdg, reinterpret_cast<void (**)()>(const_cast<xdg_output_listener_t *>(&listener)), monitor.get());
+        }
+      }
     }
 
     static void announced(void *data, wl_registry *registry, std::uint32_t name, const char *interface, std::uint32_t version) {
@@ -217,6 +278,8 @@ namespace platf::kwin {
         };
         wl_output_add_listener(monitor->proxy, &listener, monitor.get());
         self.monitors.emplace_back(std::move(monitor));
+      } else if (std::strcmp(interface, xdg_output_manager_interface.name) == 0 && !self.xdg_manager) {
+        self.xdg_manager = static_cast<wl_proxy *>(wl_registry_bind(registry, name, &xdg_output_manager_interface, 1));
       } else if (self.input_requested && std::strcmp(interface, "org_kde_kwin_fake_input") == 0 && version >= 5 && !self.input) {
         // Binding fake input adds an input device in KWin even before authentication.
         self.input_global = name;
@@ -273,7 +336,12 @@ namespace platf::kwin {
     }
     static const wl_registry_listener listener {impl_t::announced, impl_t::removed};
     wl_registry_add_listener(state->registry, &listener, state.get());
-    if (!state->sync() || !state->sync()) {
+    if (!state->sync()) {
+      error = state->failure;
+      return nullptr;
+    }
+    state->request_logical_sizes();
+    if (!state->sync()) {
       error = state->failure;
       return nullptr;
     }
@@ -303,8 +371,14 @@ namespace platf::kwin {
     return std::unique_ptr<connection_t>(new connection_t(std::move(state)));
   }
 
-  const output_t &connection_t::output() const {
+  output_t connection_t::output() const {
+    std::lock_guard lock(impl->mutex);
     return impl->geometry;
+  }
+
+  bool connection_t::resized() const {
+    std::lock_guard lock(impl->mutex);
+    return impl->resized;
   }
 
   bool connection_t::start_capture(bool cursor, std::uint64_t &serial, std::string &error) {

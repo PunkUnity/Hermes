@@ -183,6 +183,19 @@ TEST(ProcessHdrSetting, OffWinsOverTheClient) {
   }
 }
 
+TEST(ProcessHdrSetting, AResumeTakesTheHdrOfItsDetachedDesktop) {
+  for (const bool desktop : {false, true}) {
+    for (const bool asked : {false, true}) {
+      rtsp_stream::launch_session_t launch {};
+      launch.enable_hdr = asked;
+      proc::follow_detached_hdr(desktop, launch);
+      EXPECT_EQ(launch.enable_hdr, desktop && asked);
+      // A client that asked for HDR may only have a 10-bit format.
+      EXPECT_EQ(launch.force_sdr, !desktop && asked);
+    }
+  }
+}
+
 TEST(HdrNotice, GivesOneReasonAndTheMostSpecificFirst) {
   EXPECT_TRUE(hdr_notice::reason({}).empty());
   EXPECT_NE(hdr_notice::reason({.started_in_sdr = true}).find("started in SDR"), std::string_view::npos);

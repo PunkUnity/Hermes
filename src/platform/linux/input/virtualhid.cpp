@@ -175,6 +175,9 @@ namespace platf {
       return;
     }
     auto *raw = static_cast<client_input_raw_t *>(input);
+    if (raw && kwin_input::active(raw->global)) {
+      return kwin_input::pen(raw, pen);
+    }
     if (raw && raw->virtualhid_devices) {
       virtualhid::pen_update(*raw->virtualhid_devices, touch_port, pen);
     }

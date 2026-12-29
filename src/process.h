@@ -205,6 +205,12 @@ namespace proc {
    */
   void apply_hdr_setting(const ctx_t &app, rtsp_stream::launch_session_t &launch_session);
 
+  /**
+   * Make a resume fit a Detached desktop whose monitor was started in HDR or in
+   * SDR for good. One in SDR streams in SDR, whatever the client asked for.
+   */
+  void follow_detached_hdr(bool desktop_hdr, rtsp_stream::launch_session_t &launch_session);
+
   /// Variables an app's launch changed, and the value of each before, if it had one.
   using environment_changes_t = std::vector<std::pair<std::string, std::optional<std::string>>>;
 

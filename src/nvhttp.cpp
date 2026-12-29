@@ -2400,6 +2400,9 @@ namespace nvhttp {
       return;
     }
 
+    // This also cleans up streams that have ended. A client that comes back at
+    // once would otherwise find its own last stream still listed.
+    const bool no_active_sessions {rtsp_stream::session_count() == 0};
     const auto isolated_current_appid = isolated_sessions_enabled ?
                                           proc::proc.running_for_client(named_cert_p->uuid) :
                                           0;
@@ -2437,7 +2440,6 @@ namespace nvhttp {
     // Newer Moonlight clients send localAudioPlayMode on /resume too,
     // so we should use it if it's present in the args and there are
     // no active sessions we could be interfering with.
-    const bool no_active_sessions {rtsp_stream::session_count() == 0};
     const bool no_active_shared_sessions {rtsp_stream::shared_session_count() == 0};
     if (no_active_sessions && args.find("localAudioPlayMode"s) != std::end(args)) {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));

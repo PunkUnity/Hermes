@@ -25,6 +25,21 @@ namespace platf::kwin {
     int width {};
     int height {};
     int scale {1};
+    // The size in the compositor's logical coordinates; 0 when it is not told.
+    int logical_width {};
+    int logical_height {};
+
+    bool operator==(const output_t &) const = default;
+
+    // How much one pixel of the picture is in logical coordinates. wl_output
+    // rounds a fractional scale up, so it serves only without a logical size.
+    double logical_per_pixel_x() const {
+      return logical_width > 0 && width > 0 ? static_cast<double>(logical_width) / width : 1.0 / scale;
+    }
+
+    double logical_per_pixel_y() const {
+      return logical_height > 0 && height > 0 ? static_cast<double>(logical_height) / height : 1.0 / scale;
+    }
   };
 
   /**
@@ -39,7 +54,10 @@ namespace platf::kwin {
     connection_t(const connection_t &) = delete;
     connection_t &operator=(const connection_t &) = delete;
 
-    const output_t &output() const;
+    // The output as it is now: its position, scale and mode can change.
+    output_t output() const;
+    // Whether its size in pixels changed since open(). A capture has to start over then.
+    bool resized() const;
     // The stream and its Wayland connection must outlive the PipeWire consumer.
     bool start_capture(bool cursor, std::uint64_t &serial, std::string &error);
     bool dispatch(std::chrono::milliseconds timeout);

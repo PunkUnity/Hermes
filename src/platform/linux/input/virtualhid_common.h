@@ -75,6 +75,7 @@ namespace platf {
 
     std::string session_tag;
     std::shared_ptr<kwin::connection_t> kwin;
+    bool kwin_input_lost = false;  ///< Input could not be sent, and that was logged.
     std::shared_ptr<lvh::Runtime> runtime;
     std::unique_ptr<lvh::Mouse> mouse;
     std::unique_ptr<lvh::Keyboard> keyboard;

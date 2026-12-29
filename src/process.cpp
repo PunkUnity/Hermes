@@ -183,6 +183,15 @@ namespace proc {
     launch_session.force_sdr = true;
   }
 
+  void follow_detached_hdr(bool desktop_hdr, rtsp_stream::launch_session_t &launch_session) {
+    if (desktop_hdr || !launch_session.enable_hdr) {
+      return;
+    }
+    BOOST_LOG(info) << "[Settings] HDR off: the Detached desktop was started in SDR.";
+    launch_session.enable_hdr = false;
+    launch_session.force_sdr = true;
+  }
+
   const char *on_disconnect(const ctx_t &app, const crypto::named_cert_t &client) {
     if (app.terminate_on_pause) {
       return "ends_app";
@@ -3826,9 +3835,10 @@ exec "$@"
       if (runtime->stopping.load()) {
         return false;
       }
-      if (runtime->detached_drm_hdr.has_value() && *runtime->detached_drm_hdr != launch_session->enable_hdr) {
-        launch_session->launch_error_message = "Start a fresh Detached desktop to change HDR on its virtual monitor.";
-        return false;
+      if (runtime->detached_drm_hdr.has_value()) {
+        // The monitor keeps the HDR it was started with. An SDR client of an
+        // HDR desktop gets its picture tone-mapped by the encoder.
+        follow_detached_hdr(*runtime->detached_drm_hdr, *launch_session);
       }
       const auto helper = find_detached_session_tool();
       const int width = static_cast<int>(launch_session->width ? launch_session->width : 1920);
