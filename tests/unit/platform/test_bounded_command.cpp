@@ -77,6 +77,17 @@ fi)SH";
   EXPECT_TRUE(ec);
 }
 
+TEST(RunAndWait, RunsACommandAfterOneThatCouldNotStart) {
+  // One launch uses the same error code for all of its prep commands.
+  std::error_code ec;
+  boost::filesystem::path working_dir;
+  const auto environment = boost::this_process::environment();
+  EXPECT_EQ(proc::run_and_wait(false, "/etc/passwd", working_dir, environment, nullptr, ec), -1);
+  EXPECT_EQ(ec, std::errc::permission_denied);
+  EXPECT_EQ(proc::run_and_wait(false, "sh -c \"exit 3\"", working_dir, environment, nullptr, ec), 3);
+  EXPECT_FALSE(ec);
+}
+
 TEST(RunAndWait, DoesNotKeepOtherChildrenFromBeingReaped) {
   // A pause command may run for as long as the app does.
   std::thread waiting([]() {

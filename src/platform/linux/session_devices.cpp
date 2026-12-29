@@ -273,6 +273,7 @@ namespace platf::session_devices {
   }
 
   bp::child run_command(const plan_t *plan, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+    ec.clear();  // Only a failure is written to it.
     // First, so start_dir's chdir happens inside the joined namespace.
     auto setup = bp::extend::on_exec_setup([plan](auto &) {
       if (plan) {

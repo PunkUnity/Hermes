@@ -520,6 +520,9 @@ std::string get_local_ip_for_gateway() {
 }
 
   bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+    // Only a failure is written to it. An old one would make the caller drop
+    // this child, and that kills it.
+    ec.clear();
     // clang-format off
     if (!group) {
       if (!file) {
