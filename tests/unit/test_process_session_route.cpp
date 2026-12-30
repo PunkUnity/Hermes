@@ -4,10 +4,14 @@
  */
 #include "../tests_common.h"
 
+#include <filesystem>
+#include <fstream>
 #include <src/config.h>
 #include <src/hdr_notice.h>
 #include <src/nvhttp.h>
 #include <src/process.h>
+#include <string>
+#include <unistd.h>
 
 TEST(ProcessSessionRoute, VirtualDisplayRequestIsExplicitPolicy) {
   proc::ctx_t app {};
@@ -165,8 +169,10 @@ TEST_F(VirtualDisplayMode, IsTheSameWhenTheAppIsResumed) {
 TEST(PreparedScaleFactor, IsReadByAResumeAndKeptForTheNextLaunch) {
   const std::string client = "prepared-scale-test";
   EXPECT_FALSE(nvhttp::prepared_scale_factor(client));
-  nvhttp::store_hestia_session_prepare(client, {.scale_factor = 100});
+  EXPECT_FALSE(nvhttp::prepared_virtual_display(client));
+  nvhttp::store_hestia_session_prepare(client, {.virtual_display = false, .scale_factor = 100});
   EXPECT_EQ(nvhttp::prepared_scale_factor(client), 100);
+  EXPECT_EQ(nvhttp::prepared_virtual_display(client), false);
   EXPECT_TRUE(nvhttp::take_hestia_session_prepare(client));
   EXPECT_FALSE(nvhttp::prepared_scale_factor(client));
 }
@@ -423,6 +429,40 @@ TEST(ProcessSessionRoute, MigrationRenamesSessionType) {
     EXPECT_FALSE(app.contains("session-type"));
   }
   EXPECT_EQ(tree["version"], 7);
+}
+
+TEST(ProcessSessionRoute, OnlyADisplayThatTakesAnotherModeKeepsTheAppUndisturbed) {
+  const auto saved_video = config::video;
+  const auto saved_file = config::stream.file_apps;
+  const auto file = std::filesystem::temp_directory_path() / ("hermes-modes-" + std::to_string(::getpid()) + ".json");
+  std::ofstream {file} << R"({"version": 7, "env": {}, "apps": [
+    {"name": "Host", "uuid": "host", "cmd": "true", "host-session": true},
+    {"name": "Game", "uuid": "game", "cmd": "true", "isolation-method": "gamescope"},
+    {"name": "Desk", "uuid": "desk", "isolation-method": "kwin_virtual"}
+  ]})";
+  config::stream.file_apps = file.string();
+  config::video.virtual_display_backend = "hermes_kms";
+  config::video.hermes_kms_isolated_sessions = true;
+  proc::refresh(config::stream.file_apps);
+
+  const auto answer = [](const std::string &name) {
+    for (const auto &app : proc::proc.get_apps()) {
+      if (app.name == name) {
+        return nvhttp::describe_applied_settings(app.id, {}, true, 100, true)["on_disconnect"].get<std::string>();
+      }
+    }
+    return std::string {"no such app"};
+  };
+  config::video.hermes_kms_session_compositor = "plasma";
+  EXPECT_EQ(answer("Host"), "keeps_app");
+  EXPECT_EQ(answer("Game"), "disturbs_app");
+  EXPECT_EQ(answer("Desk"), "keeps_app");
+  config::video.hermes_kms_session_compositor = "weston";
+  EXPECT_EQ(answer("Desk"), "disturbs_app");
+
+  config::video = saved_video;
+  config::stream.file_apps = saved_file;
+  std::filesystem::remove(file);
 }
 
 TEST(ProcessSessionRoute, OnlyAnAppThatNothingHappensToSurvivesADisconnect) {

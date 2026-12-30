@@ -244,7 +244,9 @@ namespace proc {
    * What happens to an app when its last stream ends: "ends_app",
    * "runs_commands" (the app's pause or the device's undo commands) or
    * "keeps_app". A client that wants to start its stream again by itself, in
-   * another mode, may only do so with the last one.
+   * another mode, may only do so with the last one. Session prepare turns that
+   * into "disturbs_app" when the app goes on, but its display does not take
+   * another mode in place, or takes none at all.
    */
   const char *on_disconnect(const ctx_t &app, const crypto::named_cert_t &client);
 
@@ -466,6 +468,7 @@ namespace proc {
       bool sdr_desktop;  ///< On a private desktop that has no HDR.
       bool started_in_sdr;  ///< Its programs were started with HDR turned off.
       bool terminate_on_pause;  ///< It ends with its last stream.
+      bool fixed_mode;  ///< Its display keeps the mode it was started with.
     };
 
     /// The app's state when it is running and this client can resume it.

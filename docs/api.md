@@ -199,7 +199,10 @@ values and the `source` that decided (`client`, `app_forced`, `app`,
 `private_desktop` or `display_backend`, which cannot do HDR). The client's choice wins
 unless an app forces its own setting; a client can show where that happened.
 `on_disconnect` says what happens to the app when the stream ends: `ends_app`,
-`runs_commands` (its pause commands, or the device's undo commands) or
+`runs_commands` (its pause commands, or the device's undo commands),
+`disturbs_app` (it goes on, but its display is replaced for another mode, as
+with EVDI and with one display per client, which can move its windows; or its
+display never changes its mode, as in a Gamescope session of its own) or
 `keeps_app`. Only with the last one may a client end its stream and start it
 again by itself, for example to follow another screen.
 

@@ -131,6 +131,13 @@ namespace nvhttp {
       display_source = "isolated_session";
     }
     const auto scale = proc::decide_scale_factor(*app, probe, config::video.default_scale_factor);
+    std::string on_disconnect = proc::on_disconnect(*app, client);
+    // Of the sessions with a display of their own, only the Plasma desktop takes another mode.
+    const bool fixed_mode = route == proc::session_route_e::isolated_application ||
+                            (route == proc::session_route_e::isolated_desktop && config::video.hermes_kms_session_compositor != "plasma");
+    if (fixed_mode && on_disconnect == "keeps_app") {
+      on_disconnect = "disturbs_app";
+    }
 
     return {
       {"virtual_display", {
@@ -148,7 +155,7 @@ namespace nvhttp {
         {"effective", hdr && app->hdr != "off" && !sdr_desktop},
         {"source", app->hdr == "off" ? "app_forced" : sdr_desktop ? "private_desktop" : "client"},
       }},
-      {"on_disconnect", proc::on_disconnect(*app, client)},
+      {"on_disconnect", on_disconnect},
     };
   }
 
@@ -1906,6 +1913,8 @@ namespace nvhttp {
   static bool gets_own_display(const rtsp_stream::launch_session_t &launch_session) {
     return VDISPLAY::sharedMultiOutputBackendSelected() &&
            config::video.hermes_kms_multi_output &&
+           // Hermes makes no displays there; every client gets Gamescope's.
+           platf::detect_session_environment().kind != platf::session_environment_e::gamescope_session &&
            (proc::proc.virtual_display || launch_session.virtual_display || config::video.headless_mode);
   }
 
@@ -2542,6 +2551,14 @@ namespace nvhttp {
     launch_session->dolby_vision_game = current_app != apps.end() && current_app->dolby_vision_game;
     launch_session->game_hdr_mapping = current_app != apps.end() && current_app->game_hdr_mapping;
     if (!isolated_resume && current_app != apps.end()) {
+      // The client's and the app's choice count as they do for a launch.
+      // Otherwise a client whose app runs on the monitor could get an empty
+      // virtual display of its own. The app's default is not asked: the app
+      // already has its place.
+      launch_session->client_virtual_display = prepared_virtual_display(named_cert_p->uuid);
+      if (launch_session->client_virtual_display || current_app->force_virtual_display) {
+        launch_session->virtual_display = proc::launch_requests_virtual_display(*current_app, *launch_session, config::video.headless_mode);
+      }
       proc::apply_hdr_setting(*current_app, *launch_session);
     }
 
@@ -2984,6 +3001,15 @@ namespace nvhttp {
       return std::nullopt;
     }
     return static_cast<int>(it->second.prepare.scale_factor);
+  }
+
+  std::optional<bool> prepared_virtual_display(const std::string &client_uuid) {
+    std::lock_guard lock(pending_hestia_session_prepares_mutex);
+    const auto it = pending_hestia_session_prepares.find(client_uuid);
+    if (it == pending_hestia_session_prepares.end() || it->second.expires_at < std::chrono::steady_clock::now()) {
+      return std::nullopt;
+    }
+    return it->second.prepare.virtual_display;
   }
 
   void clear_hestia_session_prepare(const std::string &client_uuid) {

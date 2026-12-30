@@ -166,13 +166,16 @@ namespace nvhttp {
    */
   std::optional<int> prepared_scale_factor(const std::string &client_uuid);
 
+  /// The virtual display choice this client last prepared, without taking the prepare. For /resume, too.
+  std::optional<bool> prepared_virtual_display(const std::string &client_uuid);
+
   /**
    * What the next launch of app `app_id` will apply for the settings a client
    * asks for, and who decides each one: {"virtual_display": {"requested",
    * "effective", "source"}, "scale_factor": {...}, "hdr": {...}}. Sources: "client",
    * "app_forced", "app", "host_default", "headless", "isolated_session", and
    * for hdr "private_desktop", which has none. "on_disconnect" is
-   * proc::on_disconnect().
+   * proc::on_disconnect(), or "disturbs_app" (see there).
    * Null when no app has that id.
    */
   nlohmann::json describe_applied_settings(const std::string &app_id, const crypto::named_cert_t &client, bool virtual_display, int scale_factor, bool hdr);

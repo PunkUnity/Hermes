@@ -5157,6 +5157,7 @@ exec "$@"
         .sdr_desktop = desktop && !runtime->detached_drm_hdr.has_value(),
         .started_in_sdr = desktop ? !runtime->detached_drm_hdr.value_or(true) : runtime->started_in_sdr,
         .terminate_on_pause = runtime->app.terminate_on_pause,
+        .fixed_mode = !runtime->user_unit,
       };
     }
     if (const int app = running(); app <= 0 || std::to_string(app) != app_id) {
@@ -5169,6 +5170,7 @@ exec "$@"
       .sdr_desktop = false,
       .started_in_sdr = _started_in_sdr && (!_app.cmd.empty() || !_app.detached.empty()),
       .terminate_on_pause = _app.terminate_on_pause,
+      .fixed_mode = false,
     };
   }
 

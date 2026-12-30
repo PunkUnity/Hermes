@@ -2208,8 +2208,8 @@ namespace confighttp {
    * `host_default` when the client's value is not used, `headless`, or
    * `isolated_session` for an app that always runs on a display of its own).
    * `on_disconnect` says what the end of the stream does to the app
-   * (`ends_app`, `runs_commands` or `keeps_app`). `settings` is null when no
-   * app has the requested id.
+   * (`ends_app`, `runs_commands`, `disturbs_app` or `keeps_app`). `settings`
+   * is null when no app has the requested id.
    */
   void prepare_hestia_session(resp_https_t response, req_https_t request) {
     if (!authenticate_hestia_client(response, request, crypto::PERM::launch, "session prepare")) {
@@ -2300,10 +2300,19 @@ namespace confighttp {
       // With no monitor lit, the launch makes a virtual display on the desktop
       // even when nothing asked for one (see "No monitor is lit on this host"
       // in process.cpp), so the stream is that display.
-      if (!desktop_virtual_display && !isolated && hdr) {
+      const bool keeps_app = applied.is_object() && applied.value("on_disconnect", std::string {}) == "keeps_app";
+      const bool own_display = VDISPLAY::sharedMultiOutputBackendSelected() && config::video.hermes_kms_multi_output;
+      const auto virtual_display_kind = VDISPLAY::sdrVirtualDisplay();
+      // Another mode unplugs an EVDI monitor, and a client's own display is
+      // removed with its stream. Either moves the app's windows.
+      const bool new_mode_disturbs = own_display || virtual_display_kind == VDISPLAY::sdr_display_e::evdi;
+      // A running app stays on the display it has, unless each client gets its own.
+      const bool stays = running && (running->virtual_display || running->isolated || !own_display);
+      // Asking the compositor for its monitors can take a while.
+      if (!desktop_virtual_display && !isolated && (hdr || (keeps_app && new_mode_disturbs && !stays))) {
         const bool monitor_lit = video::display_present();
-        BOOST_LOG(info) << "[HestiaAPI] HDR prepare without a virtual display: a monitor is "sv
-                        << (monitor_lit ? "lit, so the stream is that monitor."sv : "not lit, so the launch makes a virtual display."sv);
+        BOOST_LOG(info) << "[HestiaAPI] Prepare without a virtual display: a monitor is "sv
+                        << (monitor_lit ? "lit, so the stream is that monitor."sv : "not lit, so the launch wakes one or makes a virtual display."sv);
         desktop_virtual_display = !monitor_lit;
         if (!monitor_lit && VDISPLAY::canWakeMonitor()) {
           BOOST_LOG(info) << "[HestiaAPI] A monitor is only asleep. The launch wakes it, so the stream is that monitor."sv;
@@ -2314,19 +2323,22 @@ namespace confighttp {
       auto notices = plasma_hdr_notices(
         desktop_virtual_display, hdr && !wlr_sdr_capture, app["launch_mode"].get<std::string>()
       );
-      if (hdr) {
+      if (hdr || keeps_app) {
         // A running app stays on the display it has, unless each client gets
         // its own. Inside a Gamescope session Hermes makes none.
-        const bool own_display = VDISPLAY::sharedMultiOutputBackendSelected() && config::video.hermes_kms_multi_output;
-        const bool on_virtual_display = running && (running->virtual_display || running->isolated || !own_display) ?
+        const bool on_virtual_display = stays ?
                                           running->virtual_display :
                                           desktop_virtual_display && platf::detect_session_environment().kind != platf::session_environment_e::gamescope_session;
-        if (on_virtual_display) {
-          const auto display = VDISPLAY::sdrVirtualDisplay();
-          sdr.evdi_display = display == VDISPLAY::sdr_display_e::evdi;
-          sdr.hyprland_display = display == VDISPLAY::sdr_display_e::hyprland;
+        if (keeps_app && ((on_virtual_display && new_mode_disturbs) || (running && running->fixed_mode))) {
+          applied["on_disconnect"] = "disturbs_app";
         }
-        hdr = !hdr_notice::stream_is_sdr(sdr);
+        if (hdr && on_virtual_display) {
+          sdr.evdi_display = virtual_display_kind == VDISPLAY::sdr_display_e::evdi;
+          sdr.hyprland_display = virtual_display_kind == VDISPLAY::sdr_display_e::hyprland;
+        }
+        if (hdr) {
+          hdr = !hdr_notice::stream_is_sdr(sdr);
+        }
       }
       bool wlr_sdr_notice = false;
       if (hdr && wlr_sdr_capture) {
