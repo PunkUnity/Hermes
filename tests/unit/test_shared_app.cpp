@@ -21,6 +21,7 @@
 
 namespace proc {
   extern std::chrono::milliseconds shared_app_wait;
+  extern std::chrono::milliseconds tell_streams_wait;
   void seed_shared_app_for_test(const ctx_t &app, const std::string &command, std::optional<bool> previous_started = std::nullopt);
   void begin_launch_for_test();
 }  // namespace proc
@@ -39,6 +40,7 @@ namespace {
 
     void TearDown() override {
       proc::shared_app_wait = saved_wait;
+      proc::tell_streams_wait = saved_tell_wait;
       proc::proc.terminate();
       EXPECT_TRUE(proc::proc.wait_until_settled(5s));
       config::stream.file_apps = saved_file;
@@ -78,6 +80,7 @@ namespace {
 
     const std::string saved_file = config::stream.file_apps;
     const std::chrono::milliseconds saved_wait = proc::shared_app_wait;
+    const std::chrono::milliseconds saved_tell_wait = proc::tell_streams_wait;
     const fs::path directory = fs::temp_directory_path() / ("hermes-shared-app-" + std::to_string(::getpid()));
   };
 }  // namespace
@@ -136,6 +139,82 @@ TEST_F(SharedApp, NobodyWaitsForTheThreadThatEndsIt) {
   EXPECT_TRUE(proc::proc.get_running_app_uuid().empty());
   closer.join();
   EXPECT_EQ(undone().size(), 1u);
+}
+
+TEST_F(SharedApp, TheControlThreadDoesNotCleanUpAfterIt) {
+  auto app = app_with_undo();
+  app.prep_cmds.clear();
+  app.prep_cmds.emplace_back("", "sh -c \"while [ ! -e " + (directory / "release").string() + " ]; do sleep 0.01; done; echo done >> " + (directory / "undo").string() + "\"", false);
+
+  for (std::size_t run = 1; run <= 2; ++run) {
+    fs::remove(directory / "release");
+    proc::seed_shared_app_for_test(app, "true");
+
+    // The streams end while the undo command runs.
+    EXPECT_TRUE(eventually([]() {
+      return !proc::proc.any_running();
+    }));
+    EXPECT_FALSE(proc::proc.wait_until_settled(0ms));
+    EXPECT_FALSE(proc::proc.any_running());
+    EXPECT_EQ(undone().size(), run - 1);
+
+    std::ofstream {directory / "release"};
+    EXPECT_TRUE(proc::proc.wait_until_settled(5s));
+    EXPECT_FALSE(proc::proc.any_running());
+    EXPECT_EQ(undone().size(), run);
+  }
+}
+
+TEST_F(SharedApp, TheNextAppWaitsUntilTheStreamsKnow) {
+  auto app = app_with_undo();
+  app.prep_cmds.clear();
+  const auto cleanup_claimed = []() {
+    return proc::proc.any_running() && !proc::proc.wait_until_settled(0ms);
+  };
+
+  proc::tell_streams_wait = 30s;
+  proc::seed_shared_app_for_test(app, "true");
+  EXPECT_TRUE(eventually(cleanup_claimed));
+  EXPECT_FALSE(proc::proc.wait_until_settled(100ms));
+  EXPECT_TRUE(eventually([]() {
+    return !proc::proc.any_running();
+  }));
+  EXPECT_TRUE(proc::proc.wait_until_settled(5s));
+
+  // Nobody asks: the next app doesn't wait for long.
+  proc::tell_streams_wait = 1s;
+  proc::seed_shared_app_for_test(app, "true");
+  EXPECT_TRUE(eventually(cleanup_claimed));
+  EXPECT_TRUE(proc::proc.wait_until_settled(5s));
+}
+
+TEST_F(SharedApp, IsNotPausedOnceItEndedByItself) {
+  auto app = app_with_undo();
+  app.exit_timeout = 10s;
+  app.state_cmds.emplace_back("", "touch " + (directory / "paused").string(), false);
+
+  // The app ends, but leaves a process behind that ignores the request to close.
+  const auto ready = (directory / "ready").string();
+  const auto release = (directory / "release").string();
+  proc::seed_shared_app_for_test(app, "sh -c \"(trap '' TERM; touch " + ready + "; while [ ! -e " + release + " ]; do sleep 0.01; done) & while [ ! -e " + ready + " ]; do sleep 0.01; done\"");
+  ASSERT_TRUE(eventually([&ready]() {
+    return fs::exists(ready) && proc::proc.any_running() && !proc::proc.wait_until_settled(0ms);
+  }));
+  EXPECT_EQ(proc::proc.running(), 4711);
+  proc::proc.pause();
+  std::ofstream {release};
+  EXPECT_TRUE(proc::proc.wait_until_settled(5s));
+  std::this_thread::sleep_for(100ms);
+  EXPECT_FALSE(fs::exists(directory / "paused"));
+
+  // A client that quits the app ends the last stream first, which still pauses it.
+  proc::seed_shared_app_for_test(app, "sleep 30");
+  EXPECT_TRUE(proc::proc.quit_launch(proc::proc.current_launch(), []() {
+    proc::proc.pause();
+  }));
+  EXPECT_TRUE(eventually([this]() {
+    return fs::exists(directory / "paused");
+  }));
 }
 
 TEST_F(SharedApp, AReloadLeavesTheListsOthersReadAlone) {

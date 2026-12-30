@@ -411,7 +411,10 @@ namespace proc {
     int running_for_client(const std::string &client_uuid);
     std::string running_app_uuid_for_client(const std::string &client_uuid);
 
-    /** True while either the legacy global app or an isolated runtime lives. */
+    /**
+     * True while either the legacy global app or an isolated runtime lives.
+     * For the control thread: it never waits here for the global app's cleanup.
+     */
     bool any_running();
 
     /** Copy the environment belonging to an isolated runtime, or the base env. */
@@ -508,8 +511,12 @@ namespace proc {
     /// Claim the app for a launch, or release it after one. Both with the lock held.
     void begin_launch();
     void finish_launch(bool started);
+    /// What running() returns. The control thread asks for_streams: an app that
+    /// ended by itself is then cleaned up on another thread.
+    int app_running(bool for_streams);
     /// End the app and settle. For the thread that moved the phase to closing.
-    void end_app(bool immediate, bool needs_refresh);
+    /// With tell_streams, not before the control thread saw that the app is gone.
+    void end_app(bool immediate, bool needs_refresh, bool tell_streams = false);
     void tear_down(bool immediate);
 
   #ifdef HERMES_TESTS
@@ -520,6 +527,8 @@ namespace proc {
     app_phase_e _phase = app_phase_e::settled;
     std::uint64_t _launch = 0;  ///< Counts launches. A failed one uses up its number.
     bool _launch_pending = false;  ///< That launch has not finished yet.
+    bool _exited = false;  ///< The app ended by itself, and the control thread has it cleaned up.
+    bool _streams_know = false;  ///< The control thread saw that the app which ended by itself is gone.
     int _app_id = 0;
     std::string _app_name;
 

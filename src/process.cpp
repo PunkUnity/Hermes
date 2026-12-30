@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -113,13 +114,17 @@ namespace proc {
   /// list. Held only to look or to change them, never while waiting for a game, a
   /// command or a display. Taken last where another lock is held too.
   static std::mutex shared_app_mutex;
+  /// Cleans up after an app that ended by itself while clients stream. Guarded by shared_app_mutex.
+  static std::future<void> app_cleanup;
   /// Signalled whenever the shared app's phase changes.
   static std::condition_variable shared_app_changed;
   /// How long a launch waits for another thread to finish with the shared app.
   #ifdef HERMES_TESTS
   std::chrono::milliseconds shared_app_wait = 10s;
+  std::chrono::milliseconds tell_streams_wait = 300ms;
   #else
   static constexpr auto shared_app_wait = 10s;
+  static constexpr auto tell_streams_wait = 300ms;  ///< The control thread looks every 150 ms.
   #endif
 
   static void finish_undo_command(
@@ -1985,6 +1990,9 @@ exec "$@"
       // Another thread may still be ending the app; its cleanup must not be cut off.
       proc.wait_until_settled(shared_app_wait);
       proc.terminate();
+      if (app_cleanup.valid()) {
+        app_cleanup.wait();
+      }
       // Join the watchdog thread before global destructors run, otherwise a
       // still-joinable std::thread aborts the process on exit.
       VDISPLAY::closeVDisplayDevice();
@@ -3795,7 +3803,7 @@ exec "$@"
     if (isolated_running) {
       return true;
     }
-    return running() != 0;
+    return app_running(true) != 0;
   }
 
   boost::process::v1::environment proc_t::get_session_env(uint32_t launch_session_id) {
@@ -4038,6 +4046,7 @@ exec "$@"
     {
       std::lock_guard lock {shared_app_mutex};
       _phase = phase;
+      _exited = _exited && phase != app_phase_e::settled;
     }
     shared_app_changed.notify_all();
   }
@@ -4720,6 +4729,10 @@ exec "$@"
   }
 
   int proc_t::running() {
+    return app_running(false);
+  }
+
+  int proc_t::app_running(bool for_streams) {
     // On POSIX OSes, we must periodically wait for our children to avoid
     // them becoming zombies. This must be synchronized carefully with
     // calls to bp::wait() and platf::process_group_running() which both
@@ -4732,7 +4745,14 @@ exec "$@"
     // for a thread that is starting or ending the app.
     std::unique_lock lock {shared_app_mutex};
     if (_phase != app_phase_e::settled) {
-      return _phase == app_phase_e::closing ? _app_id : 0;
+      if (_phase == app_phase_e::closing) {
+        return _app_id;
+      }
+      if (for_streams && !std::exchange(_streams_know, true)) {
+        lock.unlock();
+        shared_app_changed.notify_all();
+      }
+      return 0;
     }
 
     if (placebo) {
@@ -4764,6 +4784,20 @@ exec "$@"
     // the app gone, so only one thread does it.
     if (_process) {
       _phase = app_phase_e::closing;
+      if (for_streams) {
+        // Processes that don't close and undo commands can take minutes. The
+        // streams end once the processes are gone.
+        try {
+          app_cleanup = std::async(std::launch::async, [this]() {
+            end_app(false, true, true);
+          });
+          _exited = true;
+          _streams_know = false;
+          return _app_id;
+        } catch (const std::system_error &error) {
+          BOOST_LOG(warning) << "Could not start a thread to clean up after the app: "sv << error.what();
+        }
+      }
       lock.unlock();
       end_app(false, true);
     }
@@ -4820,6 +4854,10 @@ exec "$@"
     }
 
     std::unique_lock lock {shared_app_mutex};
+    if (_exited) {
+      BOOST_LOG(info) << "The app ended by itself, do not run pause commands.";
+      return;
+    }
     if (_app.terminate_on_pause) {
       BOOST_LOG(info) << "Terminating app [" << _app_name << "] when all clients are disconnected. Pause commands are skipped.";
       // Otherwise another thread is ending it. Waiting for a launch here would
@@ -4934,13 +4972,21 @@ exec "$@"
     return true;
   }
 
-  void proc_t::end_app(bool immediate, bool needs_refresh) {
+  void proc_t::end_app(bool immediate, bool needs_refresh, bool tell_streams) {
     auto settle = util::fail_guard([this]() {
       set_phase(app_phase_e::settled);
     });
     tear_down(immediate);
     if (needs_refresh) {
       refresh(config::stream.file_apps, false);
+    }
+    if (tell_streams) {
+      // An app that starts before the control thread looks would take over the
+      // streams of this one.
+      std::unique_lock lock {shared_app_mutex};
+      shared_app_changed.wait_for(lock, tell_streams_wait, [this]() {
+        return _streams_know;
+      });
     }
   }
 
@@ -4977,7 +5023,14 @@ exec "$@"
                                               boost::filesystem::path(_app.working_dir);
       BOOST_LOG(info) << "Executing Undo Cmd: ["sv << cmd.undo_cmd << ']';
       boost::process::v1::group undo_group;
+      // The control thread reaps children meanwhile; this one's status is read here.
+      std::optional<platf::bounded_command::waited_child_t> waited;
+      std::shared_lock reap_lock {platf::bounded_command::reap_mutex()};
       auto child = platf::run_command(cmd.elevated, true, cmd.undo_cmd, working_dir, _env, _pipe.get(), ec, &undo_group);
+      if (!ec) {
+        waited.emplace(static_cast<pid_t>(child.id()));
+      }
+      reap_lock.unlock();
 
       if (ec) {
         BOOST_LOG(warning) << "Undo command could not start: "sv << ec.message();
@@ -5088,7 +5141,9 @@ exec "$@"
     allow_client_commands = false;
 
     if (_saved_input_config) {
-      config::input = *_saved_input_config;
+      // Only what the app replaced: clients may be typing, and that reads the rest.
+      config::input.controller = _saved_input_config->controller;
+      config::input.gamepad = _saved_input_config->gamepad;
       _saved_input_config.reset();
     }
   }
