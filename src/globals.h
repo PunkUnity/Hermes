@@ -46,6 +46,7 @@ namespace mail {
   MAIL(invalidate_ref_frames);
   MAIL(gamepad_feedback);
   MAIL(hdr);
+  MAIL(screen_mode);
 #undef MAIL
 
 }  // namespace mail

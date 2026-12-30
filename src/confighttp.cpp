@@ -2824,6 +2824,13 @@ namespace confighttp {
     send_response(response, {{"ok", true}, {"runtime", hestia_runtime_status_json()}, {"preflight", hestia_preflight_json()}, {"dependencies", {{"clipboard", clipboard_status_json()}}}});
   }
 
+  nlohmann::json describe_screen(const std::optional<platf::screen_mode_t> &mode) {
+    if (!mode) {
+      return nullptr;
+    }
+    return {{"width", mode->width}, {"height", mode->height}, {"refresh_hz", mode->refresh_hz}};
+  }
+
   /**
    * What the stream about to start, or running, goes through: the capture,
    * its size and rate, the encoder and its GPU, as the last capture-path
@@ -2831,6 +2838,8 @@ namespace confighttp {
    * served the way they expect. readiness is null before any check, and
    * when the last check was not for this client's launch: with several
    * clients, another's stream says nothing about the one asking.
+   * Its fps is the requested rate. screen is what this client's running
+   * stream captures, which can be another mode than the client asked for.
    */
   void get_hestia_stream_info(resp_https_t response, req_https_t request) {
     if (!authenticate_hestia_client(response, request, crypto::PERM::view, "stream info")) {
@@ -2839,7 +2848,12 @@ namespace confighttp {
     const auto client = nvhttp::request_client(request->userp);
 
     const auto readiness = video::last_capture_readiness();
-    nlohmann::json body {{"ok", true}, {"readiness", nullptr}};
+    const auto session = rtsp_stream::find_session(client->uuid);
+    nlohmann::json body {
+      {"ok", true},
+      {"readiness", nullptr},
+      {"screen", describe_screen(session ? stream::session::screen_mode(*session) : std::nullopt)},
+    };
     if (readiness.checked && readiness.client == client->uuid) {
       body["readiness"] = {
         {"ok", readiness.ok},

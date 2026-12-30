@@ -32,3 +32,16 @@ TEST(StreamEnd, ASessionThatHasNotStartedLeavesNoWatchdogBehind) {
 
   EXPECT_EQ(timers_t::count(task_pool), timers);
 }
+
+// Hestia asks for it as soon as its first picture is there. A stream whose
+// capture does not run yet must not hold the web server up.
+TEST(StreamScreen, IsUnknownUntilTheCaptureRuns) {
+  rtsp_stream::launch_session_t launch {};
+  launch.gcm_key.resize(16);
+  launch.iv.resize(16);
+  stream::config_t config {};
+  const auto session = stream::session::alloc(config, launch);
+
+  EXPECT_FALSE(stream::session::screen_mode(*session));
+  stream::session::stop(*session);
+}

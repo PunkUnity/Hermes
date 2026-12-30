@@ -3399,6 +3399,7 @@ namespace video {
 
     auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
     auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
+    auto screen_mode_event = mail->event<platf::screen_mode_t>(mail::screen_mode);
 
     // Encoding takes place on this thread
     platf::adjust_thread_priority(platf::thread_priority_e::high);
@@ -3438,6 +3439,7 @@ namespace video {
 
       // absolute mouse coordinates require that the dimensions of the screen are known
       touch_port_event->raise(make_port(display.get(), config));
+      screen_mode_event->raise(platf::screen_mode_t {display->width, display->height, display->refresh_hz});
 
       // Update client with our current HDR display state
       hdr_event->raise(prepare_hdr_info(*display, *encode_device, config));

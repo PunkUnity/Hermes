@@ -207,6 +207,16 @@ again by itself, for example to follow another screen.
 Clear this client's prepared session and stop the stream it owns, if one is
 running. Requires the `launch` permission.
 
+### GET /api/hestia/v1/stream/info
+Report what this client's stream goes through. Requires the `view` permission.
+
+- `readiness`: the capture, encoder and GPU as the last capture check before a
+  launch found them, or `null`. Its `fps` is the requested rate.
+- `screen`: the `width`, `height` and `refresh_hz` of the screen the running
+  stream captures, or `null` without one. It can differ from the requested mode,
+  for example on a physical monitor. `refresh_hz` is 0 when the capture cannot
+  tell, for example with EVDI.
+
 ### GET /api/hestia/v1/display/status
 Report the virtual display and physical-monitor state: which backend is in use,
 whether the physical outputs were disabled for a stream, and whether a recovery

@@ -183,6 +183,10 @@ namespace {
     EXPECT_EQ(errno, EBADF);
     EXPECT_EQ(width, 0);
     EXPECT_EQ(height, 0);
+
+    int refresh_hz = 60;
+    EXPECT_FALSE(VDISPLAY::hermesKmsCaptureSize(-1, width, height, 0, &refresh_hz));
+    EXPECT_EQ(refresh_hz, 0);
   }
 
   constexpr std::chrono::steady_clock::time_point NOW {1h};

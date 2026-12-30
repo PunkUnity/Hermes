@@ -181,6 +181,7 @@ namespace wl {
       offset_y = monitor->viewport.offset_y;
       width = monitor->viewport.width;
       height = monitor->viewport.height;
+      refresh_hz = (monitor->refresh_rate + 500) / 1000;
 
       // The compositor spreads an absolute input device across the logical
       // bounding box of every output, origin included. The box comes from

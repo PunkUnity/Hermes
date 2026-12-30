@@ -1281,6 +1281,7 @@ namespace platf {
             }
 
             BOOST_LOG(info) << "Found monitor for DRM screencasting"sv;
+            refresh_hz = crtc->mode_valid ? static_cast<int>(crtc->mode.vrefresh) : 0;
 
             // We need to find the correct /dev/dri/card{nr} to correlate the crtc_id with the monitor descriptor
             std::optional<card_descriptor_t> descriptor;
@@ -2428,11 +2429,11 @@ namespace platf {
                       << env_width << 'x' << env_height;
     }
 
-    bool wait_hermes_capture_size(int fd, int &width, int &height) {
+    bool wait_hermes_capture_size(int fd, int &width, int &height, int &refresh_hz) {
       // Output configuration is asynchronous. Both encoders need the actual
       // scanout and its first framebuffer, including after a modeset/reinit.
       constexpr uint32_t timeout_ms = 1000;
-      if (VDISPLAY::hermesKmsCaptureSize(fd, width, height, timeout_ms)) {
+      if (VDISPLAY::hermesKmsCaptureSize(fd, width, height, timeout_ms, &refresh_hz)) {
         return true;
       }
       const int capture_error = errno;
@@ -2635,7 +2636,7 @@ namespace platf {
 
         int w = 0;
         int h = 0;
-        if (!wait_hermes_capture_size(hermes_fd, w, h)) {
+        if (!wait_hermes_capture_size(hermes_fd, w, h, refresh_hz)) {
           return -1;
         }
 
@@ -2986,7 +2987,7 @@ namespace platf {
 
         int w = 0;
         int h = 0;
-        if (!wait_hermes_capture_size(hermes_fd, w, h)) {
+        if (!wait_hermes_capture_size(hermes_fd, w, h, refresh_hz)) {
           return -1;
         }
 

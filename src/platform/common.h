@@ -489,6 +489,13 @@ namespace platf {
     error  ///< Error
   };
 
+  /// The screen a stream captures, in capture pixels.
+  struct screen_mode_t {
+    int width;
+    int height;
+    int refresh_hz;  ///< 0 when the capture can't tell.
+  };
+
   class display_t {
   public:
     /**
@@ -593,6 +600,7 @@ namespace platf {
     int env_width, env_height;
 
     int width, height;
+    int refresh_hz {0};  ///< Of the captured screen's mode. 0 when the capture can't tell.
 
   protected:
     // collect capture timing data (at loglevel debug)

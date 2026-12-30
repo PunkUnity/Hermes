@@ -6,6 +6,7 @@
 
 // standard includes
 #include <functional>
+#include <optional>
 #include <chrono>
 #include <string>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 #include <nlohmann/json.hpp>
 
 // local includes
+#include "platform/common.h"
 #include "thread_safe.h"
 
 #define WEB_DIR HERMES_ASSETS_DIR "/web/"
@@ -33,6 +35,9 @@ namespace confighttp {
    *         such as a software-encoding fallback, do not block).
    */
   nlohmann::json hestia_preflight_json();
+
+  /// The "screen" of GET /api/hestia/v1/stream/info: null without a mode.
+  nlohmann::json describe_screen(const std::optional<platf::screen_mode_t> &mode);
 
   /**
    * @brief Whether a Hestia client's session/prepare request can be honored.

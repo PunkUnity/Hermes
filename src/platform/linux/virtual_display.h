@@ -1380,9 +1380,10 @@ namespace VDISPLAY {
    * timeout_ms for the compositor. Never substitute the requested mode for an
    * unready scanout. A zero timeout performs a single query. On failure dimensions
    * are cleared and errno distinguishes EAGAIN (not ready), ETIMEDOUT, and driver
-   * errors such as EACCES (unauthorized capture).
+   * errors such as EACCES (unauthorized capture). @p refresh_hz gets the active
+   * mode's rate, or 0.
    */
-  bool hermesKmsCaptureSize(int render_fd, int &width, int &height, uint32_t timeout_ms = 0);
+  bool hermesKmsCaptureSize(int render_fd, int &width, int &height, uint32_t timeout_ms = 0, int *refresh_hz = nullptr);
 
   /**
    * Acquire the current scanout frame as DMA-BUFs. Blocks up to @p timeout_ms

@@ -12,6 +12,15 @@
 #include <stdexcept>
 #include <unordered_map>
 
+TEST(StreamInfoTest, TheScreenIsNullWithoutAModeAndAnUnknownRateIsZero) {
+  EXPECT_TRUE(confighttp::describe_screen(std::nullopt).is_null());
+  EXPECT_EQ(
+    confighttp::describe_screen(platf::screen_mode_t {2560, 1440, 60}),
+    (nlohmann::json {{"width", 2560}, {"height", 1440}, {"refresh_hz", 60}})
+  );
+  EXPECT_EQ(confighttp::describe_screen(platf::screen_mode_t {1920, 1080, 0}).at("refresh_hz"), 0);
+}
+
 TEST(ConfigFileTextTest, WhatIsSavedReadsBackTheSame) {
   const auto commands = nlohmann::json::array({nlohmann::json::object({{"do", "led '#ff0000' ]"}, {"undo", "[ \"x\" #"}, {"elevated", false}})});
   const auto text = confighttp::config_file_text(nlohmann::json::object({

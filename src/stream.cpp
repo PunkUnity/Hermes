@@ -480,6 +480,7 @@ namespace stream {
 
       platf::feedback_queue_t feedback_queue;
       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;
+      safe::mail_raw_t::event_t<platf::screen_mode_t> screen_mode;
     } control;
 
     std::uint32_t launch_session_id;
@@ -2577,6 +2578,10 @@ namespace stream {
     session_activity_counter_t running_sessions;
     std::atomic_uint shared_running_sessions;
 
+    std::optional<platf::screen_mode_t> screen_mode(const session_t &session) {
+      return session.control.screen_mode->view(0ms);
+    }
+
     state_e state(session_t &session) {
       return session.state.load(std::memory_order_relaxed);
     }
@@ -3086,6 +3091,7 @@ namespace stream {
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
       session->control.hdr_queue = mail->event<video::hdr_info_t>(mail::hdr);
+      session->control.screen_mode = mail->event<platf::screen_mode_t>(mail::screen_mode);
       session->control.legacy_input_enc_iv = launch_session.iv;
       session->control.cipher = crypto::cipher::gcm_t {
         launch_session.gcm_key,

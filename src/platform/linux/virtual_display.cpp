@@ -10014,16 +10014,24 @@ end)())lua";
     return false;
   }
 
-  bool hermesKmsCaptureSize(int render_fd, int &width, int &height, uint32_t timeout_ms) {
+  bool hermesKmsCaptureSize(int render_fd, int &width, int &height, uint32_t timeout_ms, int *refresh_hz) {
     width = height = 0;
+    int active_refresh_hz = 0;
+    if (refresh_hz) {
+      *refresh_hz = 0;
+    }
     if (render_fd < 0) {
       errno = EBADF;
       return false;
     }
     const int error = hermes_kms::wait_for_scanout(
       width, height, std::chrono::milliseconds {timeout_ms},
-      [render_fd](hermes_kms::status_t &status) {
-        return ::ioctl(render_fd, hermes_kms::ioctl_get_status, &status) == 0 ? 0 : errno;
+      [render_fd, &active_refresh_hz](hermes_kms::status_t &status) {
+        if (::ioctl(render_fd, hermes_kms::ioctl_get_status, &status) != 0) {
+          return errno;
+        }
+        active_refresh_hz = static_cast<int>(status.active_refresh_hz);
+        return 0;
       },
       [] { return std::chrono::steady_clock::now(); },
       [](auto deadline) { std::this_thread::sleep_until(deadline); }
@@ -10031,6 +10039,9 @@ end)())lua";
     if (error) {
       errno = error;
       return false;
+    }
+    if (refresh_hz) {
+      *refresh_hz = active_refresh_hz;
     }
     return true;
   }
