@@ -173,17 +173,17 @@ INSTANTIATE_TEST_SUITE_P(
 );
 
 TEST_P(AudioTest, TestEncode) {
+  // Held here from the start: the mailbox forgets a stopped queue nobody holds,
+  // and a thread that asked for it later would wait on a new one forever.
+  const auto shutdown_event = m_mail->event<bool>(mail::shutdown);
+  const auto packets = m_mail->queue<packet_t>(mail::audio_packets);
   std::thread timer([&] {
     // Terminate the audio capture after 100 ms
     std::this_thread::sleep_for(100ms);
-    const auto shutdown_event = m_mail->event<bool>(mail::shutdown);
-    const auto audio_packets = m_mail->queue<packet_t>(mail::audio_packets);
     shutdown_event->raise(true);
-    audio_packets->stop();
+    packets->stop();
   });
   std::thread capture([&] {
-    const auto packets = m_mail->queue<packet_t>(mail::audio_packets);
-    const auto shutdown_event = m_mail->event<bool>(mail::shutdown);
     while (const auto packet = packets->pop()) {
       if (shutdown_event->peek()) {
         break;

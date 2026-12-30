@@ -17,7 +17,7 @@ permissions:
 jobs:
   placement:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Set up Bun

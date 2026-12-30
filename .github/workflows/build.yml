@@ -41,6 +41,7 @@ jobs:
 
   detect-changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -70,6 +71,7 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -112,6 +114,7 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.full == 'true' || needs.detect-changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.compute.outputs.version }}
       build_version: ${{ steps.compute.outputs.build_version }}
@@ -149,6 +152,7 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.full == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     container:
       image: archlinux:latest
 
@@ -392,6 +396,8 @@ jobs:
           echo "HERMES_TEST_BINARY=$test_binary" >> "$GITHUB_ENV"
 
       - name: Run tests
+        # They take about two minutes. The last RUN without an OK names a test that hangs.
+        timeout-minutes: 15
         # Xvfb supplies the X11 capture source for the headless platform suites.
         run: xvfb-run -a "$HERMES_TEST_BINARY" --gtest_color=yes
 
@@ -469,6 +475,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Run the Wayland tests against it
+        timeout-minutes: 10
         # A second pass over the same binary, seconds rather than another build.
         # It is kept separate from the run above so the X11 pass keeps testing
         # what it always did: platf::init() prefers Wayland when both are set,
@@ -504,6 +511,7 @@ jobs:
     needs: [detect-changes, version]
     if: needs.detect-changes.outputs.full == 'true' || needs.detect-changes.outputs.web == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     container:
       image: archlinux:latest
     # The native build uses this release version for binary metadata.
@@ -775,6 +783,7 @@ jobs:
     needs: [detect-changes, version]
     if: needs.detect-changes.outputs.full == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -1162,6 +1171,7 @@ jobs:
     needs: [detect-changes, version]
     if: needs.detect-changes.outputs.full == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -1439,6 +1449,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test, build-deb, build-arch-pkg, build-rpm, package-loader]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     
@@ -1472,6 +1483,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [version, test, build-deb, build-arch-pkg, build-rpm, package-loader]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
 
@@ -1565,6 +1577,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/') && contains(github.ref_name, '-rc')
     needs: [version, test, build-deb, build-arch-pkg, build-rpm, package-loader]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -1630,6 +1643,7 @@ jobs:
     if: always()
     needs: [detect-changes, version, web-test, test, build-arch-pkg, build-deb, build-rpm, package-loader]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     env:
