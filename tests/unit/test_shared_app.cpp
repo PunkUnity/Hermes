@@ -15,6 +15,7 @@
 #include <src/process.h>
 #include <src/rtsp.h>
 #include <string>
+#include <sys/prctl.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -33,6 +34,10 @@ namespace {
   class SharedApp: public ::testing::Test {
   protected:
     void SetUp() override {
+      // What an app leaves behind is reaped here. In a container without an
+      // init it would stay a zombie, which counts as running.
+      ASSERT_EQ(::prctl(PR_GET_CHILD_SUBREAPER, &was_subreaper), 0);
+      ASSERT_EQ(::prctl(PR_SET_CHILD_SUBREAPER, 1), 0);
       fs::create_directories(directory);
       std::ofstream {directory / "apps.json"} << R"({"version": 7, "env": {}, "apps": []})";
       config::stream.file_apps = (directory / "apps.json").string();
@@ -45,6 +50,7 @@ namespace {
       EXPECT_TRUE(proc::proc.wait_until_settled(5s));
       config::stream.file_apps = saved_file;
       fs::remove_all(directory);
+      ::prctl(PR_SET_CHILD_SUBREAPER, was_subreaper);
     }
 
     // An app whose undo command writes its status to a file and then takes a while.
@@ -78,6 +84,7 @@ namespace {
       return true;
     }
 
+    int was_subreaper = 0;
     const std::string saved_file = config::stream.file_apps;
     const std::chrono::milliseconds saved_wait = proc::shared_app_wait;
     const std::chrono::milliseconds saved_tell_wait = proc::tell_streams_wait;
