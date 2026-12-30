@@ -342,7 +342,7 @@ namespace platf::gamepad {
     };
 
     std::mutex kept_mutex;
-    std::map<std::string, kept_t> kept;
+    std::map<std::string, kept_t> kept;  ///< From a desktop's first stream until the desktop stops.
 
     bool keeps(const std::string &session_tag) {
       return session_tag.starts_with("hermes-detached-");
@@ -412,10 +412,12 @@ namespace platf::gamepad {
       std::shared_ptr<joypad_state> state;
       {
         std::lock_guard lock {kept_mutex};
-        auto &gamepads = kept[raw->session_tag].gamepads;
-        if (const auto found = gamepads.find(id.clientRelativeIndex); found != gamepads.end()) {
-          state = std::move(found->second);
-          gamepads.erase(found);
+        if (const auto desktop = kept.find(raw->session_tag); desktop != kept.end()) {
+          auto &gamepads = desktop->second.gamepads;
+          if (const auto found = gamepads.find(id.clientRelativeIndex); found != gamepads.end()) {
+            state = std::move(found->second);
+            gamepads.erase(found);
+          }
         }
       }
       if (state && state->type == static_cast<int>(type)) {
@@ -484,13 +486,22 @@ namespace platf::gamepad {
     }
     // Feedback for a stream that has ended goes nowhere until the next one.
     set_feedback(*gamepad, {}, gamepad->client_index);
-    std::shared_ptr<joypad_state> replaced;
+    std::shared_ptr<joypad_state> unused;
+    bool desktop_stopped = false;
     {
       std::lock_guard lock {kept_mutex};
-      auto &slot = kept[raw->session_tag].gamepads[gamepad->client_index];
-      replaced = std::exchange(slot, gamepad);
+      if (const auto desktop = kept.find(raw->session_tag); desktop != kept.end()) {
+        unused = std::exchange(desktop->second.gamepads[gamepad->client_index], gamepad);
+      } else {
+        // The desktop stopped before this stream did: there is no next one.
+        desktop_stopped = true;
+        unused = gamepad;
+      }
     }
-    close(replaced);
+    close(unused);
+    if (desktop_stopped) {
+      return;
+    }
     BOOST_LOG(info) << "Keeping gamepad " << int(gamepad->client_index) << " of " << raw->session_tag << " for the next stream";
   }
 

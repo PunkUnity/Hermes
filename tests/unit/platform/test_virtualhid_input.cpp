@@ -256,6 +256,28 @@ namespace {
     EXPECT_EQ(platf::gamepad::alloc(&raw, {0, 0}, {}, feedback), -1);
   }
 
+  TEST_F(VirtualHidInputTest, ADetachedDesktopKeepsItsGamepadOnlyUntilItStops) {
+    const std::string tag = "hermes-detached-test";
+    platf::gamepad::runtime_for(tag);  // What its first stream does.
+    platf::input_raw_t first {tag, fake_runtime()};
+    platf::input_raw_t second {tag, fake_runtime()};
+    ASSERT_EQ(platf::gamepad::alloc(&first, {0, 0}, {}, feedback), 0);
+    const auto gamepad = first.gamepads[0];
+
+    // The stream ends, and the next one gets the same gamepad.
+    platf::gamepad::release(&first, 0);
+    EXPECT_TRUE(gamepad->adapter->gamepad()->is_open());
+    ASSERT_EQ(platf::gamepad::alloc(&second, {0, 0}, {}, feedback), 0);
+    EXPECT_EQ(second.gamepads[0], gamepad);
+
+    // The desktop stops while that stream still has it.
+    platf::gamepad::forget(tag);
+    EXPECT_TRUE(gamepad->adapter->gamepad()->is_open());
+    platf::gamepad::release(&second, 0);
+    EXPECT_FALSE(gamepad->adapter->gamepad()->is_open());
+    EXPECT_FALSE(second.gamepads[0]);
+  }
+
   TEST_F(VirtualHidInputTest, EveryManualProfileIsExposedWithoutLeavingProbeDevices) {
     platf::input_t input {new platf::input_raw_t("hermes-kms-12", fake_runtime())};
     auto *raw = static_cast<platf::input_raw_t *>(input.get());
