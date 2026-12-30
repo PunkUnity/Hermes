@@ -1902,6 +1902,55 @@ namespace nvhttp {
   }
 #endif
 
+  /// Whether this client of the shared app gets a virtual display of its own.
+  static bool gets_own_display(const rtsp_stream::launch_session_t &launch_session) {
+    return VDISPLAY::sharedMultiOutputBackendSelected() &&
+           config::video.hermes_kms_multi_output &&
+           (proc::proc.virtual_display || launch_session.virtual_display || config::video.headless_mode);
+  }
+
+  /**
+   * Sets the running app's virtual display up for a client that comes back to
+   * it alone. Returns what to tell the client if it can't stream.
+   *
+   * The app keeps its display, but every client brings its own mode. Without
+   * this, the first client's geometry outlives it: A streams at 1440p and
+   * disconnects, B comes back to the same app at 1080p and gets A's mode.
+   */
+  static std::string follow_client_on_shared_display(const rtsp_stream::launch_session_t &launch_session) {
+    if (launch_session.width > 0 && launch_session.height > 0) {
+      // The scale and the doubled refresh rate that a launch applies belong to
+      // the display's mode. They are not in launch_session: a display for this
+      // client alone is scaled from it.
+      const auto display_mode = proc::proc.resumed_display_mode(launch_session);
+      // No activateVirtualDisplayOutput() here, unlike in process.cpp: the
+      // running app still owns its virtual display, so the output was activated
+      // at launch and is kept alive by the session. The deadline is shorter than
+      // the default because this runs inside the request handler and clients
+      // time out on long stalls; on failure the stream simply keeps the
+      // display's active mode.
+      const int change_result = VDISPLAY::changeDisplaySettings(
+        proc::proc.display_name.c_str(),
+        display_mode.width,
+        display_mode.height,
+        display_mode.fps,
+        1500
+      );
+      if (change_result != 0) {
+        // Capture re-reads the active scanout geometry on init, so the
+        // encoders below follow the display's real mode, not the request.
+        BOOST_LOG(warning) << "Virtual display did not reach "sv
+                           << display_mode.width << 'x' << display_mode.height
+                           << "; streaming the display's active mode instead."sv;
+      }
+    }
+
+    if (!VDISPLAY::configureVirtualDisplayHdr(proc::proc.display_name, launch_session.enable_hdr)) {
+      return "The virtual display could not apply the requested HDR/SDR mode.";
+    }
+    return {};
+  }
+
   void launch(bool &host_audio, resp_https_t response, req_https_t request) {
     const auto app_launch = proc::proc.current_launch();
     std::lock_guard encoder_launch_lock {encoder_launch_mutex};
@@ -2253,6 +2302,14 @@ namespace nvhttp {
 
             return;
           }
+        } else if (no_active_sessions && !gets_own_display(*launch_session) && !proc::proc.display_name.empty()) {
+          // The frame that is captured and encoded below checks the new mode.
+          if (const auto problem = follow_client_on_shared_display(*launch_session); !problem.empty()) {
+            tree.put("root.<xmlattr>.status_code", 503);
+            tree.put("root.<xmlattr>.status_message", problem);
+            tree.put("root.gamesession", 0);
+            return;
+          }
         }
       } else {
         auto app_iter = std::find_if(apps.begin(), apps.end(), [&appid_str, &appuuid_str](const auto &_app) {
@@ -2298,9 +2355,7 @@ namespace nvhttp {
 
     if (!is_input_only &&
         !isolated_launch &&
-        VDISPLAY::sharedMultiOutputBackendSelected() &&
-        config::video.hermes_kms_multi_output &&
-        (proc::proc.virtual_display || launch_session->virtual_display || config::video.headless_mode) &&
+        gets_own_display(*launch_session) &&
         !launch_session->session_scoped_virtual_display) {
       if (const int result = proc::proc.prepare_session_virtual_display(launch_session); result != 0) {
         tree.put("root.<xmlattr>.status_code", result);
@@ -2509,10 +2564,7 @@ namespace nvhttp {
 
     // A client that gets a display of its own is checked on that one, below.
     // Before it exists, there may be no lit display to check.
-    const bool own_display = !isolated_resume &&
-                             VDISPLAY::sharedMultiOutputBackendSelected() &&
-                             config::video.hermes_kms_multi_output &&
-                             (proc::proc.virtual_display || launch_session->virtual_display || config::video.headless_mode);
+    const bool own_display = !isolated_resume && gets_own_display(*launch_session);
 
     if (!own_display && !isolated_resume && no_active_shared_sessions && !proc::proc.virtual_display) {
       // We want to prepare display only if there are no active sessions
@@ -2533,42 +2585,10 @@ namespace nvhttp {
       }
     }
     else if (!own_display && !isolated_resume && no_active_shared_sessions && proc::proc.virtual_display && !proc::proc.display_name.empty()) {
-      // A resumed app keeps its virtual display, but every client brings its
-      // own mode. Without this, the first client's geometry outlives it: A
-      // streams at 1440p and disconnects, B resumes the same app at 1080p and
-      // gets A's mode.
-      // The scale and the doubled refresh rate that launch applies belong to
-      // that mode, but not in launch_session: a display for this client alone
-      // is scaled from it below.
-      const auto display_mode = proc::proc.resumed_display_mode(*launch_session);
-      if (launch_session->width > 0 && launch_session->height > 0) {
-        // No activateVirtualDisplayOutput() here, unlike the launch path in
-        // process.cpp: reaching this branch requires a running app that still
-        // owns its virtual display, so the output was activated at launch and
-        // is kept alive by the session. Only the mode may differ for the new
-        // client. The deadline is shorter than the default because this runs
-        // synchronously inside the /resume handler and clients time out on long
-        // stalls; on failure the stream simply keeps the display's active mode.
-        const int change_result = VDISPLAY::changeDisplaySettings(
-          proc::proc.display_name.c_str(),
-          display_mode.width,
-          display_mode.height,
-          display_mode.fps,
-          1500
-        );
-        if (change_result != 0) {
-          // Capture re-reads the active scanout geometry on init, so the
-          // encoders below follow the display's real mode, not the request.
-          BOOST_LOG(warning) << "Virtual display did not reach "sv
-                             << display_mode.width << 'x' << display_mode.height
-                             << "; streaming the display's active mode instead."sv;
-        }
-      }
-
-      if (!VDISPLAY::configureVirtualDisplayHdr(proc::proc.display_name, launch_session->enable_hdr)) {
+      if (const auto problem = follow_client_on_shared_display(*launch_session); !problem.empty()) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", "The virtual display could not apply the requested HDR/SDR mode.");
+        tree.put("root.<xmlattr>.status_message", problem);
         return;
       }
 
@@ -2675,6 +2695,8 @@ namespace nvhttp {
         static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))
       )
     );
+    // Resumed with it; the next launch brings its own.
+    clear_hestia_session_prepare(named_cert_p->uuid);
     tree.put("root.resume", 1);
     if (launch_session->strict_gpu_only) {
       tree.put("root.strictGpuOnly", 1);

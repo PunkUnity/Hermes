@@ -268,10 +268,11 @@ namespace proc {
   };
 
   /**
-   * @p fps (in mHz) doubled, but only up to @p max_hz and never below @p fps.
-   * A @p max_hz of 0 is no limit.
+   * The rate (in mHz) of a virtual display for a client that asks for @p fps,
+   * twice that if @p doubled. Never above @p max_hz, which the driver refuses;
+   * a @p max_hz of 0 is no limit.
    */
-  int doubled_refresh_rate(int fps, uint32_t max_hz);
+  int display_refresh_rate(int fps, bool doubled, uint32_t max_hz);
 
   /**
    * The mode a client's virtual display gets: the size it asked for with the

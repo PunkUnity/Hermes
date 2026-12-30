@@ -20,6 +20,7 @@
 #include <string_view>
 #include <sys/eventfd.h>
 #include <thread>
+#include <fcntl.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -31,7 +32,7 @@ namespace VDISPLAY {
   bool remove_evdi_display_for_test(int fd);
   int find_evdi_device_for_test(int count, bool can_add, const std::filesystem::path &drm_class);
   std::vector<unsigned char> evdi_edid_for_test(uint32_t width, uint32_t height, uint32_t refresh_rate);
-  uint32_t hermes_kms_rate_for_test(int refresh_rate);
+  uint32_t hermes_kms_rate_for_test(int refresh_rate, int driver_fd = -1);
   void stop_evdi_events_for_test();
 }  // namespace VDISPLAY
 
@@ -501,6 +502,12 @@ TEST(HermesKmsRate, AFractionalRateIsKeptAsTheWholeOneTheDriverGets) {
   EXPECT_EQ(VDISPLAY::hermes_kms_rate_for_test(59940), 60000);
   EXPECT_EQ(VDISPLAY::hermes_kms_rate_for_test(119880), 120000);
   EXPECT_EQ(VDISPLAY::hermes_kms_rate_for_test(60000), 60000);
+
+  // Not a driver, so it refuses the change: the display stays as it was.
+  const int refusing = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(refusing, 0);
+  EXPECT_EQ(VDISPLAY::hermes_kms_rate_for_test(60000, refusing), 90000);
+  close(refusing);
 }
 
 TEST_F(EvdiEvents, AFastGameDoesNotMakeTheCaptureSleepAfterIt) {

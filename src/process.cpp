@@ -260,9 +260,9 @@ namespace proc {
     return "the host default";
   }
 
-  int doubled_refresh_rate(int fps, uint32_t max_hz) {
-    const int doubled = fps * 2;
-    return max_hz ? std::max(fps, std::min(doubled, static_cast<int>(max_hz) * 1000)) : doubled;
+  int display_refresh_rate(int fps, bool doubled, uint32_t max_hz) {
+    const int rate = doubled ? fps * 2 : fps;
+    return max_hz ? std::min(rate, static_cast<int>(max_hz) * 1000) : rate;
   }
 
   virtual_display_mode_t virtual_display_mode(const ctx_t &app, const rtsp_stream::launch_session_t &launch_session) {
@@ -283,10 +283,22 @@ namespace proc {
     if (mode.fps < 1000) {
       mode.fps *= 1000;
     }
-    if (config::video.double_refreshrate) {
-      mode.fps = doubled_refresh_rate(mode.fps, VDISPLAY::maxRefreshHz());
-    }
+    mode.fps = display_refresh_rate(mode.fps, config::video.double_refreshrate, VDISPLAY::maxRefreshHz());
     return mode;
+  }
+
+  /// The client's rate (in mHz) for a compositor that runs on a Hermes-KMS card.
+  static int hermes_kms_rate(const rtsp_stream::launch_session_t &launch_session) {
+    return display_refresh_rate(launch_session.fps ? launch_session.fps : 60000, false, VDISPLAY::maxRefreshHz());
+  }
+
+  static void log_limited_rate(const rtsp_stream::launch_session_t &launch_session, int display_fps) {
+    const auto asked = VDISPLAY::refreshRateHz(launch_session.fps);
+    const auto given = VDISPLAY::refreshRateHz(display_fps);
+    if (given < asked) {
+      BOOST_LOG(info) << "[VDISPLAY] The client asked for " << asked << " Hz; its display gets " << given
+                      << " Hz, the most Hermes-KMS accepts (max_refresh_hz).";
+    }
   }
 
   virtual_display_mode_t proc_t::resumed_display_mode(const rtsp_stream::launch_session_t &launch_session) const {
@@ -2254,6 +2266,7 @@ exec "$@"
 
     launch_session->display_guid = device_uuid;
     const int target_fps = display_mode.fps;
+    log_limited_rate(*launch_session, target_fps);
 
     const auto display_name = VDISPLAY::createVirtualDisplay(
       device_uuid_str.c_str(),
@@ -2703,7 +2716,7 @@ exec "$@"
           std::to_string(width),
           std::to_string(height),
           self.string(),
-          std::to_string(launch_session->fps ? launch_session->fps : 60000),
+          std::to_string(drm ? hermes_kms_rate(*launch_session) : launch_session->fps ? launch_session->fps : 60000),
         });
         if (drm) {
           command.insert(command.end(), {
@@ -3060,7 +3073,7 @@ exec "$@"
 
     const int width = static_cast<int>(launch_session->width ? launch_session->width : 1920);
     const int height = static_cast<int>(launch_session->height ? launch_session->height : 1080);
-    const int refresh_hz = std::max<int>(1, VDISPLAY::refreshRateHz(launch_session->fps ? launch_session->fps : 60000));
+    const int refresh_hz = std::max<int>(1, VDISPLAY::refreshRateHz(hermes_kms_rate(*launch_session)));
     const auto connector = VDISPLAY::getHermesKmsConnectorName(runtime->display_name);
     std::string launch_command;
 
@@ -3957,7 +3970,7 @@ exec "$@"
       const auto helper = find_detached_session_tool();
       const int width = static_cast<int>(launch_session->width ? launch_session->width : 1920);
       const int height = static_cast<int>(launch_session->height ? launch_session->height : 1080);
-      const int refresh = launch_session->fps ? launch_session->fps : 60000;
+      const int refresh = runtime->detached_drm_hdr ? hermes_kms_rate(*launch_session) : launch_session->fps ? launch_session->fps : 60000;
       std::vector<std::string> command {helper, "--configure-output", runtime->runtime_dir, std::to_string(width), std::to_string(height), std::to_string(refresh)};
       const bool hdr = runtime->detached_drm_hdr.value_or(false);
       if (hdr) {
@@ -4236,6 +4249,7 @@ exec "$@"
         launch_session->display_guid = device_uuid;
 
         const int target_fps = display_mode.fps;
+        log_limited_rate(*launch_session, target_fps);
 
         // Per-app virtual display layout: "mirror" overlaps the primary
         // output so the desktop is cloned, "exclusive" hands the desktop to

@@ -139,11 +139,15 @@ TEST_F(VirtualDisplayMode, HasTheScaleAndTheDoubledRefreshRate) {
   expect(2048, 1152, 120000);
 }
 
-TEST(DoubledRefreshRate, StopsAtTheDriversLimitButNotBelowTheClient) {
-  EXPECT_EQ(proc::doubled_refresh_rate(120000, 240), 240000);
-  EXPECT_EQ(proc::doubled_refresh_rate(144000, 240), 240000);
-  EXPECT_EQ(proc::doubled_refresh_rate(300000, 240), 300000);
-  EXPECT_EQ(proc::doubled_refresh_rate(144000, 0), 288000);
+TEST(DisplayRefreshRate, StopsAtTheDriversLimit) {
+  EXPECT_EQ(proc::display_refresh_rate(120000, true, 240), 240000);
+  EXPECT_EQ(proc::display_refresh_rate(144000, true, 240), 240000);
+  // The driver refuses anything faster, and then there is no display at all.
+  EXPECT_EQ(proc::display_refresh_rate(300000, true, 240), 240000);
+  EXPECT_EQ(proc::display_refresh_rate(360000, false, 240), 240000);
+  EXPECT_EQ(proc::display_refresh_rate(59940, false, 240), 59940);
+  EXPECT_EQ(proc::display_refresh_rate(360000, false, 0), 360000);
+  EXPECT_EQ(proc::display_refresh_rate(144000, true, 0), 288000);
 }
 
 TEST_F(VirtualDisplayMode, IsTheSameWhenTheAppIsResumed) {

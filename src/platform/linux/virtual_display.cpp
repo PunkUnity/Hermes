@@ -7647,12 +7647,14 @@ end)())lua";
     return {edid, edid + 128 * (1 + edid[126])};
   }
 
-  // The rate in mHz a Hermes-KMS display keeps after a change to this one.
-  uint32_t hermes_kms_rate_for_test(int refresh_rate) {
+  // The rate in mHz a Hermes-KMS display at 90 Hz keeps after a change to this
+  // one. Without a driver_fd the change is not sent to a driver.
+  uint32_t hermes_kms_rate_for_test(int refresh_rate, int driver_fd) {
     VirtualDisplayInfo display {};
     display.name = "hermes-kms-test";
-    display.drm_fd = -1;
+    display.drm_fd = driver_fd;
     display.using_hermes_kms = true;
+    display.fps = 90000;
     {
       std::lock_guard<std::mutex> lock(vdisplay_mutex);
       virtual_displays.emplace(display.name, display);
@@ -8521,6 +8523,11 @@ end)())lua";
           return 0;
         }
 
+        // A display whose driver refuses the mode stays in the one before, and
+        // the HDR switch must not ask for the refused one.
+        auto keep_previous = util::fail_guard([&vdinfo, previous = std::tuple(vdinfo.width, vdinfo.height, vdinfo.fps)]() {
+          std::tie(vdinfo.width, vdinfo.height, vdinfo.fps) = previous;
+        });
         vdinfo.width = width;
         vdinfo.height = height;
         vdinfo.fps = vdinfo.using_hermes_kms ? refresh_hz * 1000 : refresh_rate;
@@ -8549,6 +8556,7 @@ end)())lua";
           }
         }
 
+        keep_previous.disable();
         BOOST_LOG(info) << "[VDISPLAY] Display settings updated successfully.";
         found = true;
         break;
